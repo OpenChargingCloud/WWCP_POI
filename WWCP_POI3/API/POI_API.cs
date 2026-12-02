@@ -328,13 +328,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="TimeProvider">The time provider.</param>
         /// <param name="RootPath">The path of the API on the HTTP server, e.g. /poi; / by default.</param>
         /// <param name="HTMLView">Answers the requests for the HTML view of the lists and the entities, e.g. with the page of a web frontend.</param>
+        /// <param name="LoggingPath">The directory of the API's log files - one the process may write to: without it, the HTTP API makes one below the program itself, which under systemd is read-only.</param>
         public POI_API(HTTPServer         HTTPServer,
                        TimeProvider?      TimeProvider   = null,
                        HTTPPath?          RootPath       = null,
-                       HTMLViewDelegate?  HTMLView       = null)
+                       HTMLViewDelegate?  HTMLView       = null,
+                       String?            LoggingPath    = null)
 
             : base(HTTPServer,
-                   RootPath: RootPath)
+                   RootPath:     RootPath,
+                   LoggingPath:  LoggingPath)
 
         {
 
