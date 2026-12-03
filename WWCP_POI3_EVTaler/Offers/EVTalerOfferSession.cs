@@ -348,9 +348,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (Description is not null)
                 properties.Add(new JProperty("description", Description));
 
-            Add("stopped", [.. properties]);
-
+            // Released before the event is told: who reads it may start the next session at the EVSE at once.
             offersAPI.Release(this);
+
+            Add("stopped", [.. properties]);
 
             return Task.CompletedTask;
 
@@ -383,9 +384,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             properties.Add(new JProperty("refunds", new JArray(Refunds.Select(refund => refund.ToJSON()))));
 
-            Add("settlement", [.. properties]);
-
+            // Settled before the event is told: who reads it may start the next session at once, and the client's
+            // slot must be free by then.
             offersAPI.Settled(this);
+
+            Add("settlement", [.. properties]);
 
             return Task.CompletedTask;
 
