@@ -808,6 +808,17 @@ commit. Signatures added later are sent with
 `signCommit` over the WebSocket or `POST …/history/commits/{commitId}/signatures`, and pushed
 on the topic `commitSignatures`.
 
+A change set committed at two servers at the same time is one commit, as its identification leaves the signatures
+out, held at each with the signatures made there. As a commit signature covers the signatures of the change set in
+their order, a server SHOULD commit a change set whose signatures it gathered while it waited (4.2) with the first
+one, of whoever gave it to be signed, first and the others ordered by `keyId` (ordinal): servers holding the same
+signatures, gathered in another order, so sign the same commit; a change set given complete at once keeps its order.
+A server SHOULD sign the commit it holds of a change set it commits, also when taken from another one first, as it
+signs its own; and servers following one another SHOULD exchange the signatures of the commits both hold: those added
+later as they come, sending the commit with them along to the other server, which takes the ones it lacks, and once
+connected those of the latest commits both hold (POI3: the 16 latest each of them names,
+`ExchangeSignaturesOfLatestCommits`), so that each ends up with all of them.
+
 ### 5.5 The commits missing elsewhere, and what a read may cost
 
 A server fetches the commits it misses from another one by naming the commits it holds, **`have`**

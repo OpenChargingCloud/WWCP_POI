@@ -157,6 +157,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         // The commits taken from the other server: not to be pushed back.
         private readonly ConcurrentDictionary<RoamingNetworkCommit_Id, Byte>  receivedCommits  = [];
 
+        // The peer taking commits or signatures from its other server on this thread: the signatures it adds that way are
+        // not pushed back there (CommitSignaturesAdded), those added by anybody else are.
+        [ThreadStatic]
+        private static RoamingNetworkPeer?                                    taking;
+
         // The latest status of every entity known at the other server: not to be pushed back.
         private readonly ConcurrentDictionary<(POIRuntimeStatusKind Kind, String EntityType, String EntityId), (DateTimeOffset Timestamp, String Value)>  receivedStatus  = [];
 
@@ -757,8 +762,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (options.FollowPendingChangeSets || options.PushPendingChangeSets)
                 await SynchronizePendingChangeSetsAsync(Connection, CancellationToken);
 
-            if (options.PushCommits)
-                await PushMissingCommitsAsync(Connection, CancellationToken);
+            if (options.PushCommits || options.ExchangeSignaturesOfLatestCommits > 0)
+            {
+
+                var have = await HaveIdsAsync(Connection, options.PushCommits, CancellationToken);
+
+                if (options.PushCommits)
+                    await PushMissingCommitsAsync(Connection, have, CancellationToken);
+
+                // After the commits: the other server holds what was pushed.
+                if (options.ExchangeSignaturesOfLatestCommits > 0)
+                    await ExchangeCommitSignaturesAsync(Connection, have, CancellationToken);
+
+            }
 
             // After the commits: a checkpoint names commits, which must be there first.
             if (options.FollowCheckpoints || options.PushCheckpoints)
@@ -907,9 +923,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 // A commit held already only brings signatures in addition; one whose parents are all held is appended.
                 if ((currentHistory.Contains(commit.Id) || commit.ParentIds.All(currentHistory.Contains)) &&
-                    currentHistory.TryAppend(commit, out _, options.VerifyChangeSetSignature, options.VerifyCommitSignature, options.RequiredSignatureRoles))
+                    Taking(() => currentHistory.TryAppend(commit, out _, options.VerifyChangeSetSignature, options.VerifyCommitSignature, options.RequiredSignatureRoles)))
                 {
+
+                    // Held here with signatures it lacks there, e.g. committed here at the same time: pushed back with them.
+                    if (options.PushCommits &&
+                        currentHistory.TryGetCommit(commit.Id, out var held) &&
+                        RoamingNetworkCommitSignature.NotYetIn(commit.Signatures, held.Signatures).Length > 0)
+                    {
+                        Volatile.Read(ref outgoing)?.Writer.TryWrite(held);
+                    }
+
                     return;
+
                 }
 
             }
@@ -939,7 +965,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var currentHistory = History!;
 
             if (currentHistory.Contains(commitId) &&
-                !currentHistory.TryAddSignatures(commitId, signatures, options.VerifyCommitSignature, out _, out _, out errorResponse))
+                !Taking(() => currentHistory.TryAddSignatures(commitId, signatures, options.VerifyCommitSignature, out _, out _, out errorResponse)))
             {
                 RaiseError("The commit signatures of the leader can not be taken: " + errorResponse, null);
             }
@@ -1009,6 +1035,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (watched is not null)
             {
                 watched.OnCommitAnnouncement          -= Announced;
+                watched.OnCommitSignatures            -= CommitSignaturesAdded;
                 watched.RuntimeStatus.OnStatusUpdate  -= StatusUpdated;
                 watched.OnPriceStatement              -= PriceStatementTaken;
                 watched.OnStatusStatement             -= StatusStatementTaken;
@@ -1023,7 +1050,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
             {
 
                 if (options.PushCommits)
+                {
                     watched.OnCommitAnnouncement          += Announced;
+                    watched.OnCommitSignatures            += CommitSignaturesAdded;
+                }
 
                 if (options.PushStatus)
                     watched.RuntimeStatus.OnStatusUpdate  += StatusUpdated;
@@ -1048,6 +1078,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
         {
             if (!receivedCommits.ContainsKey(Announcement.CommitId))
                 Volatile.Read(ref outgoing)?.Writer.TryWrite(Announcement.Commit);
+        }
+
+        // New signatures of a commit, e.g. of a signer here or taken from a third server, go to the other server with
+        // the commit, which takes those it lacks; not those taken from there.
+        private void CommitSignaturesAdded(RoamingNetworkCommit                          Commit,
+                                           IReadOnlyList<RoamingNetworkCommitSignature>  NewSignatures)
+        {
+            if (!ReferenceEquals(taking, this))
+                Volatile.Read(ref outgoing)?.Writer.TryWrite(Commit);
         }
 
         private void StatusUpdated(POIStatusUpdate StatusUpdate)
@@ -1142,7 +1181,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (commits.All(commit => currentHistory.Contains(commit.Id)))
                     return;
 
-                if (!currentHistory.TryAppend(commits, out _, out var appendError, options.VerifyChangeSetSignature, options.VerifyCommitSignature, options.RequiredSignatureRoles))
+                String? appendError = null;
+
+                if (!Taking(() => currentHistory.TryAppend(commits, out _, out appendError, options.VerifyChangeSetSignature, options.VerifyCommitSignature, options.RequiredSignatureRoles)))
                     throw new InvalidOperationException("The commits of the other server can not be appended: " + appendError);
 
             }
@@ -1344,34 +1385,162 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region (private) PushMissingCommitsAsync(Connection, CancellationToken)
+        #region (private static) HaveIdsAsync(Connection, Required, CancellationToken)
+
+        /// <summary>
+        /// The commits the other server names as held there: its tips, its latest commits, older ones at growing
+        /// distances, and its root, in this order (RoamingNetworkHistory.HaveIds).
+        /// Not required, a server not telling them names none.
+        /// </summary>
+        /// <param name="Connection">The connection to the other server.</param>
+        /// <param name="Required">Whether a server not telling them fails the synchronization.</param>
+        /// <param name="CancellationToken">A cancellation token.</param>
+        private static async Task<RoamingNetworkCommit_Id[]> HaveIdsAsync(Connection         Connection,
+                                                                          Boolean            Required,
+                                                                          CancellationToken  CancellationToken)
+        {
+
+            var answer = await Connection.RequestAsync("haveIds", [], CancellationToken);
+
+            if (answer.IsError)
+                return Required
+                           ? throw new POIWebSocketRequestException("haveIds", answer)
+                           : [];
+
+            var haveIds = answer.GetPayloadJSON() ?? [];
+
+            // As many as a server takes: naming fewer of them held there only pushes some again, which changes nothing.
+            return (haveIds[POI_API.PropertyKeys.HaveIds] as JArray ?? []).
+                       Take   (RoamingNetworkHistory.DefaultMaxHaveIds).
+                       Select (item     => RoamingNetworkCommit_Id.TryParse(item.Value<String>() ?? "", out var commitId) ? commitId : (RoamingNetworkCommit_Id?) null).
+                       Where  (commitId => commitId.HasValue).
+                       Select (commitId => commitId!.Value).
+                       Distinct().
+                       ToArray();
+
+        }
+
+        #endregion
+
+        #region (private) PushMissingCommitsAsync(Connection, Have, CancellationToken)
 
         /// <summary>
         /// Push the commits of this history the other server misses, as it names the commits it holds, page by page.
         /// A server not allowing it is told so once, by an error.
         /// </summary>
-        private async Task PushMissingCommitsAsync(Connection         Connection,
-                                                   CancellationToken  CancellationToken)
+        /// <param name="Connection">The connection to the other server.</param>
+        /// <param name="Have">The commits the other server names as held there.</param>
+        /// <param name="CancellationToken">A cancellation token.</param>
+        private async Task PushMissingCommitsAsync(Connection                         Connection,
+                                                   IReadOnlyList<RoamingNetworkCommit_Id>  Have,
+                                                   CancellationToken                  CancellationToken)
         {
 
-            var currentHistory  = History!;
-            var haveIds         = await Expect(Connection, "haveIds", [], CancellationToken);
+            var currentHistory = History!;
 
-            // As many as a server takes: naming fewer of them held there only pushes some again, which changes nothing.
-            var have            = (haveIds[POI_API.PropertyKeys.HaveIds] as JArray ?? []).
-                                      Take   (RoamingNetworkHistory.DefaultMaxHaveIds).
-                                      Select (item     => RoamingNetworkCommit_Id.TryParse(item.Value<String>() ?? "", out var commitId) ? commitId : (RoamingNetworkCommit_Id?) null).
-                                      Where  (commitId => commitId.HasValue).
-                                      Select (commitId => commitId!.Value).
-                                      Distinct().
-                                      ToArray();
-
-            if (!currentHistory.TryGetMissingCommits(have, out var missing, out _, Int32.MaxValue))
+            if (!currentHistory.TryGetMissingCommits(Have, out var missing, out _, Int32.MaxValue))
                 return;
 
             foreach (var page in missing.Where(commit => !receivedCommits.ContainsKey(commit.Id)).Chunk(options.MaxCommitsPerRequest))
                 if (!await TryPushAsync(Connection, page, CancellationToken))
                     return;
+
+        }
+
+        #endregion
+
+        #region (private) ExchangeCommitSignaturesAsync(Connection, Have, CancellationToken)
+
+        /// <summary>
+        /// Take the signatures of the latest commits held at both servers that this history lacks, and push those commits
+        /// whose signatures the other server lacks. A change set committed at both at the same time, or a commit signed at
+        /// one while they were apart, carries some of the signatures on each side, and the commit is held at both, so
+        /// catching up and pushing the missing commits bring none of them. The commits looked at are the latest the other
+        /// server names, its tips first, and the latest held here it names, at most ExchangeSignaturesOfLatestCommits of
+        /// each; each is asked for alone ("commit").
+        /// </summary>
+        /// <param name="Connection">The connection to the other server.</param>
+        /// <param name="Have">The commits the other server names as held there.</param>
+        /// <param name="CancellationToken">A cancellation token.</param>
+        private async Task ExchangeCommitSignaturesAsync(Connection                              Connection,
+                                                         IReadOnlyList<RoamingNetworkCommit_Id>  Have,
+                                                         CancellationToken                       CancellationToken)
+        {
+
+            var currentHistory  = History!;
+            var heldThere       = Have.ToHashSet();
+            var latest          = Have.Take(options.ExchangeSignaturesOfLatestCommits).
+                                      Concat(currentHistory.HaveIds(options.ExchangeSignaturesOfLatestCommits).Where(heldThere.Contains)).
+                                      Distinct().
+                                      ToArray();
+
+            var push            = new List<RoamingNetworkCommit>();
+
+            foreach (var commitId in latest)
+            {
+
+                if (!currentHistory.TryGetCommit(commitId, out var held))
+                    continue;
+
+                var answer = await Connection.RequestAsync("commit",
+                                                           new JObject(new JProperty(RoamingNetworkCommitSignature.PropertyKeys.CommitId, commitId.ToString())),
+                                                           CancellationToken);
+
+                // Not held there after all, e.g. compacted meanwhile, or a server not telling: nothing to exchange.
+                if (answer.IsError ||
+                    answer.GetPayloadJSON() is not JObject commitJSON ||
+                    !RoamingNetworkCommit.TryParse(commitJSON, out var there, out _, options.ChangeSetLimits) ||
+                    there.Id != commitId)
+                {
+                    continue;
+                }
+
+                if (RoamingNetworkCommitSignature.NotYetIn(held.Signatures, there.Signatures).Length > 0 &&
+                    !Taking(() => currentHistory.TryAddSignatures(commitId, there.Signatures, options.VerifyCommitSignature, out held, out _, out var signaturesError)
+                                      || Refused(signaturesError)))
+                {
+                    continue;
+                }
+
+                if (RoamingNetworkCommitSignature.NotYetIn(there.Signatures, held!.Signatures).Length > 0)
+                    push.Add(held);
+
+            }
+
+            if (options.PushCommits)
+                foreach (var page in push.Chunk(options.MaxCommitsPerRequest))
+                    if (!await TryPushAsync(Connection, page, CancellationToken))
+                        return;
+
+            Boolean Refused(String? ErrorResponse)
+            {
+                RaiseError("The commit signatures of the other server can not be taken: " + ErrorResponse, null);
+                return false;
+            }
+
+        }
+
+        #endregion
+
+        #region (private) Taking(Take)
+
+        /// <summary>
+        /// Take what the other server sent, as this peer: the signatures added by it are not pushed back there.
+        /// </summary>
+        private Boolean Taking(Func<Boolean> Take)
+        {
+
+            var before = taking;
+            taking = this;
+
+            try
+            {
+                return Take();
+            }
+            finally
+            {
+                taking = before;
+            }
 
         }
 

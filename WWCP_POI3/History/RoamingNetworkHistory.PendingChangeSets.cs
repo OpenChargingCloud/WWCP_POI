@@ -354,8 +354,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (ChangeSetError(ChangeSet) is String changeSetError)
                     return Refused(changeSetError);
 
+                // Committed already, e.g. taken from another server: signed here as well (SignedHereAsWell).
                 if (FindCommitted(ChangeSet) is RoamingNetworkCommit committed)
-                    return new (RoamingNetworkCoSigningStatus.AlreadyCommitted, ChangeSet, Commit: committed);
+                    return new (RoamingNetworkCoSigningStatus.AlreadyCommitted, ChangeSet, Commit: SignedHereAsWell(committed));
 
                 if (WithdrawnError(ChangeSet) is String withdrawnError)
                     return Refused(withdrawnError);
@@ -414,7 +415,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (missing.Count == 0)
                 {
 
-                    var commitResult = Commit(changeSet, VerifySignature, at);
+                    // Its signatures gathered here, waiting, in the order they came: committed in one (InSignatureOrder).
+                    // Given complete at once, in the order it is signed in.
+                    var commitResult = Commit(waiting is not null ? InSignatureOrder(changeSet) : changeSet, VerifySignature, at);
 
                     if (commitResult.IsCommitted)
                     {

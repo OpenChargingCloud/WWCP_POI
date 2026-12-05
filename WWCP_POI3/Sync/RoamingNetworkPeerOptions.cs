@@ -102,6 +102,18 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public Int32                               MaxCommitsPerRequest        { get; init; } = RoamingNetworkHistory.DefaultMaxCommits;
 
         /// <summary>
+        /// How many of the latest commits held at both servers have their signatures exchanged once connected: a change set
+        /// committed at both at the same time, or a commit signed at one while they were apart, carries some of them on each
+        /// side. Those of the other server are taken, those it lacks pushed, if PushCommits. 0 exchanges none.
+        /// </summary>
+        public Int32                               ExchangeSignaturesOfLatestCommits  { get; init; } = DefaultExchangeSignaturesOfLatestCommits;
+
+        /// <summary>
+        /// The default number of the latest commits whose signatures are exchanged once connected.
+        /// </summary>
+        public const Int32                         DefaultExchangeSignaturesOfLatestCommits  = 16;
+
+        /// <summary>
         /// How long to wait for the answer to a request, before the connection counts as broken.
         /// </summary>
         public TimeSpan                            RequestTimeout              { get; init; } = TimeSpan.FromSeconds(30);

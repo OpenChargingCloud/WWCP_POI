@@ -916,8 +916,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (ChangeSetError(ChangeSet) is String changeSetError)
                     return new (RoamingNetworkCommitStatus.Refused, Head, ErrorResponse: changeSetError);
 
+                // Committed already, e.g. taken from another server committing it at the same time: signed here as well,
+                // as the commit made here would have been.
                 if (FindCommitted(ChangeSet) is RoamingNetworkCommit committed)
-                    return new (RoamingNetworkCommitStatus.AlreadyCommitted, Head, committed);
+                {
+                    var signedHere = SignedHereAsWell(committed);
+                    return new (RoamingNetworkCommitStatus.AlreadyCommitted, Head, signedHere);
+                }
 
                 // Withdrawn while it waited: not taken again with the signatures it had (POI3-ISSUES.md S26).
                 if (WithdrawnError(ChangeSet) is String withdrawnError)
@@ -1313,46 +1318,147 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     if (!CheckSignature(commit, version, signature, VerifyCommitSignature, out ErrorResponse))
                         return false;
 
-                try
-                {
-                    StoreAppend(RoamingNetworkHistoryLogEntry.ForSignatures(CommitId, newSignatures));
-                }
-                catch (Exception e)
-                {
-                    RaiseStoreError("The signatures can not be stored: " + e.Message, e);
-                    ErrorResponse = StoreRefused("The signatures");
+                if (!TryTakeSignatures(index, commit, newSignatures, out commit, out ErrorResponse))
                     return false;
-                }
-
-                commit          = commit.WithSignatures(newSignatures);
-                commits[index]  = commit;
-                PublishReplacedCommit(index, commit);
-
-                var head = Head;
-
-                if (head.Commit.Id == CommitId)
-                    Volatile.Write(ref this.head, head with { Commit = commit });
-
-                if (!loading && tips.Count > 1)
-                    ReevaluateHeadLocked(Timestamp.Now);
-
-                // One failing subscriber must neither fail the signatures nor keep them from the others.
-                foreach (var subscriber in OnCommitSignatures?.GetInvocationList().Cast<OnRoamingNetworkCommitSignaturesDelegate>() ?? [])
-                {
-                    try
-                    {
-                        subscriber(commit, newSignatures);
-                    }
-                    catch
-                    { }
-                }
 
                 Commit         = commit;
                 NewSignatures  = newSignatures;
-                ErrorResponse  = null;
                 return true;
 
             }
+
+        }
+
+        #endregion
+
+        #region (private) TryTakeSignatures(Index, Commit, NewSignatures, out Signed, out ErrorResponse)
+
+        /// <summary>
+        /// Add the given new signatures, verified already, to the commit at the given index, while the history is locked:
+        /// store them, replace the commit, also as the head, and tell the subscribers.
+        /// </summary>
+        /// <param name="Index">The index of the commit.</param>
+        /// <param name="Commit">The commit held there.</param>
+        /// <param name="NewSignatures">Its new signatures.</param>
+        /// <param name="Signed">The commit with all its signatures afterwards, the given one if they can not be stored.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        private Boolean TryTakeSignatures(Int32                                           Index,
+                                          RoamingNetworkCommit                            Commit,
+                                          IReadOnlyList<RoamingNetworkCommitSignature>    NewSignatures,
+                                          out RoamingNetworkCommit                        Signed,
+                                          [NotNullWhen(false)] out String?                ErrorResponse)
+        {
+
+            Signed = Commit;
+
+            try
+            {
+                StoreAppend(RoamingNetworkHistoryLogEntry.ForSignatures(Commit.Id, NewSignatures));
+            }
+            catch (Exception e)
+            {
+                RaiseStoreError("The signatures can not be stored: " + e.Message, e);
+                ErrorResponse = StoreRefused("The signatures");
+                return false;
+            }
+
+            var commit      = Commit.WithSignatures(NewSignatures);
+            commits[Index]  = commit;
+            PublishReplacedCommit(Index, commit);
+
+            var head = Head;
+
+            if (head.Commit.Id == commit.Id)
+                Volatile.Write(ref this.head, head with { Commit = commit });
+
+            if (!loading && tips.Count > 1)
+                ReevaluateHeadLocked(Timestamp.Now);
+
+            // One failing subscriber must neither fail the signatures nor keep them from the others.
+            foreach (var subscriber in OnCommitSignatures?.GetInvocationList().Cast<OnRoamingNetworkCommitSignaturesDelegate>() ?? [])
+            {
+                try
+                {
+                    subscriber(commit, NewSignatures);
+                }
+                catch
+                { }
+            }
+
+            Signed         = commit;
+            ErrorResponse  = null;
+            return true;
+
+        }
+
+        #endregion
+
+        #region (private static) InSignatureOrder(ChangeSet)
+
+        /// <summary>
+        /// The given change set with its signatures after the first one ordered by their keys (ordinal), as it is
+        /// committed once its signatures are gathered while it waited (CoSign): a commit signature covers them in their
+        /// order, while the identification of the commit leaves them out. So servers committing the change set with the
+        /// same signatures, gathered in another order, e.g. co-signing it at once, sign the same commit and take each
+        /// other's signatures of it (SPECIFICATION.md, section 5.4). The first one, of whoever gave it to be signed,
+        /// stays first, and a change set given complete at once keeps the order it is signed in, e.g. its signer first
+        /// and the proof of a new key after it.
+        /// </summary>
+        /// <param name="ChangeSet">A change set.</param>
+        private static RoamingNetworkChangeSet InSignatureOrder(RoamingNetworkChangeSet ChangeSet)
+        {
+
+            // What its quota counts against (PartyOfFirstSignature).
+            var ordered = ChangeSet.Signatures.IsDefaultOrEmpty
+                              ? ChangeSet.Signatures
+                              : [ ChangeSet.Signatures[0],
+                                  .. ChangeSet.Signatures.Skip(1).OrderBy(signature => signature.KeyId, StringComparer.Ordinal) ];
+
+            return ordered.SequenceEqual(ChangeSet.Signatures)
+                       ? ChangeSet
+                       : ChangeSet.WithSignatures(ordered);
+
+        }
+
+        #endregion
+
+        #region (private) SignedHereAsWell(Commit)
+
+        /// <summary>
+        /// The given commit of a change set, held here, signed by the signers of this history where it lacks their
+        /// signatures, while the history is locked. A change set committed here and at another server at the same time is
+        /// held once, as the commit taken first, maybe the one of the other server: its signers sign that one, as they
+        /// sign a commit made here (Commit, CoSign), so that the servers end up with the signatures of all of them. Not
+        /// where one of them must not sign it (SignerError), and not once its version or the one before is not held here
+        /// any more.
+        /// </summary>
+        /// <param name="Commit">A commit of a change set held here.</param>
+        private RoamingNetworkCommit SignedHereAsWell(RoamingNetworkCommit Commit)
+        {
+
+            if (Signers.IsDefaultOrEmpty ||
+                Commit.ParentIds.Length != 1 ||
+                !commitIndex.TryGetValue(Commit.Id, out var index))
+            {
+                return Commit;
+            }
+
+            var commit   = commits[index];
+            var lacking  = Signers.Where(signer => !commit.Signatures.Any(signature => signature.KeyId == signer.KeyId &&
+                                                                                       signature.Role  == signer.Role)).
+                                   ToImmutableArray();
+
+            if (lacking.IsEmpty ||
+                !TryGetVersion(commit.ParentIds[0], out var before, out _) ||
+                !TryGetVersion(commit.Id,           out var after,  out _) ||
+                SignerError(lacking, before, after) is not null)
+            {
+                return commit;
+            }
+
+            return TryTakeSignatures(index, commit, [ .. lacking.Select(signer => signer.Sign(commit)) ], out var signed, out _)
+                       ? signed
+                       : commit;
 
         }
 

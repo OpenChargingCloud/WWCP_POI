@@ -88,9 +88,10 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
 
             }
 
-            public async Task<RoamingNetworkPeer> ConnectToAsync(HubNode                    Other,
-                                                                 RoamingNetworkTrustAnchor  TrustAnchor,
-                                                                 Boolean                    PushCommits = true)
+            public async Task<RoamingNetworkPeer> ConnectToAsync(HubNode                         Other,
+                                                                 RoamingNetworkTrustAnchor       TrustAnchor,
+                                                                 Boolean                         PushCommits             = true,
+                                                                 VerifyCommitSignatureDelegate?  VerifyCommitSignature   = null)
             {
 
                 var peer = new RoamingNetworkPeer(
@@ -113,6 +114,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
                                                                                  verified.Holders,
                                                                                  verified.MinConsensus)
                                                                            : TrustAnchor,
+                                   VerifyCommitSignature  = VerifyCommitSignature,
                                    MinReconnectDelay    = TimeSpan.FromMilliseconds(40),
                                    MaxReconnectDelay    = TimeSpan.FromMilliseconds(150)
                                }
@@ -343,6 +345,197 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
                 Assert.That(hubB.History.Head.RoamingNetwork.GetChargingStationOperatorById(newOperatorId),  Is.Not.Null);
                 Assert.That(hubC.History.Head.RoamingNetwork.GetChargingStationOperatorById(newOperatorId),  Is.Not.Null);
             }
+
+        }
+
+        #endregion
+
+        #region A_change_set_committed_at_two_hubs_at_once_ends_up_signed_by_both_hubs(ConnectedBefore)
+
+        /// <summary>
+        /// Verifies commit signatures with the signing keys the roaming network operator certifies in the version of the commit.
+        /// </summary>
+        private static readonly VerifyCommitSignatureDelegate VerifyByCertifiedKeys = (commit, version, signature) =>
+            version.Operator?.SigningKeyCertificates.FirstOrDefault(certificate => certificate.SigningKey.Id == signature.KeyId) is RoamingNetworkSigningKeyCertificate certificate &&
+            commit.VerifySignature(signature, certificate.SigningKey.Key, certificate.SigningKey.Id, out _);
+
+        /// <summary>
+        /// Let the given hub sign its commits with the signing key of its holder, and take commit signatures of the holders.
+        /// </summary>
+        private static void SignsAsHolder(HubNode         Hub,
+                                          RoamingNetwork  Network)
+        {
+            Hub.History.Signers               = [ new RoamingNetworkCommitSigner(HolderKey(Network.Id, Hub.Name, POIKeyKind.Signing).Private,
+                                                                                 HolderKey(Network.Id, Hub.Name, POIKeyKind.Signing).Public.Id,
+                                                                                 COSEAlgorithm.ES256,
+                                                                                 RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator,
+                                                                                 Hub.Name) ];
+            Hub.API.VerifyCommitSignature     = VerifyByCertifiedKeys;
+            Hub.API.AuthorizeCommitSignature  = (_, _, signature) => signature.Role == RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator;
+        }
+
+        /// <summary>
+        /// A change set of the given version signed by the given holders, in their order.
+        /// </summary>
+        private static RoamingNetworkChangeSet ChangeSetSignedBy(RoamingNetwork   Version,
+                                                                 params String[]  Holders)
+
+            => SignByHolders(
+                   Version.CreateChangeSet(
+                       [ RoamingNetworkChange.UpdateProperty(Version, "dataSource", null, "https://rno.example/at-both") ],
+                       CreatedAt: T0.AddMinutes(1)
+                   ),
+                   Version.Id,
+                   POIKeyKind.Signing,
+                   Holders
+               );
+
+        /// <summary>
+        /// A change set of the given version signed by the holders Alpha and Beta.
+        /// </summary>
+        private static RoamingNetworkChangeSet SignedByAlphaAndBeta(RoamingNetwork Version)
+
+            => ChangeSetSignedBy(Version, "Alpha", "Beta");
+
+        /// <summary>
+        /// The identifications of the keys the given commit is signed with at the given hub, ordered.
+        /// </summary>
+        private static String[] SignedAt(HubNode                  Hub,
+                                         RoamingNetworkCommit_Id  CommitId)
+
+            => Hub.History.TryGetCommit(CommitId, out var commit)
+                   ? [ .. commit.Signatures.Select(signature => signature.KeyId).Order(StringComparer.Ordinal) ]
+                   : [];
+
+        /// <summary>
+        /// The same change set, signed by both holders the quorum asks for, is committed at the hubs of both at once, e.g.
+        /// one taking the last signature from the other's pending change set and the other committing it itself: one
+        /// commit, as signatures are not part of its identification, signed at each hub by that hub alone. Whether the
+        /// hubs were connected then or connect afterwards, each ends up holding the commit with the signatures of both:
+        /// a commit held already brings the signatures it has in addition, also where it comes back from the hub that
+        /// was told of it. The signatures of the change set may come in another order at each hub: a commit signature
+        /// covers them in their order, so once gathered they are committed in one, after the first one.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task A_change_set_committed_at_two_hubs_at_once_ends_up_signed_by_both_hubs(Boolean ConnectedBefore)
+        {
+
+            // All three holders sign: the hubs of two of them commit it.
+            var network  = BuildQuorumNetwork(3, T0, "Alpha", "Beta", "Gamma");
+            var anchor   = AnchorOf(network);
+
+            await using var hubA = new HubNode("Alpha", StartAttestedHistory(network, "Alpha", "Beta", "Gamma"));
+            await using var hubB = new HubNode("Beta",  StartAttestedHistory(network, "Alpha", "Beta", "Gamma"));
+
+            SignsAsHolder(hubA, network);
+            SignsAsHolder(hubB, network);
+
+            var alphaKeyId  = HolderKey(network.Id, "Alpha", POIKeyKind.Signing).Public.Id;
+            var betaKeyId   = HolderKey(network.Id, "Beta",  POIKeyKind.Signing).Public.Id;
+
+            if (ConnectedBefore)
+                await hubB.ConnectToAsync(hubA, anchor, VerifyCommitSignature: VerifyByCertifiedKeys);
+
+            var changeSet   = ChangeSetSignedBy(hubA.History.Head.RoamingNetwork, "Alpha", "Beta", "Gamma");
+
+            // Co-signed at both, given to be signed by Alpha, its other signatures gathered at each hub in another order:
+            // Beta's and Gamma's here, Gamma's and Beta's there. Connected, a hub may hold the commit of the other one
+            // already, or its signatures waiting there, and commit or sign that one.
+            RoamingNetworkCoSigningResult Gathered(HubNode Hub, params Int32[] Order)
+            {
+
+                RoamingNetworkCoSigningResult? result = null;
+
+                foreach (var index in Order)
+                {
+
+                    result = Hub.History.CoSign(changeSet.WithSignatures([ changeSet.Signatures[index] ]));
+
+                    if (ConnectedBefore && result.IsCommitted)
+                        return result;
+
+                    if (index != Order[^1])
+                        Assert.That(result.Status, Is.EqualTo(RoamingNetworkCoSigningStatus.Pending), result.ErrorResponse);
+
+                }
+
+                return result!;
+
+            }
+
+            var atA         = Gathered(hubA, 0, 1, 2);
+            var atB         = Gathered(hubB, 0, 2, 1);
+
+            Assert.That(atA.IsCommitted, Is.True, atA.ErrorResponse);
+            Assert.That(atB.IsCommitted, Is.True, atB.ErrorResponse);
+
+            var commitId    = atA.Commit!.Id;
+
+            if (!ConnectedBefore)
+                await hubB.ConnectToAsync(hubA, anchor, VerifyCommitSignature: VerifyByCertifiedKeys);
+
+            var both        = new[] { alphaKeyId, betaKeyId }.Order(StringComparer.Ordinal).ToArray();
+            var together    = await Eventually(() => SignedAt(hubA, commitId).SequenceEqual(both) && SignedAt(hubB, commitId).SequenceEqual(both));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(atB.Commit!.Id,   Is.EqualTo(commitId), "not one commit");
+                Assert.That(together,         Is.True, $"Alpha holds [{String.Join(", ", SignedAt(hubA, commitId))}], Beta [{String.Join(", ", SignedAt(hubB, commitId))}]; Alpha's key {alphaKeyId}, Beta's {betaKeyId}");
+            }
+
+        }
+
+        #endregion
+
+        #region A_change_set_committed_at_a_hub_holding_its_commit_already_is_signed_there_as_well()
+
+        /// <summary>
+        /// A hub committing a change set whose commit it took from another hub already, as that one committed it first,
+        /// signs that commit as it would have signed its own (AlreadyCommitted), and the new signature goes to the other
+        /// hub, which the commit came from.
+        /// </summary>
+        [Test]
+        public async Task A_change_set_committed_at_a_hub_holding_its_commit_already_is_signed_there_as_well()
+        {
+
+            var network  = BuildQuorumNetwork(2, T0, "Alpha", "Beta");
+            var anchor   = AnchorOf(network);
+
+            await using var hubA = new HubNode("Alpha", StartAttestedHistory(network, "Alpha", "Beta"));
+            await using var hubB = new HubNode("Beta",  StartAttestedHistory(network, "Alpha", "Beta"));
+
+            SignsAsHolder(hubA, network);
+            SignsAsHolder(hubB, network);
+
+            var alphaKeyId  = HolderKey(network.Id, "Alpha", POIKeyKind.Signing).Public.Id;
+            var betaKeyId   = HolderKey(network.Id, "Beta",  POIKeyKind.Signing).Public.Id;
+
+            await hubB.ConnectToAsync(hubA, anchor, VerifyCommitSignature: VerifyByCertifiedKeys);
+
+            var changeSet   = SignedByAlphaAndBeta(hubA.History.Head.RoamingNetwork);
+            var atA         = hubA.History.Commit(changeSet);
+
+            Assert.That(atA.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), atA.ErrorResponse);
+
+            var commitId    = atA.Commit!.Id;
+
+            Assert.That(await Eventually(() => SignedAt(hubB, commitId).SequenceEqual([ alphaKeyId ])), Is.True, "Beta took the commit of Alpha");
+
+            var atB         = hubB.History.Commit(changeSet);
+            var both        = new[] { alphaKeyId, betaKeyId }.Order(StringComparer.Ordinal).ToArray();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(atB.Status,                                                                  Is.EqualTo(RoamingNetworkCommitStatus.AlreadyCommitted), atB.ErrorResponse);
+                Assert.That(atB.Commit!.Id,                                                              Is.EqualTo(commitId));
+                Assert.That(atB.Commit.Signatures.Select(signature => signature.KeyId).Order(StringComparer.Ordinal), Is.EqualTo(both), "signed at Beta as well");
+                Assert.That(SignedAt(hubB, commitId),                                                    Is.EqualTo(both), "held so at Beta");
+                Assert.That(await Eventually(() => SignedAt(hubA, commitId).SequenceEqual(both)),        Is.True, $"Alpha holds [{String.Join(", ", SignedAt(hubA, commitId))}]");
+            }
+
+            // Committed again: nothing more to sign.
+            Assert.That(hubB.History.Commit(changeSet).Commit!.Signatures, Has.Length.EqualTo(2));
 
         }
 
