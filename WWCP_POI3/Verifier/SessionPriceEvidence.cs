@@ -75,13 +75,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                   ImmutableArray<String>         Diagnostics,
                                                   SelectedSessionPrice?          Selected,
                                                   String                         PublicationBeforeStart   = "not-proven",
-                                                  PricePublicationVerification?  PublicationWitnesses     = null)
+                                                  PricePublicationVerification?  PublicationWitnesses     = null,
+                                                  String                         CustomerConsent          = "not-proven",
+                                                  CustomerConsentVerification?   ConsentReceipt           = null)
     {
-
-        /// <summary>
-        /// That the customer agreed: not proven.
-        /// </summary>
-        public String CustomerConsent         { get; } = "not-proven";
 
         /// <summary>
         /// That it was the only or the latest offer: not proven.
@@ -153,6 +150,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public ImmutableArray<JToken>                     WitnessCandidates       { get; }
 
+        /// <summary>
+        /// The bilateral pre-session customer consent receipt (CustomerConsentReceipt, section 14.9), if any.
+        /// </summary>
+        public JToken?                                    ConsentReceipt          { get; }
+
         #endregion
 
         #region Constructor(s)
@@ -167,7 +169,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                     IEnumerable<JToken>?                    PriceStatementProofs   = null,
                                     IEnumerable<HistoricalCheckpointEntry>? Checkpoints            = null,
                                     IEnumerable<JToken>?                    PublicationReceipts    = null,
-                                    IEnumerable<JToken>?                    WitnessCandidates      = null)
+                                    IEnumerable<JToken>?                    WitnessCandidates      = null,
+                                    JToken?                                 ConsentReceipt         = null)
         {
 
             this.EVSEId                = EVSEId;
@@ -178,6 +181,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             this.Checkpoints           = [.. Checkpoints          ?? []];
             this.PublicationReceipts   = [.. PublicationReceipts  ?? []];
             this.WitnessCandidates     = [.. WitnessCandidates    ?? []];
+            this.ConsentReceipt        = ConsentReceipt;
 
         }
 
@@ -204,7 +208,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (!HistoricalMeterEvidence.Only(json, "Session price evidence", out ErrorResponse,
                                               "@context", "EVSEId", "chargingStationProof", "priceStatements", "agreement", "priceStatementProofs", "checkpoints",
-                                              "publicationReceipts", "witnessCandidates"))
+                                              "publicationReceipts", "witnessCandidates", "consentReceipt"))
             {
                 return false;
             }
@@ -250,7 +254,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                 json["priceStatementProofs"] as JArray,
                                                 checkpoints,
                                                 json["publicationReceipts"]  as JArray,
-                                                json["witnessCandidates"]    as JArray);
+                                                json["witnessCandidates"]    as JArray,
+                                                json["consentReceipt"]);
 
             return true;
 
@@ -286,6 +291,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (!PublicationReceipts.IsEmpty)
                 json.Add("publicationReceipts", new JArray(PublicationReceipts));
+
+            if (ConsentReceipt is not null)
+                json.Add("consentReceipt", ConsentReceipt);
 
             return json;
 
@@ -324,7 +332,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                  [NotNullWhen(false)] out String?                    ErrorResponse,
                                  HistoricalPolicy?                                   Policy               = null,
                                  IEnumerable<HistoricalCheckpointEntry>?             RelatedCheckpoints   = null,
-                                 WitnessPublicationPolicy?                           PublicationPolicy    = null)
+                                 WitnessPublicationPolicy?                           PublicationPolicy    = null,
+                                 CustomerConsentPolicy?                              ConsentPolicy        = null)
         {
 
             Verification = null;
@@ -334,6 +343,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (ChargingStarted > Current.EvaluatedAt || !SHA256Hex().IsMatch(StartDocumentSHA256))
             {
                 ErrorResponse = "Invalid original price context!";
+                return false;
+            }
+
+            if (ConsentPolicy is not null && !ConsentPolicy.IsValid())
+            {
+                ErrorResponse = "Invalid customer consent evaluation context!";
                 return false;
             }
 
@@ -480,8 +495,27 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
             }
 
-            if (!TryVerifyWitnesses(Current, proof, station, originals[selected.Digest], selected.Tariff, ChargingStarted, publication, checkpointIds, PublicationPolicy, out var witnesses, out ErrorResponse))
+            if (!TryVerifyWitnessesAndConsent(Current,
+                                              proof,
+                                              station,
+                                              originals[selected.Digest],
+                                              selected.Tariff,
+                                              ChargingStarted,
+                                              publication,
+                                              checkpointIds,
+                                              agreement?.ChargingMode,
+                                              policy,
+                                              PublicationPolicy,
+                                              ConsentPolicy,
+                                              out var witnesses,
+                                              out var consentVerification,
+                                              out ErrorResponse))
+            {
                 return false;
+            }
+
+            if (consentVerification?.Status == "invalid")
+                diagnostics.Add(consentVerification.Detail);
 
             if (policy.RequirePublication && publication != "valid")
                 diagnostics.Add("Required price publication evidence is incomplete");
@@ -503,7 +537,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                                  elements,
                                                                                  agreement?.PricingProfile is SessionPriceAgreement.SimpleGrossPriceProfile or SessionPriceAgreement.ContractGrossPriceProfile ? rates : null),
                                                         witnesses.Status,
-                                                        witnesses);
+                                                        witnesses,
+                                                        consentVerification?.Status ?? "not-proven",
+                                                        consentVerification);
 
             return true;
 
@@ -512,27 +548,33 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #endregion
 
 
-        #region (private) TryVerifyWitnesses(…)
+        #region (private) TryVerifyWitnessesAndConsent(…)
 
         /// <summary>
-        /// Verify the receipts of witnesses of the selected price (PricePublicationVerification): the checkpoints proven to
-        /// name it, where its publication is valid, and the keys and identities of the CPO and of every RNO the evidence gives
-        /// excluded from witnessing.
+        /// Verify the receipts of witnesses of the selected price (PricePublicationVerification) and, when supplied, the
+        /// bilateral pre-start customer consent receipt (CustomerConsentVerification): the checkpoints proven to name it,
+        /// where its publication is valid, and the keys and identities of the CPO and of every RNO the evidence gives
+        /// excluded from witnessing and from serving as an ephemeral customer key.
         /// </summary>
-        private Boolean TryVerifyWitnesses(IRoamingNetworkTrustAuthority                           Current,
-                                           RoamingNetworkProof                                     Proof,
-                                           VerifiedChargingStation                                 Station,
-                                           JObject                                                 PriceStatement,
-                                           JObject                                                 Tariff,
-                                           DateTimeOffset                                          ChargingStarted,
-                                           String                                                  Publication,
-                                           IReadOnlyCollection<String>                             CheckpointIds,
-                                           WitnessPublicationPolicy?                               PublicationPolicy,
-                                           [NotNullWhen(true)]  out PricePublicationVerification?  Verification,
-                                           [NotNullWhen(false)] out String?                        ErrorResponse)
+        private Boolean TryVerifyWitnessesAndConsent(IRoamingNetworkTrustAuthority                           Current,
+                                                     RoamingNetworkProof                                     Proof,
+                                                     VerifiedChargingStation                                 Station,
+                                                     JObject                                                 PriceStatement,
+                                                     JObject                                                 Tariff,
+                                                     DateTimeOffset                                          ChargingStarted,
+                                                     String                                                  Publication,
+                                                     IReadOnlyCollection<String>                             CheckpointIds,
+                                                     String?                                                 ChargingMode,
+                                                     HistoricalPolicy                                        HistoricalPolicy,
+                                                     WitnessPublicationPolicy?                               PublicationPolicy,
+                                                     CustomerConsentPolicy?                                  ConsentPolicy,
+                                                     [NotNullWhen(true)]  out PricePublicationVerification?  Verification,
+                                                     out CustomerConsentVerification?                        ConsentVerification,
+                                                     [NotNullWhen(false)] out String?                        ErrorResponse)
         {
 
-            Verification = null;
+            Verification        = null;
+            ConsentVerification = null;
 
             var authorities  = new List<JObject> { Proof.RoamingNetwork[RoamingNetwork.PropertyKeys.Operator] as JObject ?? [] };
             authorities.AddRange(Checkpoints.Select(entry => entry.Operator));
@@ -560,6 +602,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             }
 
+            var excludedThumbprints = partyKeys.Select(key => Convert.ToHexStringLower(key.Key.Thumbprint())).ToArray();
+
             var checkpoints  = new List<RoamingNetworkCheckpoint>();
 
             if (Publication == "valid")
@@ -567,19 +611,42 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     if (RoamingNetworkCheckpoint.TryParse(entry.Checkpoint, out var checkpoint, out _) && CheckpointIds.Contains(checkpoint.Id.ToString()))
                         checkpoints.Add(checkpoint);
 
-            return PricePublicationVerification.TryVerify(PublicationReceipts,
-                                                          PublicationPolicy,
-                                                          Station.RoamingNetworkId,
-                                                          EVSEId,
-                                                          PriceStatement,
-                                                          Tariff,
-                                                          checkpoints,
-                                                          ChargingStarted,
-                                                          Current.EvaluatedAt,
-                                                          out Verification,
-                                                          out ErrorResponse,
-                                                          partyKeys.Select(key => Convert.ToHexStringLower(key.Key.Thumbprint())),
-                                                          [ VerifiedChargingStation.IdOf(Station.Operator), .. authorities.Select(authority => VerifiedChargingStation.IdOf(authority)) ]);
+            if (!PricePublicationVerification.TryVerify(PublicationReceipts,
+                                                        PublicationPolicy,
+                                                        Station.RoamingNetworkId,
+                                                        EVSEId,
+                                                        PriceStatement,
+                                                        Tariff,
+                                                        checkpoints,
+                                                        ChargingStarted,
+                                                        Current.EvaluatedAt,
+                                                        out Verification,
+                                                        out ErrorResponse,
+                                                        excludedThumbprints,
+                                                        [ VerifiedChargingStation.IdOf(Station.Operator), .. authorities.Select(authority => VerifiedChargingStation.IdOf(authority)) ]))
+            {
+                return false;
+            }
+
+            if (ConsentReceipt is not null &&
+                !CustomerConsentVerification.TryVerify(ConsentReceipt,
+                                                       Station,
+                                                       EVSEId,
+                                                       ChargingStarted,
+                                                       Current.EvaluatedAt,
+                                                       out ConsentVerification,
+                                                       out ErrorResponse,
+                                                       ChargingMode:        ChargingMode,
+                                                       Tariff:              Tariff,
+                                                       PriceStatement:      PriceStatement,
+                                                       ExcludedKeyMaterial: excludedThumbprints,
+                                                       HistoricalPolicy:    HistoricalPolicy,
+                                                       Policy:              ConsentPolicy))
+            {
+                return false;
+            }
+
+            return true;
 
         }
 

@@ -3,8 +3,9 @@
 A charging tariff is a price list for charging, modelled as in OCPI: a currency and an ordered list of
 elements, each with price components (energy, time, parking time, flat fee, current) that apply while its
 optional restrictions hold (time of day, date, energy, current, power, duration, days of the week).
-It may name a web page for EV drivers and the energy mix it delivers. POI describes tariffs; it does not
-calculate prices.
+It may name a web page for EV drivers and the energy mix it delivers. Deterministic session cost calculation
+over effective tariffs, price statements and charging tariff offers is specified in
+[SPECIFICATION.md](../SPECIFICATION.md#148-deterministic-session-cost-calculation) (`ChargingSessionCost`).
 
 A tariff is embedded completely in its [ChargingStationOperator](ChargingStationOperator.md) under
 `chargingTariffs`, and belongs to the operator its identification names. That operator owns it and signs

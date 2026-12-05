@@ -326,7 +326,7 @@ and an identity key naming any:
 |---|---|
 | `infrastructure` | charging pools, stations, EVSEs, their templates and groups, energy meter templates and groups, grid connection points, parking garages, spaces, sensors, products and their templates and groups |
 | `tariffs` | charging tariffs, their templates and groups, charging tariff offers |
-| `priceStatements` | price statements (section 12) and session price assignments (14.4) |
+| `priceStatements` | price statements (section 12), session price assignments (14.4) and customer consent receipt countersignatures (14.9) |
 | `chargeTransparencyRecords` | the charge transparency records of a charging station operator, e.g. the signed documents of its charging sessions: signed outside the history, a verifier takes the key from a verified proof of the station (14.3) |
 | `witnessPublications` | the receipts of an independent witness that it retrieved a price publicly, signed outside the history: a verifier takes the key from a witness publication policy it accepted (14.6) |
 | `models` | the models of a charging station or energy meter manufacturer |
@@ -2304,8 +2304,9 @@ equivalent endpoint spellings identify one policy.
 Sections 8, 10 and 12 specify how a roaming network proves a charging station, its commits, its offers and
 its price statements. This section specifies the envelopes and verification rules by which a verifier - such
 as transparency software or a driver's app - binds measurement keys (14.1, 14.2), CPO document keys (14.3),
-session prices (14.4, 14.5), independent pre-start price publication receipts (14.6) and charging tariff
-offers (14.7) to a concrete charging session or EVSE.
+session prices (14.4, 14.5), independent pre-start price publication receipts (14.6), charging tariff offers
+(14.7), deterministic session cost calculations (14.8) and privacy-preserving customer consent receipts
+(14.9) to a concrete charging session or EVSE.
 
 ### 14.1 Meter-key binding
 
@@ -2453,7 +2454,7 @@ consent:
   "EVSEId": "DE*GEF*E1*1", "chargingStationProof": { … }, "priceStatements": [ … ],
   "agreement": { … }, "priceStatementProofs": [ … ],
   "checkpoints": [ { "checkpoint": { … }, "operator": { … } } ],
-  "publicationReceipts": [ … ], "witnessCandidates": [ … ] }
+  "publicationReceipts": [ … ], "witnessCandidates": [ … ], "consentReceipt": { … } }
 ```
 
 - A reader MUST refuse unknown properties, another `@context`, more than `64` `publicationReceipts` or more
@@ -2491,7 +2492,12 @@ consent:
     proven to include the selected statement when `publication == "valid"` (none otherwise), and excluding
     every identity and signing key thumbprint and every `@id` of the CPO and of the RNOs in the station
     proof and `checkpoints`.
-  - **`customerConsent`** and **`latestOrSoleOffer`**: `"not-proven"`.
+  - **`customerConsent`**: `"not-proven"` when `consentReceipt` is absent; when `consentReceipt` is given
+    alongside a selected price, verified per 14.9 against the station, the selected `tariff` and
+    `priceStatement`, optional `agreement.chargingMode`, optional caller `consentPolicy`, `policy.revocations`
+    and the excluded RNO/CPO key thumbprints, yielding `"bilateral-receipt-verified"`,
+    `"driver-pinned-receipt-verified"` or `"invalid"`.
+  - **`latestOrSoleOffer`**: `"not-proven"`.
 
 ### 14.6 Independent price publication policies and receipts
 
@@ -2618,14 +2624,214 @@ withheld:
   (`applicableOffers` concatenating both, `exhaustionStatus: "not-proven"`, `sessionEligibility:
   "not-proven"`).
 
-### 14.8 Open points
+### 14.8 Deterministic session cost calculation
+
+The gross-rate profiles of 14.4 (`"chargy-gross-rates/v1"` and `"chargy-contract-gross-rates/v1"`) apply
+only to a single unrestricted element of `ENERGY`, `FLAT` and `TIME` without `vat`. Profile
+`"wwcp-poi-tariff-calculation/v1"` (`ChargingSessionCost.TryCalculate` of WWCP_POI3,
+`calculateChargingSessionCost` of WWCP_POI.TS) evaluates arbitrary effective `ChargingTariff`s,
+`PriceStatement` element overrides and `ChargingTariffOffer`s (`chargingTariff` or `discount`) deterministically
+across implementations:
+
+- **Inputs:**
+  - `periods` (`1..1024` entries): ordered session periods `{ startTimestamp, endTimestamp, energyKWh?, mode?,
+    powerW?, currentA? }`, with timestamps as in 5.4 (`startTimestamp` ≤ `endTimestamp`, `endTimestamp −
+    startTimestamp` ≤ `366` days), `mode` one of `"charging"` (default), `"parking"`, `"reservation"` or
+    `"reservationExpires"`, `energyKWh` a non-negative decimal (`0` when `mode != "charging"`), and optional
+    non-negative decimals `powerW` (in W) and `currentA` (in A). Either `periods` consists of a single
+    `"reservationExpires"` period, or optional contiguous `"reservation"` periods precede contiguous
+    `"charging"`/`"parking"` periods (`period[i].endTimestamp == period[i + 1].startTimestamp`, and the last
+    `"reservation"` period's `endTimestamp` ≤ the first `"charging"`/`"parking"` period's `startTimestamp`).
+    Two signed meter readings `(t_0, E_0)` and `(t_1, E_1)` form the single period
+    `{ startTimestamp: t_0, endTimestamp: t_1, energyKWh: E_1 − E_0, mode: "charging" }`.
+  - `timeZone` (optional): a region IANA time zone of the EVSE's charging pool (9.4; invalid or unknown names
+    MUST be refused; absent means `UTC`).
+  - `tariff` (optional): a complete effective `ChargingTariff` (`currency`, non-empty `elements`, optional
+    `minPrice`, `maxPrice`, `validFrom`, `validUntil`), optionally accompanied by `priceStatementElements`
+    (non-empty `ChargingTariffElement[]` from a verified `PriceStatement`, 12.1, replacing `tariff.elements`
+    while keeping `tariff`'s `currency`, `minPrice`, `maxPrice` and validity).
+  - `offer` (optional): a `ChargingTariffOffer` (`chargingTariff` or `discount`). At least one of `tariff` and
+    `offer.chargingTariff` MUST be given; when both `tariff` and `offer.chargingTariff` are given, their
+    `currency` MUST match. An `offer` carrying `discount` requires `tariff`.
+- **Offer and tariff validity on slices:** let `sessionStart` be the `startTimestamp` of the first
+  non-`"reservation"` period (or of `periods[0]` when all periods are `"reservation"`). On a positive-duration
+  slice `[sStart, sEnd)` (`sStart < sEnd`), `offer` applies throughout the slice when `offer != null`,
+  `notBefore == null || sStart >= notBefore`, `notAfter == null || sStart < notAfter` and
+  `IsOpenAt(sStart, timeZone)` (9.4); on a zero-duration period (`pStart == pEnd`), when
+  `offer.AppliesAt(pStart, timeZone)` holds. On any slice where `offer` does not apply (or carries `discount`),
+  `tariff` MUST be present and the slice MUST lie within `[tariff.validFrom, tariff.validUntil)` (`validFrom`
+  inclusive, `validUntil` exclusive; `pStart < validUntil` for zero-duration periods).
+- **Deterministic slicing and metrological separability:**
+  - Each positive-duration period `[pStart, pEnd)` is partitioned into `K` ≥ `1` contiguous time slices at
+    every UTC instant strictly inside `(pStart, pEnd)` from: `offer.notBefore`, `offer.notAfter`,
+    `offer.openingTimes` (`exceptionalOpenings`, `exceptionalClosings` and local `regularOpenings` minute
+    transitions), `sessionStart + minDuration` and `sessionStart + maxDuration` (exact to `100 ns` ticks;
+    `minDuration`/`maxDuration` with more than `7` fractional decimal places are refused), and local `00:00`
+    plus restriction `startTime`/`endTime` transitions in `timeZone` (including both UTC occurrences of an
+    ambiguous DST fall-back minute and the spring-forward jump of a skipped DST minute).
+  - Each period with `dE = energyKWh * 1000 > 0` (in Wh, starting from cumulative session energy `E_0` Wh) is
+    partitioned into `M` ≥ `1` contiguous energy bands `[e_m, e_{m+1})` at every `minEnergy` and `maxEnergy`
+    threshold strictly inside `(E_0, E_0 + dE)`.
+  - **No interpolated energy:** if `dE > 0` and for any energy band `m` the active `ENERGY` bucket `(source,
+    elementIndex)` differs across the `K` time slices, calculation MUST fail (`ambiguous energy distribution`:
+    an intermediate meter reading at the time/offer boundary is required). Symmetrically, if `dE > 0` and for
+    any time slice `k` an active non-`ENERGY` bucket differs across the `M` energy bands, calculation MUST
+    fail (`ambiguous time distribution`: an intermediate meter reading at the energy threshold is required).
+  - If any candidate element for the period's `mode` specifies `minPower`/`maxPower` while `powerW` is omitted,
+    or specifies `minCurrent`/`maxCurrent` while `currentA` is omitted, or if a matching element supplies an
+    active `MIN_CURRENT`/`MAX_CURRENT` component while `currentA` is omitted, calculation MUST fail.
+- **Element selection and bucket accumulation (OCPI first-match per dimension):**
+  - On the active element list (`offer.chargingTariff.elements` with `source = "offer"` when an offer price
+    applies; base elements with `discount` scaling net `price` by `(100 − percent) / 100` on reduced dimensions
+    - giving `source = "offer"` on reduced dimensions and `source = "tariff"` on unreduced dimensions - when an
+    offer discount applies; or unscaled base elements with `source = "tariff"` otherwise), an element's
+    `restrictions` hold at `(sliceStart, cumulativeEnergyWh, period)` when:
+    - `reservation` matches `period.mode` (`"RESERVATION"` iff `mode == "reservation"`, `"RESERVATION_EXPIRES"`
+      iff `mode == "reservationExpires"`, absent iff `mode` is `"charging"` or `"parking"`);
+    - in `timeZone` at `sliceStart`, `localDate >= startDate` and `localDate < endDate`, and for `daysOfWeek` /
+      `startTime` / `endTime`: without `endTime < startTime`, `localTime >= startTime`, `localTime < endTime`
+      and `localDayOfWeek ∈ daysOfWeek`; with overnight `endTime < startTime`, either `localTime >= startTime`
+      with `localDayOfWeek ∈ daysOfWeek` (when `daysOfWeek` is given) or `localTime < endTime` with the
+      previous calendar day's `DayOfWeek ∈ daysOfWeek` (when `daysOfWeek` is given);
+    - with `elapsedSeconds = (sliceStart − sessionStart)` in exact decimal seconds, `elapsedSeconds >=
+      minDuration` and `elapsedSeconds < maxDuration`;
+    - `cumulativeEnergyWh >= minEnergy` and `cumulativeEnergyWh < maxEnergy`;
+    - `period.powerW >= minPower` and `period.powerW < maxPower` (except `0 <= 0` when `minPower == maxPower == 0`
+      and `powerW == 0`), and `period.currentA >= minCurrent` and `period.currentA < maxCurrent` (likewise when
+      `minCurrent == maxCurrent == 0` and `currentA == 0`).
+  - For each applicable dimension independently (`FLAT`; `ENERGY` when `dE > 0`; `TIME` when `mode` is
+    `"charging"` or `"reservation"` and slice duration > `0`; `PARKING_TIME` when `mode == "parking"` and slice
+    duration > `0`; `MIN_CURRENT` and `MAX_CURRENT` when `mode == "charging"` and `period.currentA` > `0` or
+    slice duration ≥ `0` with `currentA` given), the **first** matching element in `elements` that contains a
+    `priceComponent` of that `type` selects its first `priceComponent` of that `type`, accumulated into bucket
+    `(source, elementIndex, type)`:
+    - `FLAT`: billed once (`rawQuantity = billedQuantity = 1`);
+    - `ENERGY`: `rawQuantity` = sum of `(e_{m+1} − e_m)` in Wh;
+    - `TIME` and `PARKING_TIME`: `rawQuantity` = sum of `(sEnd − sStart)` in exact decimal seconds;
+    - `MAX_CURRENT` / `MIN_CURRENT`: maximum / minimum `currentA` across slices where that bucket was active
+      (omitted when `rawQuantity == 0`).
+    Billed `lines` are ordered canonically by `(source == "tariff" ? 0 : 1, elementIndex, dimension)`
+    (`dimension` compared ordinally).
+- **Arithmetic, price limits and rounding:**
+  - All arithmetic uses `System.Decimal` (`96`-bit mantissa, scale `0..28`, half-to-even intermediate division,
+    matching `NetDecimal` of WWCP_POI.TS).
+  - For each non-`FLAT` bucket with `rawQuantity > 0`, `billedQuantity = ceil(rawQuantity / stepSize) * stepSize`.
+    With `unitDivisor = 1000` (`ENERGY`), `3600` (`TIME`, `PARKING_TIME`) or `1` (`FLAT`, `MAX_CURRENT`,
+    `MIN_CURRENT`), bucket net cost is `net_b = unitPrice * billedQuantity / unitDivisor`, and when `vat` is
+    given, bucket gross cost is `gross_b = (unitPrice * (100 + vat) / 100) * billedQuantity / unitDivisor`
+    (multiplying before dividing, matching `EVTalerRates`).
+  - **Session `minPrice` and `maxPrice`:** when `offer` applies to every slice of the session and carries
+    `chargingTariff`, `offer.chargingTariff`'s `minPrice` and `maxPrice` apply; when `offer` applies to every
+    slice and carries `discount` with empty `dimensions`, `tariff`'s `minPrice` and `maxPrice` scaled by
+    `(100 − percent) / 100` apply; otherwise `tariff`'s unscaled `minPrice` and `maxPrice` apply. Unrounded
+    `subtotalExcludingVAT = sum(net_b)` is clamped to `[minPrice.excludingVAT, maxPrice.excludingVAT]`. When
+    every billed bucket specifies `vat` (including when no bucket is billed, giving `0`), unrounded
+    `subtotalIncludingVAT = sum(gross_b)` is clamped to `minPrice.includingVAT` and `maxPrice.includingVAT`; if
+    a price limit applies (or could bind) while omitting `includingVAT`, `totalIncludingVAT` and `totalVAT` are
+    omitted (`null` / `undefined`).
+  - `totalExcludingVAT` and (when known) `totalIncludingVAT` are rounded to the ISO 4217 minor unit of
+    `currency` (`0` fractional digits for `BIF`, `CLP`, `DJF`, `GNF`, `ISK`, `JPY`, `KMF`, `KRW`, `PYG`, `RWF`,
+    `UGX`, `UYI`, `VND`, `VUV`, `XAF`, `XOF`, `XPF`; `3` for `BHD`, `IQD`, `JOD`, `KWD`, `LYD`, `OMR`, `TND`;
+    `4` for `CLF`, `UYW`; `2` otherwise) using **half away from zero**, and `totalVAT = totalIncludingVAT −
+    totalExcludingVAT`.
+
+### 14.9 Customer consent receipts
+
+A `SessionPriceAgreement` (14.4) is signed unilaterally by the charging station operator after or at session
+start; it does not prove which commercial terms the driver accepted before energizing the EVSE. Conversely,
+binding a persistent customer certificate or contract identifier into public or shared session evidence would
+link charging sessions across stations. A **customer consent receipt** proves bilateral pre-session agreement
+without persistent customer identifiers: the driver's app generates a fresh single-session ephemeral COSE
+keypair, signs a short-lived **customer consent** (`customerConsent/v1`), and obtains a pre-start
+countersignature (`customerConsentReceipt/v1`) from the charging station operator or e-mobility provider
+before charging starts.
+
+**Customer consent:**
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/customerConsent/v1",
+  "roamingNetworkId": "rn1", "EVSEId": "DE*GEF*E1*1", "chargingMode": "adhoc",
+  "chargingTariffId": "DE*GEF*T_DC", "tariffSHA256": "<64 hex digits>",
+  "priceStatementDigest": "<64 hex digits>", "priceStatementSHA256": "<64 hex digits>",
+  "chargingTariffOfferId": "gef-evening-20", "offerSHA256": "<64 hex digits>",
+  "eMobilityProviderId": "DE-GDF", "nonce": "<32..128 hex digits>",
+  "ephemeralKey": { "@id": "<64 hex digits>", "key": "<Base64 COSE_Key>" },
+  "consentedAt": "2026-06-01T09:59:40.000Z", "notAfter": "2026-06-01T10:04:40.000Z",
+  "algorithm": "Ed25519", "value": "<Base64>" }
+```
+
+- A reader MUST refuse unknown properties, another `@context`, `roamingNetworkId`, `EVSEId`, `algorithm` (and,
+  when given, `chargingTariffId`, `chargingTariffOfferId` and `eMobilityProviderId`) that are not publication
+  identifiers (14.6), a `chargingMode` other than `"adhoc"` or `"contract"`, `eMobilityProviderId` given when
+  `chargingMode == "adhoc"`, `nonce` not consisting of `16` to `64` bytes (`32` to `128` even-length lowercase
+  hexadecimal digits), `ephemeralKey` naming any property other than `@id` and `key` or failing `POIPublicKey`
+  parsing (4.1: no `holder`, `notBefore`, `notAfter` or `usages`), timestamps not written as in 5.4,
+  `notAfter` ≤ `consentedAt` or `notAfter − consentedAt` > `900 s` (`15` minutes), or `value` outside `1..131072`
+  characters.
+- **Commercial hash pairs:** `chargingTariffId` and `tariffSHA256` MUST be given together or omitted together;
+  `priceStatementDigest` and `priceStatementSHA256` MUST be given together or omitted together, and require
+  `chargingTariffId` and `tariffSHA256`; `chargingTariffOfferId` and `offerSHA256` MUST be given together or
+  omitted together; and at least one of `tariffSHA256` and `offerSHA256` MUST be given. Every `…SHA256` and
+  `priceStatementDigest` MUST be 64 lowercase hexadecimal digits (`tariffSHA256` and `priceStatementSHA256` as
+  in 14.6, `offerSHA256` the SHA-256 of the canonical JSON of the complete `ChargingTariffOffer`).
+- **Ephemeral signature:** the signature input is the canonical JSON of `consent` without `value` (`@context`
+  included), verified with `ephemeralKey` and `algorithm` as in section 4.
+
+**Customer consent receipt:**
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/customerConsentReceipt/v1",
+  "consent": { … },
+  "role": "chargingStationOperator", "signer": "DE*GEF",
+  "countersignedAt": "2026-06-01T09:59:41.000Z",
+  "algorithm": "Ed25519", "keyId": "<@id>", "value": "<Base64>" }
+```
+
+- Exact properties as shown; `role` MUST be `"chargingStationOperator"` or `"eMobilityProvider"` (when
+  `role == "eMobilityProvider"`, `consent.chargingMode` MUST be `"contract"` and `consent.eMobilityProviderId`
+  MUST equal `signer`), `signer`, `algorithm` and `keyId` MUST be publication identifiers, `countersignedAt`
+  MUST satisfy `consent.consentedAt` ≤ `countersignedAt` ≤ `consent.notAfter`, and `value` MUST be `1..131072`
+  characters.
+- **Countersignature and digest:** the signature input is the canonical JSON of the receipt without top-level
+  `value` (`@context` and complete signed `consent`, including `consent.value`, included). The receipt's
+  **digest** is the SHA-256 of the canonical JSON of the complete receipt (`value` included), as 64 lowercase
+  hexadecimal digits.
+
+**Verification** (`verifyCustomerConsentReceipt` / `CustomerConsentVerification.TryVerify`) against a
+`VerifiedChargingStation` for `{ evseId, chargingStarted, now, chargingMode?, tariff?, statement?, offer?,
+providerId?, providerSigningKeys?, excludedKeyMaterial?, revocations?, policy? }` (`chargingStarted` ≤ `now`;
+optional local `CustomerConsentPolicy` `{ expectedEphemeralKeyThumbprint?, expectedReceiptSHA256? }`, each 64
+lowercase hexadecimal digits when given):
+
+- When no receipt is supplied, status is `"not-proven"` (`customerIdentity: "ephemeral-unlinked"`,
+  `driverOrigin: "unpinned"`).
+- Otherwise the receipt is `"invalid"` unless:
+  - it parses as a `CustomerConsentReceipt`, `consent.ephemeralKey["@id"]` is disjoint from every RNO, CPO and
+    EMSP identity and signing key thumbprint (`station`, `providerSigningKeys` and `excludedKeyMaterial`), and
+    `consent.value` verifies with `consent.ephemeralKey`;
+  - `consent.roamingNetworkId == station.roamingNetworkId`, `consent.EVSEId == evseId`, `countersignedAt` ≤
+    `chargingStarted` ≤ `consent.notAfter`, and `countersignedAt` ≤ `now`;
+  - for `role == "chargingStationOperator"`, `signer == station.operator["@id"]` and `keyId` names a key in
+    `station.operatorSigningKeys`; for `role == "eMobilityProvider"`, `signer == providerId` and `keyId` names
+    a key in `providerSigningKeys`; in either case the key MUST be valid at both `countersignedAt` and
+    `chargingStarted`, MUST allow signing `priceStatements` (4.1), MUST NOT be compromised at `countersignedAt`
+    (`revocations`), and `receipt.value` MUST verify with it;
+  - `consent.chargingMode` matches `chargingMode` (when given), `consent.eMobilityProviderId` matches
+    `providerId` (when given), and `consent`'s tariff, price-statement and offer ID/hash pairs match the exact
+    supplied `tariff`, `statement` and `offer` (present iff supplied);
+  - when `policy` specifies `expectedEphemeralKeyThumbprint` or `expectedReceiptSHA256`, they match
+    `consent.ephemeralKey["@id"]` and the receipt's digest.
+- When valid, status is `"driver-pinned-receipt-verified"` (`driverOrigin: "caller-pinned"`) if `policy`
+  pinned at least one of `expectedEphemeralKeyThumbprint` or `expectedReceiptSHA256`, and
+  `"bilateral-receipt-verified"` (`driverOrigin: "unpinned"`) otherwise (`customerIdentity:
+  "ephemeral-unlinked"`). Without caller pinning, a third party proves the counterparty's pre-start commitment
+  to those exact terms, while the unlinked ephemeral key does not by itself identify which device generated it.
+
+### 14.10 Open points
 
 1. **Measurement keys beyond P-256 and EVSE meters:** station-level measurement signers, curves beyond
    `prime256v1`, `EDL40` and manufacturer certificate chains (8.8, point 1) need explicit binding profiles.
-2. **Tariff and offer evaluation:** deterministic session-amount calculation with `restrictions`, `stepSize`
-   rounding, `vat` and offer `discount`s, and runtime statements of early offer `exhausted` status (9.5,
-   point 2).
-3. **Customer consent receipts:** privacy-preserving evidence that the driver accepted the specific offer
-   before charging started.
-4. **Witness discovery and actual time:** signed witness directories (10.7, point 2) and independently
+2. **Early offer exhaustion statements:** runtime statements proving when an offer became `exhausted` before
+   `notAfter` (9.5, point 2; deterministic tariff and offer cost calculation is specified in 14.8).
+3. **Witness discovery and actual time:** signed witness directories (10.7, point 2) and independently
    attested physical measurement time.

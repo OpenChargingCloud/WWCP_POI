@@ -34,7 +34,7 @@ flowchart TD
 
 | Priority | Work Package | Repositories | Core Outcome | Status |
 |---|---|---|---|---|
-| **P1** | **WP 1:** Tariff, Pre-Session Publication & Roaming Proofs | `WWCP_POI`, `WWCP_POI.TS`, `WWCPPOIConformanceTests`, `ChargyWebApp` | Proves that tariffs and commercial offers are authentic, unwithheld, pre-published, and deterministically priced | In progress (`1.1` ✅, `1.2` ✅) |
+| **P1** | **WP 1:** Tariff, Pre-Session Publication & Roaming Proofs | `WWCP_POI`, `WWCP_POI.TS`, `WWCPPOIConformanceTests`, `ChargyWebApp` | Proves that tariffs and commercial offers are authentic, unwithheld, pre-published, deterministically priced, and bilaterally consented to | ✅ Done (`1.1`–`1.4` ✅) |
 | **P2** | **WP 2:** Multi-Hub Quorum & Witness Operations | `WWCP_POI`, `RoamingHubCLI` | Eliminates single-hub operational bottlenecks in quorum co-signing, checkpointing, and witnessing | Open |
 | **P3** | **WP 3:** Metrology, Meter Keys, QI-Digital & Status Proofs | `WWCP_POI`, `WWCP_POI.TS`, `ChargyCore`, `ChargyWebApp` | Expands meter verification beyond the P-256 pilot and elevates QI-Digital & signed status statements | Open |
 | **P4** | **WP 4:** Discovery, Key Lifecycle & Long-Term Evidence | `WWCP_POI`, `WWCP_POI.TS`, `ChargyWebApp` | Solves trust-anchor/witness discovery and preserves verifiability across compaction and epochs | Open |
@@ -71,24 +71,34 @@ tariffs without an inclusion proof. Specified and implemented **Offer Proofs** (
   (TypeScript), backed by 17 golden vectors in `poi-trust.json`.
 * **Optional follow-up:** Surface verified `offerProof` results in `ChargyWebApp`.
 
-### 1.3 Deterministic Session Tariff & Offer Calculation Profile
+### 1.3 ✅ Deterministic Session Tariff & Offer Calculation Profile (Done)
 `chargy-gross-rates/v1` (`14.4`) intentionally restricts itself to a single unrestricted element (`ENERGY`, `FLAT`,
 `TIME`) and rate matching against an OCMF start payload — without time windows, power/current tiers, parking/blocking
 fees (`PARKING_TIME`), `stepSize` billing increments, `vat`, or `ChargingTariffOffer` discounts/override prices.
-* **To-do:** Specify a deterministic general tariff calculation profile in [SPECIFICATION.md](SPECIFICATION.md)
-  (extending the exact decimal arithmetic of `EVTalerRates` to full POI `ChargingTariff` + `ChargingTariffOffer`
-  elements, `restrictions` in the pool's IANA `timeZone`, `stepSize` quantization, net/VAT/gross breakdown, and currency
-  rounding) that computes the exact verifiable session cost from signed start/end meter readings (or session intervals)
-  and a proven tariff/offer.
-* **To-do:** Implement the calculator identically in `WWCP_POI3` and `WWCP_POI.TS` (`NetDecimal` / `System.Decimal`) and
-  pin edge cases with golden conformance vectors in `WWCPPOIConformanceTests`.
+Specified and implemented the deterministic general session cost profile **`"wwcp-poi-tariff-calculation/v1"`** in
+[SPECIFICATION.md](SPECIFICATION.md) `14.8` and [docs/ChargingTariff.md](docs/ChargingTariff.md):
+* **Metrologically sound slicing (`K × M` grid without interpolated kWh):** Partitions each period along exact UTC
+  boundary cut-points (IANA wall-clock windows, overnight wrap-around, DST spring-forward/fall-back transitions,
+  `minDuration`/`maxDuration`, and `ChargingTariffOffer` `notBefore`/`notAfter`/`openingTimes`) and cumulative Wh bands
+  (`minEnergy`/`maxEnergy`), refusing mid-period `ENERGY` price changes lacking an intermediate meter reading instead of
+  interpolating kWh.
+* **Exact decimal & currency arithmetic:** Implements `stepSize` ceiling quantization on aggregated per-bucket raw
+  quantities, exact `minPrice`/`maxPrice` clamping, net/VAT/gross line and session breakdown, and currency rounding
+  identically in `ChargingSessionCost` (`WWCP_POI3`) and `calculateChargingSessionCost` (`WWCP_POI.TS`), pinned by 30
+  golden vectors in `poi-tariffs.json` (anchored on the Example A16 EV Taler settlement).
 
-### 1.4 Optional Customer Consent Receipt
+### 1.4 ✅ Privacy-Preserving Customer Consent Receipt (Done)
 `sessionPriceAgreement/v1` proves which tariff and price statement the *CPO* bound to a session, not which tariff the
-*driver* consented to before authorization.
-* **To-do:** Define a privacy-preserving bilateral consent receipt format (e.g., an ephemeral session key of the driver's
-  app signing `{evseId, tariffSHA256, priceStatementSHA256?, offerSHA256?, startTimestamp, nonce}`, countersigned by the
-  CPO or EMSP before charging starts) without linking persistent driver identities on public servers.
+*driver* consented to before authorization. Specified and implemented **Customer Consent Receipts** (`customerConsent/v1`
+and `customerConsentReceipt/v1`) in [SPECIFICATION.md](SPECIFICATION.md) `14.5` and `14.9`:
+* **Privacy by schema (unlinked ephemeral session keys):** The driver's app signs `{ roamingNetworkId, EVSEId,
+  chargingMode, tariffSHA256?, priceStatementDigest?/priceStatementSHA256?, offerSHA256?, nonce (16..64 B), consentedAt,
+  notAfter (<= 15 min) }` with a fresh per-session ephemeral COSE key (`{"@id", "key"}` — `holder` and persistent IDs
+  forbidden by schema, key thumbprint disjoint from all RNO/CPO/EMSP keys).
+* **Bilateral pre-start countersignature & caller pinning:** Countersigned before `chargingStarted` by an authorized CPO
+  (`role: "chargingStationOperator"`) or EMSP (`role: "eMobilityProvider"`) `priceStatements` signing key, yielding
+  `"bilateral-receipt-verified"` for neutral auditors and `"driver-pinned-receipt-verified"` when matched against the
+  driver's local `CustomerConsentPolicy`, backed by 23 golden vectors in `poi-verifier.json`.
 
 ---
 

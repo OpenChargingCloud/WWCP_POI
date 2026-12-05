@@ -636,7 +636,10 @@ received.Given("chargingStationOperators", "chargingPools", "chargingStations");
   its current prices (`TryGetCurrentPrices`); `VerifiedChargingTariffOffers` (`SPECIFICATION.md`, section 14.7) verifies an
   offer proof (`history.TryGetOfferProof(…)`, `GET ~/RNs/{id}/EVSEs/{EVSE_Id}/offerProof?eMobilityProviderId=…`), proving
   all covering and applicable offers of the operator and of an optional e-mobility provider, their precedence and the
-  absence of withheld offers (`exhaustionStatus` and `sessionEligibility` remaining `"not-proven"`). `VerifiedMeterKeyBinding` binds the one P-256 key of the meter of an EVSE
+  absence of withheld offers (`exhaustionStatus` and `sessionEligibility` remaining `"not-proven"`); and `ChargingSessionCost`
+  (`SPECIFICATION.md`, section 14.8, `"wwcp-poi-tariff-calculation/v1"`) calculates deterministic session costs across
+  effective tariffs, price statement overrides and charging tariff offers (`restrictions` in the pool's IANA time zone,
+  `stepSize` increments, `vat`, `minPrice`/`maxPrice`, and exact `System.Decimal` minor-unit rounding). `VerifiedMeterKeyBinding` binds the one P-256 key of the meter of an EVSE
   of a given serial number, as SubjectPublicKeyInfo or COSE key with one canonical identity, never searching other
   meters or keys. `HistoricalMeterEvidence` (`historicalMeterEvidence/v1`) verifies the keys of a meter at the signed
   times of measurements with the operator of that time, under the current local authorization or a
@@ -653,7 +656,10 @@ received.Given("chargingStationOperators", "chargingPools", "chargingStations");
   `witnessPublications`) lets an independent witness state that it retrieved the price publicly, and
   `PricePublicationVerification` counts the organizations of a `WitnessPublicationPolicy` the verifier accepted
   (`witnessPublicationPolicy/v1`) whose receipts, their clock error included, are before the signed start, no key or
-  identity of the RNO or the CPO among them. `TrustTransition` (`trustTransition/v1`) delegates trust to a next trust anchor and
+  identity of the RNO or the CPO among them; and `CustomerConsent` / `CustomerConsentReceipt` (`customerConsent/v1`,
+  `customerConsentReceipt/v1`, `SPECIFICATION.md`, section 14.9) prove bilateral pre-start customer consent with a
+  per-session ephemeral COSE key (`"bilateral-receipt-verified"`, or `"driver-pinned-receipt-verified"` when pinned by
+  local `CustomerConsentPolicy`) without persistent customer identifiers. `TrustTransition` (`trustTransition/v1`) delegates trust to a next trust anchor and
   operator, signed by quorums of the holders of both, optionally opening the next epoch; `VerifiedTrustTransition`
   gives the context of it. Each is made here as WWCP_POI.TS verifies it, of its vectors in `WWCP_POI3_Tests/Vectors/TS`;
   the local journal of the versions an app observed is the app's and stays in WWCP_POI.TS.
