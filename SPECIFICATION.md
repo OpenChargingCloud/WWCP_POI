@@ -6,7 +6,9 @@ for many entities: templates, groups and offers (section 9). The examples in sec
 `WWCP_POI3_Tests/SpecificationVectorsTests.cs`. Section 8 specifies proofs of single entities, e.g. of
 one charging station, by a signed hash tree, checked against attestations. Section 10 specifies
 checkpoints, the witnessed and lasting evidence of a history, section 11 epochs, a history going on under
-new algorithms, and section 12 price statements, the signed evidence of prices at runtime.
+new algorithms, section 12 price statements, the signed evidence of prices at runtime, section 13 local
+trust contexts and compact trust transitions, and section 14 session, meter and price publication
+verification.
 
 The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
@@ -324,9 +326,9 @@ and an identity key naming any:
 |---|---|
 | `infrastructure` | charging pools, stations, EVSEs, their templates and groups, energy meter templates and groups, grid connection points, parking garages, spaces, sensors, products and their templates and groups |
 | `tariffs` | charging tariffs, their templates and groups, charging tariff offers |
-| `priceStatements` | price statements (section 12) |
-| `chargeTransparencyRecords` | the charge transparency records of a charging station operator, e.g. the signed documents of its charging sessions: signed outside the history, a verifier takes the key from a verified proof of the station |
-| `witnessPublications` | the receipts of an independent witness that it retrieved a price publicly, signed outside the history: a verifier takes the key from a witness publication policy it accepted |
+| `priceStatements` | price statements (section 12) and session price assignments (14.4) |
+| `chargeTransparencyRecords` | the charge transparency records of a charging station operator, e.g. the signed documents of its charging sessions: signed outside the history, a verifier takes the key from a verified proof of the station (14.3) |
+| `witnessPublications` | the receipts of an independent witness that it retrieved a price publicly, signed outside the history: a verifier takes the key from a witness publication policy it accepted (14.6) |
 | `models` | the models of a charging station or energy meter manufacturer |
 | `software` | the transparency software releases of a transparency software manufacturer |
 | `certificates` | the certificates of a conformity assessment body, of charging station and energy meter models |
@@ -1419,8 +1421,8 @@ Section 6 has an example.
 8. **Offers:** a station proof gives no charging tariff offers (9.5, point 2).
 9. **Key statements kept:** the key statements one after the other (8.6) are those of the commits a history still
    holds. Whether a history keeps all of them, also after it dropped the commits stating them (10.6) and across
-   epochs (section 11), or names the archive segments holding them, is open; so is how they relate to a compact
-   delegation of trust signed by the quorums of both sides.
+   epochs (section 11), or names the archive segments holding them, is open; section 13.3 specifies compact
+   delegations of trust signed by the quorums of both sides.
 
 
 ## 9. Templates, groups and offers
@@ -1628,8 +1630,9 @@ EVSEs throughout.
 1. **Templates of others:** e.g. the templates of a charging station manufacturer for its models,
    named by charging stations of many operators. A member takes them by naming them, but their owner
    would then change what the member takes, unless the member names them with their ETag.
-2. **Proofs of offers:** a station proof could give the offers covering it only together with a proof
-   that no other does, e.g. by a tree over the member lists of groups.
+2. **Proofs of offers:** a station proof stays scoped to static tariffs; a dedicated offer proof endpoint
+   (e.g. `~/RNs/{RN_Id}/EVSEs/{EVSE_Id}/offerProof`) could give the offers covering an EVSE together with a
+   proof that no other higher-precedence offer does, e.g. over the offers and group memberships of the party.
 3. **Groups of other parties:** grid operators, parking operators or a funding authority, which is no
    party of the network yet, might collect EVSEs of operators as providers do (9.3).
 4. **Removing what a template gives:** arrays are united; a member can not drop a connector or a brand
@@ -2112,3 +2115,445 @@ gets the statements of a checkpoint along with it.
    takes the current statements of another server first, as a peer does when it connects; the others
    refuse what it states before as out of date.
 3. **Status:** the availability of a station is not stated yet (8.8, point 4).
+
+
+## 13. Local trust contexts and trust transitions
+
+Importing a trust anchor (section 8.6) MUST NOT by itself authorize its keys: a verifier given a
+`RoamingNetworkTrustAnchor` trusts every identity key it pins. An application that lets its user review,
+accept or exclude individual identity keys evaluates a **local trust context** (13.1) for current checks, a
+**historical trust context** (13.2) for archived sessions, and follows quorum or epoch handoffs across
+saved policies via **compact trust transitions** (13.3).
+
+### 13.1 Local trust contexts
+
+A **trust context** binds a trust anchor, the subset of its identity key `@id`s the application trusts
+locally (`trustedIdentityKeyIds`), a verified key statement (8.6), and a single evaluation timestamp `at`:
+
+- **Key statement digest** (`keyStatementDigest`): the SHA-256, as 64 lowercase hexadecimal digits, of the
+  canonical JSON (section 1) of the key statement's content - the statement without `signatures`, with its
+  `"@context": "https://open.charging.cloud/contexts/wwcp/roamingNetwork/keyStatement/v3"`, also where the
+  statement was read embedded without `@context`.
+- **Trusted holders** (`trustedHolders`): for each holder entry of the trust anchor, in its order, the
+  `@id`s of that entry contained in `trustedIdentityKeyIds`. An entry with no locally trusted key stays an
+  empty array in `trustedHolders` so that no key changes its holder index; the context's `authorizedAnchor`
+  omits empty holder entries while keeping `minConsensus`, `urls`, `name` and `description` unchanged,
+  which neither splits a holder nor lowers the quorum.
+- **Evaluation:** the key statement MUST name `anchor.id` as `roamingNetworkId`. Against the key pool of
+  `statement.identityKeys` and optional `otherIdentityKeys` (e.g. `operator.identityKeys` of a proof):
+  - every signature whose `keyId` is in the pool MUST verify; a signature whose `keyId` is in neither is
+    passed over and counts for no holder (8.6);
+  - every key of a verified signature MUST be valid at `statement.signedAt`, and the statement MUST be
+    valid at `at` (`signedAt` ≤ `at` ≤ `validUntil`);
+  - the statement MUST group the trusted keys it names by `holder` as `trustedHolders` groups them (8.6),
+    and trusted keys of at least `requiredConsensus = max(anchor.minConsensus, statement.minConsensus)`
+    distinct holders MUST have signed it, two trusted keys of one holder counting once.
+  Evaluating `signatures`, `signers` (`trustedHolderCount > 0`), `quorum` and `validity` separately lets an
+  application inspect validly signed statements (`canTrustKeys` when `signatures` and `validity` hold)
+  before a quorum is authorized locally; a `TrustContext` exists ONLY when `signatures`, `quorum` and
+  `validity` all hold.
+- **Binding and lifetime:** a trust context verifies ONLY at `evaluatedAt` (`at`); verifying at another
+  timestamp MUST be refused until a fresh context is evaluated from current local decisions. A key
+  statement verified against the context MUST match `roamingNetworkId`, `roamingNetworkOperatorId` and
+  `keyStatementDigest`, and its signatures and trusted quorum are checked again: another key statement,
+  even genuinely signed, MUST be refused, as a context follows no successor on its own. A context starts in
+  epoch 1 unless a verified trust transition (13.3) attaches a later `epoch` (with `epochStartedAt` and the
+  verified `epochs`): in a later epoch, a proof MUST name its `commitId` with the epoch's
+  `identificationHash`, and only attestations in the epoch's `signatureAlgorithms` signed at or after
+  `epochStartedAt` count. A trust context MUST NOT be persisted or reconstructed from a stored verdict.
+
+### 13.2 Historical trust contexts
+
+Archived sessions and measurements are checked at their original timestamps, after the key statements and
+signing-key certificates of that time have expired, while still requiring fresh local authorization at the
+time of the check (`now`):
+
+- **From a reference statement:** given a trust anchor, a saved reference `keyStatement` with
+  `reference.signedAt` ≤ `now`, and current `trustedIdentityKeyIds`, the verifier evaluates a `TrustContext`
+  at `reference.signedAt` (13.1). Expiry of `reference` before `now` requires neither a server nor a new
+  statement.
+- **From an authority timeline:** given a current `TrustContext` and a non-empty list of verified intervals
+  `{ context, from, until }` (`from` < `until`, each matching `roamingNetworkId` and
+  `roamingNetworkOperatorId`), reconstructed from current local decisions and verified trust transitions
+  (13.3). Looking up `authorityAt(t)` selects the entry with `from` ≤ `t` < `until` and MUST fail unless
+  exactly one entry matches.
+- **Operation deadline:** `validUntil` is `evaluatedAt + 60 s`, bounding one verification operation rather
+  than historical document validity; no document or measurement after `evaluatedAt` (`now`) MAY be verified
+  under it.
+- **Historical operator context at `t`:** given the `operator` object of a historical proof or checkpoint
+  entry, a verifier MUST check that `operator["@id"]`, `statement.roamingNetworkOperatorId` and
+  `statement.roamingNetworkId` match the current authority, evaluate a `TrustContext` at `t` against
+  `authorityAt(t)?.authorizedAnchor` (or `current.authorizedAnchor` when the context carries no timeline)
+  with `operator.identityKeys` as `otherIdentityKeys`, attach `authority?.epoch ?? current.epoch` and
+  `current.epochs`, and - where the context carries no timeline - MUST refuse the historical statement if
+  `context.requiredConsensus < current.requiredConsensus`.
+
+### 13.3 Compact trust transitions
+
+A **trust transition** delegates local authorization from one policy and key statement to the next -
+optionally carrying the checkpoints of an ending epoch and the start of the next one (section 11) - signed
+by holder quorums of both the old and the new policy. It does not replace full change-set replay (section 5)
+or linear key-statement succession (8.6).
+
+**Policy identity** (`PolicyIdOf`): the SHA-256, as 64 lowercase hexadecimal digits, of the canonical JSON
+(section 1) of
+
+```json
+{ "holders": [ [ "<@id>", "…" ], … ], "minConsensus": 2, "network": "rn1", "urls": [ "https://…" ] }
+```
+
+`holders` as arrays of key `@id`s in the order of the trust anchor, `urls` normalized as standard absolute
+URIs (lowercase scheme and host, no default port) without trailing `/` and sorted in ordinal order, so that
+equivalent endpoint spellings identify one policy.
+
+**Representation:**
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/trustTransition/v1",
+  "sequence": 0, "previous": "<64 hex digits, from sequence 1 on>",
+  "fromPolicyId": "<64 hex digits>", "fromStatementDigest": "<64 hex digits>",
+  "toAnchor": "WWCP/TA-2:…", "toOperator": { "@id": "DE*RNO", … },
+  "signedAt": "2026-11-01T00:00:00.000Z", "validUntil": "2027-11-01T00:00:00.000Z",
+  "checkpoints": [ … ], "epochChange": { "genesis": { … }, "firstCheckpoint": { … } },
+  "signatures": [ { "side": "old", "algorithm": "Ed25519", "keyId": "<@id>", "value": "<Base64>" }, … ] }
+```
+
+- A reader MUST refuse any property outside `@context`, `sequence`, `previous`, `fromPolicyId`,
+  `fromStatementDigest`, `toAnchor`, `toOperator`, `signedAt`, `validUntil`, `checkpoints`, `epochChange`
+  and `signatures`, another `@context`, or an indented UTF-8 representation exceeding 2 MiB (`2,097,152`
+  bytes).
+- `sequence` is an integer from `0` to `31`; `previous` MUST be absent for `sequence` `0` and 64 lowercase
+  hexadecimal digits for `sequence` > `0`. `validUntil` MUST NOT be before `signedAt`. `toAnchor` MUST parse
+  as a trust anchor (8.6).
+- **Content, digest and signature input:** `content` is the transition object without `signatures` (its
+  `@context` included). Its **digest** (`previous` of the next transition) is the SHA-256 of the canonical
+  JSON of `content`, as 64 lowercase hexadecimal digits. Each entry of `signatures` has the exact properties
+  `side` (`"old"` or `"new"`), `algorithm`, `keyId` and `value`; its signature input is the canonical JSON
+  of `content` with `"side"`, `"algorithm"` and `"keyId"` added.
+
+**Verification** against a current `TrustContext` (`basis`), `fromOperator`, expected `sequence`, expected
+`previous`, current `epoch` and acceptance timestamp `acceptedAt`:
+
+- `signedAt` ≤ `acceptedAt` ≤ `validUntil`, `transition.sequence == sequence`, `transition.previous == previous`;
+- `fromPolicyId == PolicyIdOf(basis.anchor)`, `fromStatementDigest == basis.keyStatementDigest`,
+  `toAnchor.id == basis.roamingNetworkId` and `toOperator["@id"] == basis.roamingNetworkOperatorId`;
+- `fromOperator` MUST verify as a valid operator (8.6) under `basis`, and `toOperator` MUST verify under
+  the target `TrustContext` (`next`) evaluated from `toAnchor` and `toOperator.keyStatement` at
+  `transition.signedAt` with `toAnchor.keys` trusted;
+- **No quorum reduction or holder splitting:** `next.requiredConsensus` MUST NOT be less than
+  `basis.requiredConsensus`, and keys belonging to one holder entry of `basis.authorizedAnchor.holders`
+  MUST NOT appear in more than one holder entry of `toAnchor.holders`;
+- **Both quorums:** every signature MUST name a canonical `algorithm` and canonical Base64 `value` (section
+  4) and verify with an identity key of its side's operator (`statement.identityKeys` and
+  `operator.identityKeys`) valid at `transition.signedAt`. Counting distinct trusted holder indices on each
+  side, `"old"` MUST reach `basis.requiredConsensus` and `"new"` MUST reach `next.requiredConsensus`;
+- **Checkpoints and epoch handoff:** each entry of `checkpoints` MUST belong to the current `epoch` and
+  verify as an authorized checkpoint (14.2) under `fromOperator` at `checkpoint.createdAt`. When
+  `epochChange` is present, it MUST have the exact properties `genesis` and `firstCheckpoint`:
+  - `checkpoints` MUST NOT be empty, and its last entry `final` MUST name `next` (11.2) with
+    `final.createdAt` ≤ `transition.signedAt`;
+  - `genesis` MUST equal the deterministic genesis commit of `final.next` over `final.eTags` (11.3), and
+    `firstCheckpoint` MUST have `sequence` `0`, `epoch == final.next.epoch`, `commitId == genesis.id`,
+    `revision == 0`, the ETags of `genesis`, and `previous` naming `final.epoch`, `final.id` and
+    `final.eTags`;
+  - `final.createdAt` ≤ `firstCheckpoint.createdAt` ≤ `transition.signedAt`, and whenever `PolicyIdOf` or
+    `keyStatementDigest` changes between `basis` and `next`, `firstCheckpoint.createdAt` MUST equal
+    `transition.signedAt`;
+  - `firstCheckpoint` MUST carry valid `roamingNetworkOperator` signatures of at least
+    `next.requiredConsensus` holders under the `profiles` of the ending epoch and, separately, under
+    `final.next.profiles`, and MUST NOT carry any signature in an algorithm neither profile accepts (11.3).
+  The resulting context is in `final.next` with `epochStartedAt = firstCheckpoint.createdAt`.
+
+### 13.4 Open points
+
+1. **Longer transition chains:** `sequence` is bounded to `0..31`; compacting older transitions into a
+   fresh baseline anchor is the application's choice.
+2. **Local observation journals:** monotonic head tracking and persistent fork/gap memory across packets
+   (`compareObservedVersions` of WWCP_POI.TS) remain local application state rather than wire objects.
+
+
+## 14. Session, meter and price publication verification
+
+Sections 8, 10 and 12 specify how a roaming network proves a charging station, its commits and its price
+statements. This section specifies the envelopes and verification rules by which a verifier - such as
+transparency software or a driver's app - binds measurement keys (14.1, 14.2), CPO document keys (14.3),
+session prices (14.4, 14.5) and independent pre-start price publication receipts (14.6) to a concrete
+charging session.
+
+### 14.1 Meter-key binding
+
+Given a current `TrustContext` (13.1), a `ChargingStationProof` (8.4) and a request
+`{ evseId, meterSerialNumber, meterId?, keyId?, keyFormat }`, a verifier binds a single measurement public
+key to the EVSE without searching unrelated meters, falling back to party keys, or trying keys until a
+signature verifies:
+
+- The proof MUST verify for `evseId` under `context` with `station.verification.validUntil` ≥
+  `context.evaluatedAt`.
+- The proven EVSE `evseId` MUST embed an `energyMeter` object directly (`missing-meter` otherwise).
+- `meterSerialNumber` MUST NOT be empty or whitespace only, MUST equal `energyMeter.serialNumber`
+  ordinally, and `meterId`, if given, MUST equal `energyMeter["@id"]` (`identity-mismatch` otherwise).
+- Filtering `energyMeter.publicKeys` by `keyId` (when given) MUST leave **1** key (`ambiguous-key`
+  otherwise).
+- `keyFormat` MUST be given explicitly (`"spki-der"` or `"cose-key"`; a 64-character hex `@id` never
+  selects its derivation scheme):
+  - **`spki-der`:** `key` is Base64 of a strict DER `SubjectPublicKeyInfo` with no trailing bytes, algorithm
+    `id-ecPublicKey` (`1.2.840.10045.2.1`) and curve `prime256v1` (`1.2.840.10045.3.1.7`; any other OID is
+    `unsupported-key`), whose public key bit string is an uncompressed 65-byte point (`0x04 || X || Y`) on
+    P-256, and `@id` MUST equal the lowercase hex SHA-256 of the DER bytes (`idScheme`: `"sha256-spki"`).
+  - **`cose-key`:** `key` is Base64 of the deterministic CBOR of a public P-256 `COSE_Key` (`EC2`, curve
+    `P-256`, 32-byte `x` and `y` on the curve, no private parts), and `@id` MUST equal its lowercase hex
+    SHA-256 COSE key thumbprint [RFC 9679] (`idScheme`: `"sha256-cose-key-thumbprint"`).
+  Any malformed encoding, off-curve point or `@id` mismatch is refused as `invalid-key`.
+- **Normalized key:** the canonical P-256 `COSE_Key` of the curve and coordinates alone, as Base64 CBOR
+  (`encodings: ["COSE_Key", "CBOR", "base64"]`, `algorithm: "ECDSA-secp256r1"`), with `canonicalId` its
+  RFC 9679 thumbprint in lowercase hex (identical for both source formats), and `association:
+  "current-snapshot"`.
+
+### 14.2 Historical meter evidence and authorized checkpoints
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/historicalMeterEvidence/v1",
+  "EVSEId": "DE*GEF*E1*1",
+  "versions": [ { "chargingStationProof": { … }, "commitProof": { … },
+                  "checkpoints": [ { "checkpoint": { … }, "operator": { … } } ] } ] }
+```
+
+- A reader MUST refuse unknown properties on the envelope (`@context`, `EVSEId`, `versions`), on a version
+  entry (`chargingStationProof`, `commitProof`, `checkpoints`) and on a checkpoint entry (`checkpoint`,
+  `operator`), another `@context`, or an empty `versions` array.
+- **Caller policy** (`HistoricalPolicy`, never read from the evidence): `witnesses` (`[{ "witness", "key" }]`),
+  `requiredWitnesses` (integer ≥ `0`, `0` by default), `requirePublication` (`false` by default) and
+  `revocations` (`[{ "keyId", "invalidFrom" }]`). Ordinary key expiry does not invalidate a historical
+  signature made while the key was valid; a compromise entry excludes signatures and measurement-key uses
+  at timestamps `t` ≥ `invalidFrom`.
+
+**Authorized checkpoint verification** (`verifyAuthorizedCheckpoint`, shared with 13.3 and 14.5) under a
+current `TrustContext` or `HistoricalTrustContext` (`current`), a `checkpoint` (10.1), its historical
+`operator` JSON and `policy`:
+
+- `checkpoint.roamingNetworkId == current.roamingNetworkId`, `checkpoint.createdAt` ≤ `current.evaluatedAt`,
+  and `checkpoint.epoch` MUST be among `current.epochs`.
+- Starting from `required = authorityAt(checkpoint.createdAt)?.requiredConsensus ?? current.requiredConsensus`,
+  each signature of `checkpoint.signatures` is skipped (neither counted nor fatal) when its algorithm is not
+  accepted by the epoch's `profiles`, `signedAt < checkpoint.createdAt`, `signedAt > current.evaluatedAt`,
+  `keyId` is compromised at `signedAt`, or signature verification fails:
+  - for `role == "roamingNetworkOperator"`, the verifier evaluates the historical operator context of
+    `operator` at `signature.signedAt` (13.2), raises `required` to `max(required, context.requiredConsensus)`,
+    and counts the holder when the signing key is certified for `party` by a trusted identity key of its
+    holder that was not compromised at `signature.signedAt`;
+  - for `role == "witness"`, the verifier matches `(signer, keyId)` in `policy.witnesses`, requires the key
+    to be valid at `signature.signedAt` and allowed to sign `party`, and counts each witness and each witness
+    key at most once.
+- The checkpoint is refused unless counted RNO holders ≥ `required` and counted witnesses ≥
+  `requiredWitnesses`.
+
+**Measurement-time verification** for `{ evseId, meterSerialNumber, measurementTimes, keyFormat }`:
+
+- `evidence.EVSEId` MUST equal `evseId`, and the deduplicated `measurementTimes` MUST be non-empty with no
+  timestamp after `current.evaluatedAt`.
+- For each measurement timestamp `t`, a version matches when its `chargingStationProof` verifies under the
+  historical operator context at `t` (13.2), binds the meter key (14.1), still reaches
+  `context.requiredConsensus` after excluding attestations whose signing key or certifying identity key was
+  compromised at `attestation.signedAt`, and neither `key.id` nor `key.canonicalId` is compromised at `t`.
+- Verification MUST fail if no version matches `t`, or if matching versions bind more than one
+  `(meterId, canonicalId)`. Where several versions bind the same key, the one with the ordinally lowest
+  `commitId` is taken, with `association: "historical-attestation"`.
+- For each used version: without `commitProof`, verification MUST fail if `version.checkpoints` is non-empty,
+  `requirePublication` is `true`, or `requiredWitnesses` > `0`, and otherwise records `publication:
+  "missing"`. With `commitProof`, its checkpoint MUST be present in `version.checkpoints`, MUST NOT conflict
+  with another used checkpoint at the same `epoch:sequence`, MUST verify as an authorized checkpoint, and
+  `commitProof` MUST prove the station proof's `commitId` and `effectiveTree` ETag in that checkpoint (10.4),
+  recording `"witnessed-checkpoint"` when `witnessedBy` is non-empty and `"rno-checkpoint"` otherwise
+  (`timeBasis: "signed-measurement-timestamps"`, `independentTime: "not-proven"`, `latestVersion:
+  "not-proven"`).
+
+### 14.3 CPO charging document keys
+
+To verify charge transparency records signed by a charging station operator outside the history (4.1),
+`verifyChargingDocumentKeys` takes a current or historical trust authority `current`, a `ChargingStationProof`
+and `{ evseId, operatorId, at }`:
+
+- `at` MUST NOT be after `current.evaluatedAt`; the proof MUST verify for `evseId` under the historical
+  operator context at `at` (13.2), and `station.operator["@id"]` MUST equal `operatorId`.
+- Every signing key of `station.operatorSigningKeys` valid at `at` that may sign `chargeTransparencyRecords`
+  (naming `chargeTransparencyRecords` or no `usages`, 4.1) is normalized to Base64 of its deterministic CBOR
+  `COSE_Key` (`encodings: ["COSE_Key", "CBOR", "base64"]`, `keyUsage: ["signCTRs"]`), with `algorithm`
+  `"ECDSA-secp256r1"`, `"ECDSA-secp384r1"`, `"ECDSA-secp521r1"`, `"EdDSA-Ed25519"`, `"EdDSA-Ed448"` or
+  `"ECDSA-secp256k1"` for COSE curves `1, 2, 3, 6, 7, 8`, or the key's COSE algorithm name (e.g.
+  `"ML-DSA-65"`) where it has no curve; an unknown curve or algorithm, or an empty set of authorized keys,
+  MUST be refused. Keys embedded inside an external document itself grant no authority.
+
+### 14.4 Session price agreements and gross-rate profiles
+
+A **session price agreement** is a signed assertion by the charging station operator selecting one tariff and
+one price statement (section 12) for a concrete session start measurement; it is not evidence of customer
+consent:
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/sessionPriceAgreement/v1",
+  "roamingNetworkId": "rn1", "EVSEId": "DE*GEF*E1*1", "meterSerialNumber": "DCM-2026-001-1",
+  "chargingStarted": "2026-06-01T10:00:00.000Z", "startDocumentSHA256": "<64 hex digits>",
+  "chargingMode": "adhoc", "chargingTariffId": "DE*GEF*T_DC", "priceStatementDigest": "<64 hex digits>",
+  "priceBinding": "fixed-at-start", "pricingProfile": "chargy-gross-rates/v1",
+  "role": "chargingStationOperator", "signer": "DE*GEF", "signedAt": "2026-06-01T10:01:00.000Z",
+  "algorithm": "Ed25519", "keyId": "<@id>", "value": "<Base64>" }
+```
+
+- A reader MUST refuse any other property, another `@context`, a `role` other than
+  `"chargingStationOperator"`, non-string fields, timestamps not written as in 5.4, or a
+  `startDocumentSHA256` or `priceStatementDigest` that is not 64 lowercase hexadecimal digits.
+  `startDocumentSHA256` is the SHA-256 of the exact original signed start measurement document bytes.
+- **Signature:** the signature input is the canonical JSON of the object without `value` (`@context`
+  included). Against a verified charging station, `roamingNetworkId` and `signer` MUST match the station's
+  network and operator, `keyId` MUST name a signing key of that operator in the station proof valid at both
+  `signedAt` and `chargingStarted` that may sign `priceStatements` (4.1), and `algorithm` and `value` MUST
+  verify as in section 4.
+- **Gross-rate profiles:**
+  - `"chargy-gross-rates/v1"` (`chargingMode: "adhoc"`): unconditional gross rates paid ad hoc to the CPO;
+  - `"chargy-contract-gross-rates/v1"` (`chargingMode: "contract"`): the same unconditional gross rates a
+    CPO charges an e-mobility provider for a contract session (not what the provider charges its customer).
+  An element list matches these profiles ONLY when it has **1** element, no property other than
+  `priceComponents` and an absent or empty `restrictions`, and a non-empty `priceComponents` array whose
+  entries contain only `type`, a non-negative `price` (kept with its exact decimal text) and `stepSize`:
+  `ENERGY` (`energyPerKWh`) and `TIME` (`timePerHour`) each with an integer `stepSize` ≥ `1`, `FLAT`
+  (`flatFee`) without `stepSize` (as a `FLAT` component has none), each of the three types at most once, and
+  no other component type or `vat`.
+
+### 14.5 Session price evidence
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/sessionPriceEvidence/v1",
+  "EVSEId": "DE*GEF*E1*1", "chargingStationProof": { … }, "priceStatements": [ … ],
+  "agreement": { … }, "priceStatementProofs": [ … ],
+  "checkpoints": [ { "checkpoint": { … }, "operator": { … } } ],
+  "publicationReceipts": [ … ], "witnessCandidates": [ … ] }
+```
+
+- A reader MUST refuse unknown properties, another `@context`, more than `64` `publicationReceipts` or more
+  than `32` `witnessCandidates` (untrusted recommendations that grant no authority).
+- Given `{ evseId, meterSerialNumber, chargingStarted, startDocumentSHA256 }`, `chargingStarted` ≤
+  `current.evaluatedAt` and `evidence.EVSEId == evseId`, the verifier first verifies `chargingStationProof`
+  for `evseId` under the historical operator context at `chargingStarted` (13.2; hard failure if invalid),
+  and then establishes separate verdicts:
+  - **`signatures`** (`"valid" | "invalid" | "missing"`): `"missing"` when `priceStatements` is empty;
+    `"invalid"` if any statement fails to parse, belongs to another network or operator, fails CPO signature
+    verification, has `signedAt > current.evaluatedAt`, uses a key compromised at `signedAt`, or fails
+    active-price resolution at `chargingStarted` (12.4). `chainGaps` is `true` when any supplied statement
+    with `sequence > 0` lacks its predecessor (`previous`) among the supplied statements.
+  - **`agreement`** (`"valid" | "invalid" | "missing"`) and **`applicability`** (`"bound" | "unbound" |
+    "missing" | "invalid" | "ambiguous" | "unsupported"`): when `agreement` is present, it MUST parse and
+    verify (14.4), match `(evseId, meterSerialNumber, chargingStarted, startDocumentSHA256)`, have
+    `signedAt` ≤ `current.evaluatedAt` and use no key compromised at `signedAt` (else `agreement: "invalid"`,
+    `applicability: "invalid"`). Active statement prices naming a tariff in `station.tariffs[evseId]` -
+    filtered to `(agreement.priceStatementDigest, agreement.chargingTariffId)` when `agreement` is present -
+    MUST leave **1** candidate (`0` → `"missing"`, more than `1` → `"ambiguous"`). Without `agreement`,
+    `applicability` is `"unbound"`; with `agreement`, `"bound"` when `priceBinding == "fixed-at-start"`,
+    `pricingProfile` matches `chargingMode` and the selected elements satisfy the gross-rate profile (14.4),
+    and `"unsupported"` otherwise (`rates` omitted unless `pricingProfile` is one of the two gross-rate
+    profiles).
+  - **`publication`** (`"valid" | "invalid" | "missing" | "incomplete"`): when `priceStatementProofs` or
+    `checkpoints` is non-empty, every entry of `checkpoints` and optional `relatedCheckpoints` MUST verify
+    as an authorized checkpoint (14.2), no two checkpoints at the same `epoch:sequence` MAY have different
+    `@id`s, and every entry of `priceStatementProofs` MUST reference a supplied checkpoint, match a supplied
+    statement, verify its CPO signature and verify its Merkle inclusion in that checkpoint (12.3). For each
+    proof of the selected statement, if `priceStatement.after` is set, the named checkpoint `after` MUST be
+    among `checkpoints` (`"incomplete"` when absent), in the same epoch with `after.sequence <
+    checkpoint.sequence`, and `checkpoints` MUST contain the unbroken sequential checkpoint line from `after`
+    to `checkpoint` (each `sequence` + 1, `previousId` naming the one before, `revision` strictly increasing).
+  - **`publicationBeforeStart`**: verified per 14.6 over `publicationReceipts`, passing the checkpoints
+    proven to include the selected statement when `publication == "valid"` (none otherwise), and excluding
+    every identity and signing key thumbprint and every `@id` of the CPO and of the RNOs in the station
+    proof and `checkpoints`.
+  - **`customerConsent`** and **`latestOrSoleOffer`**: `"not-proven"`.
+
+### 14.6 Independent price publication policies and receipts
+
+Checkpoint inclusion (12.3, 14.5) proves that a price statement entered the witnessed history before a
+checkpoint, not that it was publicly retrievable before charging began. Independent publication witnesses
+fetch prices from public HTTPS endpoints and sign **price publication receipts**.
+
+- **Publication identifier:** a string of `1` to `512` characters, trimmed (`trim(s) == s`) and containing no
+  character below `U+0020`.
+- **Public source URL:** an absolute `https` URL of at most `2,048` characters, without credentials
+  (`userinfo`) or a `#` fragment, whose lowercase host contains a `.` and is neither `localhost`,
+  `*.localhost`, `*.local`, `::1`, an IPv6 literal (`:`) nor an IPv4 literal. Syntax checks do not replace
+  network-layer SSRF filtering when fetching.
+
+**Witness publication policy** (supplied exclusively by local verifier configuration; parsing a candidate
+grants no trust):
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/witnessPublicationPolicy/v1",
+  "requiredOrganizations": 2,
+  "witnesses": [ { "id": "WITNESS-A", "organization": "Organization A",
+                   "role": "price-publication-and-time", "networks": [ "rn1" ],
+                   "keys": [ { "@id": "…", "key": "…", "usages": [ "witnessPublications" ] } ],
+                   "notBefore": "2026-01-01T00:00:00.000Z", "notAfter": "2030-01-01T00:00:00.000Z",
+                   "clockErrorMs": 2000, "endpoints": [ "https://witness-a.example/receipts" ] } ] }
+```
+
+- Exact top-level properties `@context`, `requiredOrganizations` (integer `1..16`) and `witnesses` (`0..32`
+  entries; canonical JSON of the policy at most 1 MiB, `1,048,576` bytes).
+- Each witness entry has the exact properties `id` (unique publication identifier), `organization`
+  (publication identifier), `role` (`"price-publication-and-time"`), `networks` (`1..32` distinct non-empty
+  strings, never `"*"`), `keys` (`1..8` distinct `POIPublicKey`s that may sign `witnessPublications`, 4.1;
+  one COSE key thumbprint MUST NOT appear under two different `organization` values), `notBefore` and
+  `notAfter` (`notAfter > notBefore`), `clockErrorMs` (integer `0..300000`, at most 5 minutes) and
+  `endpoints` (`0..4` public source URLs).
+
+**Price publication receipt:**
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/pricePublicationReceipt/v1",
+  "assertion": "public-price-retrieval", "roamingNetworkId": "rn1", "EVSEId": "DE*GEF*E1*1",
+  "priceStatementDigest": "<64 hex digits>", "priceStatementSHA256": "<64 hex digits>",
+  "tariffSHA256": "<64 hex digits>", "checkpointId": "<64, 96 or 128 hex digits>",
+  "witnessId": "WITNESS-A", "publicSourceURL": "https://hub.example/poi/RNs/rn1/EVSEs/DE*GEF*E1*1/priceStatements",
+  "observedAt": "2026-06-01T09:59:20.000Z", "signedAt": "2026-06-01T09:59:21.000Z",
+  "algorithm": "Ed25519", "keyId": "<@id>", "value": "<Base64>" }
+```
+
+- Exact properties as shown; `roamingNetworkId`, `EVSEId`, `witnessId`, `algorithm` and `keyId` MUST be
+  publication identifiers, `value` a string of `1..131072` characters, `publicSourceURL` a public source URL,
+  and `observedAt` ≤ `signedAt` ≤ `observedAt + 60 s` (signed within one minute of observation).
+- **Offer hashes:** because `priceStatementDigest` (12.1) omits `value` and would match an unsigned draft, a
+  receipt additionally binds `priceStatementSHA256`, the SHA-256 of the canonical JSON of the complete
+  original CPO-signed `PriceStatement` JSON (`value` included), and `tariffSHA256`, the SHA-256 of the
+  canonical JSON of the complete selected `ChargingTariff` (`currency` included), both as 64 lowercase
+  hexadecimal digits.
+- **Signature and digest:** the signature input is the canonical JSON of the receipt without `value`. The
+  receipt's **digest** is the SHA-256 of the canonical JSON of the complete receipt (`value` included), as
+  64 lowercase hexadecimal digits.
+
+**Verification** (`verifyPricePublication`) for `{ roamingNetworkId, evseId, statement, tariff, checkpoints,
+chargingStarted, now }` (`chargingStarted` ≤ `now`, at most `64` receipts):
+
+- A receipt that fails to parse is recorded as `"invalid"`.
+- If `policy` has no witness `witnessId` whose `networks` contain `roamingNetworkId`, the receipt is
+  recorded as `"untrusted"`.
+- Otherwise the receipt is `"invalid"` unless: `keyId` is among `witness.keys`; neither `witness.id`,
+  `witness.organization` nor the key's COSE thumbprint is in the excluded RNO/CPO sets; with
+  `lower = observedAt − clockErrorMs` and `upper = signedAt + clockErrorMs`, `lower` ≥ `witness.notBefore`,
+  `upper` < `witness.notAfter`, and `key` is valid at both `lower` and `upper`; `signedAt` ≤ `now`;
+  `roamingNetworkId`, `EVSEId`, `priceStatementDigest`, `priceStatementSHA256` and `tariffSHA256` match the
+  selected offer; `checkpointId` names one of `checkpoints` with `checkpoint.createdAt` ≤ `observedAt +
+  clockErrorMs` and `statement.signedAt` ≤ `observedAt + clockErrorMs`; and `value` verifies with `key`.
+- A valid receipt with `upper` ≥ `chargingStarted` is recorded as `"after-start"` (`signedAt + clockErrorMs`
+  MUST be strictly before `chargingStarted`); one whose `witness.organization` was counted already as
+  `"duplicate-organization"` (several keys or witness IDs of one organization count once); otherwise as
+  `"counted"`.
+- With `requiredOrganizations = policy?.requiredOrganizations ?? 2`, the overall status is
+  `"witnessed-before-signed-start"` when at least `requiredOrganizations` distinct organizations are
+  `"counted"`, else `"invalid"` when any receipt is `"invalid"`, else `"not-proven"` (`timeBasis:
+  "trusted-witness-clocks-versus-signed-start"`, `actualStartTime: "not-independently-proven"`).
+
+### 14.7 Open points
+
+1. **Measurement keys beyond P-256 and EVSE meters:** station-level measurement signers, curves beyond
+   `prime256v1`, `EDL40` and manufacturer certificate chains (8.8, point 1) need explicit binding profiles.
+2. **Tariff evaluation and offers:** deterministic session-amount calculation with `restrictions`, `stepSize`
+   rounding and `vat`, and proofs for `ChargingTariffOffer` (9.5, point 2).
+3. **Customer consent receipts:** privacy-preserving evidence that the driver accepted the specific offer
+   before charging started.
+4. **Witness discovery and actual time:** signed witness directories (10.7, point 2) and independently
+   attested physical measurement time.

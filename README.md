@@ -617,7 +617,7 @@ received.Given("chargingStationOperators", "chargingPools", "chargingStations");
   `RoamingNetworkKeyStatement.TryVerifyChain(…)`). A key statement may carry signatures of identity keys of the one
   before that it names no longer, e.g. of a key replaced by one of another holder (`statement.WithSignature(…)`):
   verified alone they are passed over and count for nothing, followed after the one before they lead on from it.
-- **Trust contexts:** an app that lets its users import a trust anchor before they trust its keys verifies not
+- **Trust contexts ([SPECIFICATION.md](SPECIFICATION.md), section 13.1):** an app that lets its users import a trust anchor before they trust its keys verifies not
   against that anchor, which trusts every identity key it pins, but against a context it evaluates of the keys it
   trusts locally, as WWCP_POI.TS 0.1.1 does (`TrustContext`): `RoamingNetworkTrustContext.Evaluate(anchor,
   keyStatement, trustedKeyIds, operatorIdentityKeys, at)` reports the signatures, the signers, the quorum and the
@@ -628,7 +628,7 @@ received.Given("chargingStationOperators", "chargingPools", "chargingStations");
   `proof.Verify(checkpoint, context, …)` and `history.VerifyHead(context, …)` take it in place of a trust anchor;
   another key statement, even one signed genuinely, or another time needs another context. The app keeps its
   decisions and evaluates a context of them for every verification: a context is no revocation and is not stored.
-- **Verifier extensions of WWCP_POI.TS 0.2.0 (experimental):** `proof.TryVerify(context, out verification, …)`
+- **Session, meter and price publication verification ([SPECIFICATION.md](SPECIFICATION.md), sections 13.2, 13.3 and 14):** `proof.TryVerify(context, out verification, …)`
   gives the attestations counted, their holders and `ValidUntil`, the earliest end of the key statement, the
   attestations and the keys certifying them; in an epoch a verified trust transition opened, a proof must name its
   commit as the epoch identifies it, and only attestations of its algorithms, signed once it began, count.
