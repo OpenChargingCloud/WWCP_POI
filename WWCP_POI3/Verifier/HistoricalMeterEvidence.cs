@@ -245,24 +245,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #endregion
 
 
-        #region TryVerify(Current, EVSEId, MeterSerialNumber, MeasurementTimes, Format, out Verification, out ErrorResponse, Policy = null)
+        #region TryVerify(Current, EVSEId, MeterSerialNumber, MeasurementTimes, Format, out Verification, out ErrorResponse, ...)
 
         /// <summary>
         /// Verify this evidence for the given measurements of the given EVSE and meter, under the given current local
         /// authorization, apart from the historical validity: per time of a measurement, a version whose proof the roaming
         /// network operator attested then, with the key statement and certificates valid then though they ended since, and
         /// the meter of that serial number and its key, not compromised then; every version covering a time binding the same
-        /// meter and key. Each version used is published where its commit proof and checkpoint are given and verify, each
-        /// checkpoint with its own operator and signature times, as the policy requires.
+        /// meter source, meter and key. Each version used is published where its commit proof and checkpoint are given and
+        /// verify, each checkpoint with its own operator and signature times, as the policy requires.
         /// </summary>
-        /// <param name="Current">The current local authorization: a trust context, or a historical one.</param>
-        /// <param name="EVSEId">The EVSE.</param>
-        /// <param name="MeterSerialNumber">The serial number of its meter, as the measurements name it.</param>
-        /// <param name="MeasurementTimes">The signed times of the measurements.</param>
-        /// <param name="Format">The format of the keys of the meter.</param>
-        /// <param name="Verification">What was established.</param>
-        /// <param name="ErrorResponse">An optional error response.</param>
-        /// <param name="Policy">What the verifier requires.</param>
         public Boolean TryVerify(IRoamingNetworkTrustAuthority                          Current,
                                  String                                                 EVSEId,
                                  String                                                 MeterSerialNumber,
@@ -270,10 +262,27 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                  MeasurementKeyFormat                                   Format,
                                  [NotNullWhen(true)]  out HistoricalMeterVerification?  Verification,
                                  [NotNullWhen(false)] out String?                       ErrorResponse,
-                                 HistoricalPolicy?                                      Policy   = null)
+                                 HistoricalPolicy?                                      Policy                    = null,
+                                 String?                                                MeterId                   = null,
+                                 String?                                                KeyId                     = null,
+                                 MeasurementKeySource                                   MeterSource               = MeasurementKeySource.EVSEMeter,
+                                 String?                                                SignatureMethod           = null,
+                                 IEnumerable<String>?                                   TrustedCertificates       = null,
+                                 Boolean                                                RequireCertificateChain   = false)
         {
 
-            (Verification, ErrorResponse) = Verify(Current, EVSEId, MeterSerialNumber, MeasurementTimes, Format, Policy);
+            (Verification, ErrorResponse) = Verify(Current,
+                                                   EVSEId,
+                                                   MeterSerialNumber,
+                                                   MeasurementTimes,
+                                                   Format,
+                                                   Policy,
+                                                   MeterId,
+                                                   KeyId,
+                                                   MeterSource,
+                                                   SignatureMethod,
+                                                   TrustedCertificates,
+                                                   RequireCertificateChain);
 
             return Verification is not null;
 
@@ -281,14 +290,20 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region (private) Verify(Current, EVSEId, MeterSerialNumber, MeasurementTimes, Format, Policy)
+        #region (private) Verify(Current, EVSEId, MeterSerialNumber, MeasurementTimes, Format, Policy, ...)
 
         private (HistoricalMeterVerification?, String?) Verify(IRoamingNetworkTrustAuthority  Current,
                                                                String                         EVSEId,
                                                                String                         MeterSerialNumber,
                                                                IEnumerable<DateTimeOffset>    MeasurementTimes,
                                                                MeasurementKeyFormat           Format,
-                                                               HistoricalPolicy?              Policy)
+                                                               HistoricalPolicy?              Policy,
+                                                               String?                        MeterId,
+                                                               String?                        KeyId,
+                                                               MeasurementKeySource           MeterSource,
+                                                               String?                        SignatureMethod,
+                                                               IEnumerable<String>?           TrustedCertificates,
+                                                               Boolean                        RequireCertificateChain)
         {
 
             static (HistoricalMeterVerification?, String?) Failed(String? Error)
@@ -328,7 +343,20 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     var operatorJSON = proof.RoamingNetwork[RoamingNetwork.PropertyKeys.Operator] as JObject;
 
                     if (!HistoricalTrustContext.TryGetOperatorContext(Current, operatorJSON, time, out var context, out var error) ||
-                        !VerifiedMeterKeyBinding.TryVerify(context, proof, EVSEId, MeterSerialNumber, Format, out var binding, out _, out error) ||
+                        !VerifiedMeterKeyBinding.TryVerify(context,
+                                                           proof,
+                                                           EVSEId,
+                                                           MeterSerialNumber,
+                                                           Format,
+                                                           out var binding,
+                                                           out _,
+                                                           out error,
+                                                           MeterId:                 MeterId,
+                                                           KeyId:                   KeyId,
+                                                           MeterSource:             MeterSource,
+                                                           SignatureMethod:         SignatureMethod,
+                                                           TrustedCertificates:     TrustedCertificates,
+                                                           RequireCertificateChain: RequireCertificateChain) ||
                         !proof.TryVerify(context, out var verification, out error) ||
                         !RoamingNetworkOperatorTrust.TryCreate(context, operatorJSON!, out var trust, out error))
                     {
@@ -348,7 +376,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                             holders.Add(holder);
                         }
 
-                    if (holders.Count < context.RequiredConsensus || policy.IsRevoked(binding.Key.Id, time) || policy.IsRevoked(binding.Key.CanonicalId, time))
+                    if (holders.Count < context.RequiredConsensus ||
+                        policy.IsRevoked(binding.Key.Id, time) ||
+                        policy.IsRevoked(binding.Key.CanonicalId, time) ||
+                        binding.Key.CertificateThumbprints.Any(thumbprint => policy.IsRevoked(thumbprint, time)))
                     {
                         errors.Add("Historical keys are affected by a caller-authorized compromise!");
                         continue;
@@ -361,7 +392,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (matches.Count == 0)
                     return Failed($"No historical EVSE/meter/key coverage at {time.ToISO8601()}: {String.Join("; ", errors)}");
 
-                if (matches.Select(match => $"{match.Binding.MeterId}:{match.Binding.Key.CanonicalId}").Distinct().Count() != 1)
+                if (matches.Select(match => $"{match.Binding.MeterSource.ToText()}:{match.Binding.MeterId}:{match.Binding.Key.CanonicalId}").Distinct().Count() != 1)
                     return Failed("Conflicting historical key assignments cover the same measurement time!");
 
                 // The same material in several attested versions is no search for a key that happens to verify.

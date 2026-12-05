@@ -1483,10 +1483,12 @@ Section 6 has an example.
 
 ### 8.8 Open points
 
-1. **Public keys of energy meters:** an energy meter names its `signatureMethods` and its
-   `publicKeys` (`{@id, key, certificateChain?}`, the DER encoded SubjectPublicKeyInfo, identified by its
-   SHA-256), see [docs/EnergyMeter.md](docs/EnergyMeter.md#publickeys). Still open is whether a
-   station proof also needs the certificates of the manufacturers, beyond the chains of the keys.
+1. **Public keys of energy meters (resolved in section 14.1):** an energy meter or measurement-signing charging station
+   names its `signatureMethods` and its
+   `publicKeys` (`{@id, key, certificateChain?}`, the DER encoded SubjectPublicKeyInfo, identified by its SHA-256), see
+   [docs/EnergyMeter.md](docs/EnergyMeter.md#publickeys). A station proof carries `certificateChain` on each key under
+   the RNO quorum attestation without embedding separate X.509 CA roots on manufacturer entities; callers requiring
+   independent manufacturer or metrology PKI anchoring pin `trustedCertificates` locally (14.1, 14.2).
 2. **Trust lists:** an app pins the identity keys of a roaming network operator by scanning its trust
    anchor (8.6). A signed list of operators and their identity keys, e.g. of an association or of a national
    access point, would spare scanning one per roaming network.
@@ -2380,31 +2382,81 @@ session prices (14.4, 14.5), independent pre-start price publication receipts (1
 ### 14.1 Meter-key binding
 
 Given a current `TrustContext` (13.1), a `ChargingStationProof` (8.4) and a request
-`{ evseId, meterSerialNumber, meterId?, keyId?, keyFormat }`, a verifier binds a single measurement public
-key to the EVSE without searching unrelated meters, falling back to party keys, or trying keys until a
-signature verifies:
+`{ evseId, meterSerialNumber, meterId?, keyId?, keyFormat, meterSource?, signatureMethod?, trustedCertificates?, requireCertificateChain? }`,
+a verifier binds a single measurement public key to the EVSE without searching unrelated meters, falling back across
+meter sources or party keys, or trying keys until a signature verifies:
 
 - The proof MUST verify for `evseId` under `context` with `station.verification.validUntil` ≥
   `context.evaluatedAt`.
-- The proven EVSE `evseId` MUST embed an `energyMeter` object directly (`missing-meter` otherwise).
-- `meterSerialNumber` MUST NOT be empty or whitespace only, MUST equal `energyMeter.serialNumber`
-  ordinally, and `meterId`, if given, MUST equal `energyMeter["@id"]` (`identity-mismatch` otherwise).
-- Filtering `energyMeter.publicKeys` by `keyId` (when given) MUST leave **1** key (`ambiguous-key`
+- **Measurement-signer selection** (`meterSource`, `"evse-meter"` by default; an unknown value MUST be refused, and a
+  verifier MUST NOT fall back from one source to another):
+  - **`"evse-meter"`:** the proven EVSE `evseId` MUST embed an `energyMeter` object directly (`missing-meter`
+    otherwise). `meterSerialNumber` MUST NOT be empty or whitespace only, MUST equal `energyMeter.serialNumber`
+    ordinally, and `meterId`, if given, MUST equal `energyMeter["@id"]` ordinally (`identity-mismatch` otherwise).
+  - **`"station-meter"`:** `station.chargingStation` MUST supply at least one meter in `energyMeters` (`missing-meter`
+    otherwise). `meterSerialNumber` MUST NOT be empty or whitespace only; filtering `station.chargingStation.energyMeters`
+    to entries with a non-empty `@id`, `serialNumber == meterSerialNumber` (ordinal) and, when `meterId` is given,
+    `@id == meterId` (ordinal) MUST leave **1** meter (`0` → `identity-mismatch`, more than `1` → `ambiguous-key`).
+  - **`"charging-station"`:** `station.chargingStation` signs measurements itself and MUST supply a non-empty
+    `publicKeys` or `signatureMethods` array (`missing-meter` otherwise). `meterSerialNumber` MUST NOT be empty or
+    whitespace only, MUST equal `station.chargingStation.serialNumber` ordinally, and `meterId`, if given, MUST equal
+    `station.chargingStation["@id"]` ordinally (`identity-mismatch` otherwise), binding
+    `meterId = station.chargingStation["@id"]`.
+- **Signature format binding** (`signatureMethod?`): the selected meter's or station's `signatureMethods` are normalized
+  to canonical predefined spellings (`OCMF`, `EDL40`, `AlfenCrypt01`, `AlfenCrypt03`, `ChargePointCrypt01`, `EMHCrypt01`,
+  `MennekesCrypt01`, `PCDF` case-insensitively, or trimmed text otherwise). When `signatureMethod` is requested, it MUST
+  NOT be empty or whitespace only and MUST match one of the selected entity's declared `signatureMethods`
+  case-insensitively (`unsupported-signature-method` otherwise).
+- Filtering the selected entity's `publicKeys` by `keyId` (when given) MUST leave **1** key (`ambiguous-key`
   otherwise).
 - `keyFormat` MUST be given explicitly (`"spki-der"` or `"cose-key"`; a 64-character hex `@id` never
   selects its derivation scheme):
-  - **`spki-der`:** `key` is Base64 of a strict DER `SubjectPublicKeyInfo` with no trailing bytes, algorithm
-    `id-ecPublicKey` (`1.2.840.10045.2.1`) and curve `prime256v1` (`1.2.840.10045.3.1.7`; any other OID is
-    `unsupported-key`), whose public key bit string is an uncompressed 65-byte point (`0x04 || X || Y`) on
-    P-256, and `@id` MUST equal the lowercase hex SHA-256 of the DER bytes (`idScheme`: `"sha256-spki"`).
-  - **`cose-key`:** `key` is Base64 of the deterministic CBOR of a public P-256 `COSE_Key` (`EC2`, curve
-    `P-256`, 32-byte `x` and `y` on the curve, no private parts), and `@id` MUST equal its lowercase hex
-    SHA-256 COSE key thumbprint [RFC 9679] (`idScheme`: `"sha256-cose-key-thumbprint"`).
-  Any malformed encoding, off-curve point or `@id` mismatch is refused as `invalid-key`.
-- **Normalized key:** the canonical P-256 `COSE_Key` of the curve and coordinates alone, as Base64 CBOR
-  (`encodings: ["COSE_Key", "CBOR", "base64"]`, `algorithm: "ECDSA-secp256r1"`), with `canonicalId` its
-  RFC 9679 thumbprint in lowercase hex (identical for both source formats), and `association:
-  "current-snapshot"`.
+  - **`spki-der`:** `key` is canonical Base64 of a strict DER `SubjectPublicKeyInfo` with no trailing bytes and `0`
+    unused bit-string pad bits, and `@id` MUST equal the lowercase hex SHA-256 of the DER bytes (`idScheme`:
+    `"sha256-spki"`):
+    - **COSE `EC2` prime curves** (`id-ecPublicKey` `1.2.840.10045.2.1` with named curve `1.2.840.10045.3.1.7`
+      `secp256r1`, `1.3.132.0.34` `secp384r1`, `1.3.132.0.35` `secp521r1`, `1.3.132.0.10` `secp256k1`,
+      `1.3.36.3.3.2.8.1.1.7` `brainpoolP256r1`, `1.3.36.3.3.2.8.1.1.9` `brainpoolP320r1`, `1.3.36.3.3.2.8.1.1.11`
+      `brainpoolP384r1` or `1.3.36.3.3.2.8.1.1.13` `brainpoolP512r1`, COSE curves `1, 2, 3, 8, 256, 257, 258, 259`),
+      whose public key bit string is a valid uncompressed (`0x04 || X || Y`) or compressed (`0x02`/`0x03 || X`) point
+      on the curve (`algorithm`: `"ECDSA-<curve>"`);
+    - **Non-COSE metrology `EC` prime curves** (`id-ecPublicKey` `1.2.840.10045.2.1` with named curve
+      `1.2.840.10045.3.1.1` `secp192r1`, `1.3.132.0.31` `secp192k1`, `1.3.132.0.33` `secp224r1`, `1.3.132.0.32`
+      `secp224k1`, `1.3.36.3.3.2.8.1.1.8` `brainpoolP256t1`, `1.3.36.3.3.2.8.1.1.10` `brainpoolP320t1`,
+      `1.3.36.3.3.2.8.1.1.12` `brainpoolP384t1` or `1.3.36.3.3.2.8.1.1.14` `brainpoolP512t1`), whose public key bit
+      string is a valid uncompressed or compressed point on the curve (`algorithm`: `"ECDSA-<curve>"`);
+    - **Edwards curves** (`1.3.101.112` `Ed25519` of 32 bytes, `1.3.101.113` `Ed448` of 57 bytes, COSE curves `6, 7`),
+      with absent algorithm parameters and a valid non-small-order public key (`algorithm`: `"EdDSA-Ed25519"`,
+      `"EdDSA-Ed448"`);
+    - **ML-DSA** (`2.16.840.1.101.3.4.3.17` `"ML-DSA-44"` of 1312 bytes, `2.16.840.1.101.3.4.3.18` `"ML-DSA-65"` of
+      1952 bytes, `2.16.840.1.101.3.4.3.19` `"ML-DSA-87"` of 2592 bytes), with absent algorithm parameters;
+    - any other algorithm or curve OID is refused as `unsupported-key`.
+  - **`cose-key`:** `key` is canonical Base64 of the deterministic CBOR of a public `COSE_Key` without private parts of
+    one of the COSE-representable curves or ML-DSA parameter sets above (`EC2` on COSE curves `1, 2, 3, 8, 256..259`
+    with fixed-width on-curve `x` and `y`; `OKP` on COSE curves `6, 7` with valid `x`; `AKP` with algorithm
+    `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` and exact-length `pub`; any other key type, curve, algorithm or private key
+    is `unsupported-key`), and `@id` MUST equal its lowercase hex SHA-256 COSE key thumbprint [RFC 9679] (`idScheme`:
+    `"sha256-cose-key-thumbprint"`).
+  Any malformed encoding, hybrid/infinity/off-curve point or `@id` mismatch is refused as `invalid-key`.
+- **X.509 `certificateChain` and optional CA anchoring:** when `certificateChain` is present on the selected key, it
+  MUST be a non-empty array of canonical Base64 strings of strict DER X.509 certificates, `certificateChain[0]` MUST
+  carry the exact public key of `key` and allow `digitalSignature` (when `keyUsage` is present), every certificate MUST
+  satisfy `notBefore` ≤ `context.evaluatedAt` ≤ `notAfter`, and each `certificateChain[i]` (`i < length - 1`) MUST name
+  `certificateChain[i + 1]` as its issuer (RFC 5280 DN equivalence) and verify under `certificateChain[i + 1]`, which
+  MUST be a CA (`basicConstraints.cA == true`, `keyCertSign` allowed when `keyUsage` is present; `invalid-key`
+  otherwise). When `trustedCertificates` (caller-pinned Base64 DER X.509 certificates) is non-empty or
+  `requireCertificateChain` is `true`, a key without `certificateChain` is refused as `untrusted-certificate`; when
+  `trustedCertificates` is non-empty, `certificateChain[last]` MUST equal a certificate in `trustedCertificates` valid
+  at `context.evaluatedAt` or be issued and signed by a valid CA certificate in `trustedCertificates`
+  (`untrusted-certificate` otherwise; `certificateTrust`: `"ca-anchored"`, `"chain-verified"` or `"none"`).
+  `evidence.validUntil` is capped by `min(notAfter)` across all verified chain and matched issuer certificates.
+- **Normalized key:** for COSE-representable keys, the canonical public `COSE_Key` of the minimal public parameters
+  alone (`EC2` curve + coordinates, `OKP` curve + `x`, `AKP` algorithm + `pub`), as Base64 deterministic CBOR
+  (`encodings: ["COSE_Key", "CBOR", "base64"]`), with `canonicalId` its lowercase hex RFC 9679 SHA-256 thumbprint
+  (identical for `"spki-der"` and `"cose-key"`); for non-COSE metrology `EC` curves, the canonical DER
+  `SubjectPublicKeyInfo` with uncompressed point `0x04 || X || Y` as Base64
+  (`encodings: ["SubjectPublicKeyInfo", "DER", "base64"]`), with `canonicalId` its lowercase hex SHA-256; and
+  `association: "current-snapshot"`.
 
 ### 14.2 Historical meter evidence and authorized checkpoints
 
@@ -2444,16 +2496,19 @@ current `TrustContext` or `HistoricalTrustContext` (`current`), a `checkpoint` (
 - The checkpoint is refused unless counted RNO holders ≥ `required` and counted witnesses ≥
   `requiredWitnesses`.
 
-**Measurement-time verification** for `{ evseId, meterSerialNumber, measurementTimes, keyFormat }`:
+**Measurement-time verification** for
+`{ evseId, meterSerialNumber, measurementTimes, keyFormat, meterId?, keyId?, meterSource?, signatureMethod?, trustedCertificates?, requireCertificateChain? }`:
 
 - `evidence.EVSEId` MUST equal `evseId`, and the deduplicated `measurementTimes` MUST be non-empty with no
   timestamp after `current.evaluatedAt`.
 - For each measurement timestamp `t`, a version matches when its `chargingStationProof` verifies under the
-  historical operator context at `t` (13.2), binds the meter key (14.1), still reaches
-  `context.requiredConsensus` after excluding attestations whose signing key or certifying identity key was
-  compromised at `attestation.signedAt`, and neither `key.id` nor `key.canonicalId` is compromised at `t`.
+  historical operator context at `t` (13.2), binds the meter key at `t` (14.1, including `meterSource`,
+  `signatureMethod`, `certificateChain` temporal validity at `t` and any caller `trustedCertificates` /
+  `requireCertificateChain`), still reaches `context.requiredConsensus` after excluding attestations whose signing key
+  or certifying identity key was compromised at `attestation.signedAt`, and none of `key.id`, `key.canonicalId` or
+  `key.certificateThumbprints` is compromised at `t`.
 - Verification MUST fail if no version matches `t`, or if matching versions bind more than one
-  `(meterId, canonicalId)`. Where several versions bind the same key, the one with the ordinally lowest
+  `(meterSource, meterId, canonicalId)`. Where several versions bind the same key, the one with the ordinally lowest
   `commitId` is taken, with `association: "historical-attestation"`.
 - For each used version: without `commitProof`, verification MUST fail if `version.checkpoints` is non-empty,
   `requirePublication` is `true`, or `requiredWitnesses` > `0`, and otherwise records `publication:

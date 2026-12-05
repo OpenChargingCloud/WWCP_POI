@@ -639,9 +639,9 @@ received.Given("chargingStationOperators", "chargingPools", "chargingStations");
   absence of withheld offers (`exhaustionStatus` and `sessionEligibility` remaining `"not-proven"`); and `ChargingSessionCost`
   (`SPECIFICATION.md`, section 14.8, `"wwcp-poi-tariff-calculation/v1"`) calculates deterministic session costs across
   effective tariffs, price statement overrides and charging tariff offers (`restrictions` in the pool's IANA time zone,
-  `stepSize` increments, `vat`, `minPrice`/`maxPrice`, and exact `System.Decimal` minor-unit rounding). `VerifiedMeterKeyBinding` binds the one P-256 key of the meter of an EVSE
-  of a given serial number, as SubjectPublicKeyInfo or COSE key with one canonical identity, never searching other
-  meters or keys. `HistoricalMeterEvidence` (`historicalMeterEvidence/v1`) verifies the keys of a meter at the signed
+  `stepSize` increments, `vat`, `minPrice`/`maxPrice`, and exact `System.Decimal` minor-unit rounding). `VerifiedMeterKeyBinding` binds the one measurement key of an EVSE-embedded meter, station-level `energyMeters` entry, or measurement-signing `ChargingStation` (`meterSource`: `"evse-meter"`, `"station-meter"`, `"charging-station"`)
+  of a given serial number across COSE and metrology curves (`secp256r1`, `secp384r1`, `secp521r1`, `secp256k1`, `secp192r1`/`k1`, `secp224r1`/`k1`, Brainpool `r1`/`t1`, `Ed25519`, `Ed448`, `ML-DSA-44`/`65`/`87`), X.509 `certificateChain`s (with optional caller-pinned CA roots) and `signatureMethods` (`OCMF`, `EDL40`, etc.), as SubjectPublicKeyInfo or COSE key with one canonical identity, never searching other
+  meters, sources or keys. `HistoricalMeterEvidence` (`historicalMeterEvidence/v1`) verifies the keys of a meter at the signed
   times of measurements with the operator of that time, under the current local authorization or a
   `HistoricalTrustContext` of a saved key statement, its publication in checkpoints (`AuthorizedCheckpoint`) as the
   verifier's own witnesses and revocations require. `AuthorizedChargingDocumentKeys` gives the keys of a CPO that may

@@ -151,12 +151,23 @@ abandoned side branches in [SPECIFICATION.md](SPECIFICATION.md) sections `5.3`, 
 
 ## WP 3: Metrology, Meter Cryptography, QI-Digital, and Status Proofs (Priority 3)
 
-### 3.1 Generalize `VerifiedMeterKeyBinding` / `verifyMeterKey` Beyond P-256 EVSE Pilot
-While the POI data model validates 84 EC curves, Ed25519/Ed448, RSA, ML-DSA, X.509 chains, and station-level meters, the
-section `14.1` verifier pilot intentionally accepts only uncompressed ECDSA P-256 keys on EVSE-embedded meters.
-* **To-do:** Specify deterministic key-selection and binding rules for station-level measurement keys, additional curves
-  (`secp192r1`, `secp384r1`, Brainpool, `Ed25519`, `ML-DSA`), certificate chains ([SPECIFICATION.md](SPECIFICATION.md)
-  section 8.8 point 1), and meter formats (`EDL40` alongside `OCMF`) for `ChargyCore` handoff.
+### 3.1 ✅ Generalize `VerifiedMeterKeyBinding` / `verifyMeterKey` Beyond P-256 EVSE Pilot (Done)
+Specified and implemented generalized measurement-key binding and historical evidence verification in
+[SPECIFICATION.md](SPECIFICATION.md) sections `8.8` (resolving open point 1), `14.1`, and `14.2`, `WWCP_POI3`,
+`WWCP_POI.TS`, and `WWCPPOIConformanceTests`:
+* **Deterministic source & format selection:** Explicit `meterSource` selection (`"evse-meter"` default,
+  `"station-meter"` for `chargingStation.energyMeters`, `"charging-station"` for stations signing measurements via
+  `chargingStation.publicKeys` / `signatureMethods` / `serialNumber` with zero cross-source or party-key fallback) and
+  case-insensitive normalization + matching of `signatureMethods` (`OCMF`, `EDL40`, `AlfenCrypt01`, `AlfenCrypt03`,
+  `ChargePointCrypt01`, `EMHCrypt01`, `MennekesCrypt01`, `PCDF`, or trimmed custom formats; `unsupported-signature-method`
+  refusal).
+* **Multi-curve, post-quantum & X.509 PKI anchoring:** Supports all COSE `EC2` curves (`P-256`, `P-384`, `P-521`,
+  `secp256k1`, `brainpoolP256r1/320r1/384r1/512r1` -> `"spki-der"` + `"cose-key"`), non-COSE metrology prime curves
+  (`secp192r1/192k1/224r1/224k1`, `brainpoolP256t1/320t1/384t1/512t1` compressed or uncompressed -> canonical
+  uncompressed `"spki-der"`), `Ed25519` / `Ed448` (`OKP`), and `ML-DSA-44/65/87` (`AKP`), plus strict DER X.509
+  `certificateChain` verification, validity capping (`evidence.validUntil <= cert.notAfter`), local `trustedCertificates`
+  anchoring (`certificateTrust`: `"none"` / `"chain-verified"` / `"ca-anchored"`), and 22 new golden vectors in
+  `poi-verifier.json` (`POIPrices/meter-key-vectors.json`).
 
 ### 3.2 Promote QI-Digital Metrological Documents (`Example A14`) to a Specified Profile & `ChargyWebApp`
 `WWCP_POI3/RoamingNetwork/QIDigital`, `WWCP_POI.TS/src/qidigital`, and `poi-qidigital.json` already verify Digital

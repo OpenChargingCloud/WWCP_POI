@@ -24,9 +24,15 @@ using System.Security.Cryptography;
 using Newtonsoft.Json.Linq;
 
 using Org.BouncyCastle.Asn1;
+using Org.BouncyCastle.Asn1.EdEC;
+using Org.BouncyCastle.Asn1.Nist;
+using Org.BouncyCastle.Asn1.Sec;
+using Org.BouncyCastle.Asn1.TeleTrust;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Asn1.X9;
 using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Security;
+using Org.BouncyCastle.X509;
 
 using org.GraphDefined.Vanaheimr.Illias;
 
@@ -55,43 +61,131 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
 
     /// <summary>
+    /// Which measurement signer on the proven charging station a verification request addresses explicitly (SPECIFICATION.md,
+    /// section 14.1): a verifier never falls back from one source to another.
+    /// </summary>
+    public enum MeasurementKeySource
+    {
+
+        /// <summary>
+        /// The energy meter directly embedded in the selected EVSE ("evse-meter", default).
+        /// </summary>
+        EVSEMeter,
+
+        /// <summary>
+        /// An energy meter embedded in the charging station's energyMeters array ("station-meter").
+        /// </summary>
+        StationMeter,
+
+        /// <summary>
+        /// The charging station signing measurements itself ("charging-station").
+        /// </summary>
+        ChargingStation
+
+    }
+
+
+    /// <summary>
+    /// Extension methods for <see cref="MeasurementKeySource"/>.
+    /// </summary>
+    public static class MeasurementKeySourceExtensions
+    {
+
+        /// <summary>
+        /// The wire name of the measurement key source (SPECIFICATION.md, section 14.1).
+        /// </summary>
+        public static String ToText(this MeasurementKeySource Source)
+
+            => Source switch {
+                   MeasurementKeySource.EVSEMeter        => "evse-meter",
+                   MeasurementKeySource.StationMeter     => "station-meter",
+                   MeasurementKeySource.ChargingStation  => "charging-station",
+                   _                                     => "evse-meter"
+               };
+
+        /// <summary>
+        /// Try to parse the wire name of a measurement key source; null selects the default ("evse-meter").
+        /// </summary>
+        public static Boolean TryParse(String?                   Text,
+                                       out MeasurementKeySource  Source)
+        {
+
+            switch (Text)
+            {
+
+                case null:
+                case "evse-meter":
+                    Source = MeasurementKeySource.EVSEMeter;
+                    return true;
+
+                case "station-meter":
+                    Source = MeasurementKeySource.StationMeter;
+                    return true;
+
+                case "charging-station":
+                    Source = MeasurementKeySource.ChargingStation;
+                    return true;
+
+                default:
+                    Source = MeasurementKeySource.EVSEMeter;
+                    return false;
+
+            }
+
+        }
+
+    }
+
+
+    /// <summary>
     /// Why a measurement public key is not bound to an EVSE (WWCP_POI.TS MeasurementKeyError).
     /// </summary>
     public enum MeasurementKeyProblem
     {
 
         /// <summary>
-        /// The EVSE names no energy meter of its own.
+        /// The requested source on the EVSE or charging station names no energy meter or measurement keys.
         /// </summary>
         MissingMeter,
 
         /// <summary>
-        /// The energy meter of the EVSE is not the one asked for.
+        /// The energy meter or charging station identity does not match the serial number or @id asked for.
         /// </summary>
         IdentityMismatch,
 
         /// <summary>
-        /// Not exactly one key of the meter is selected.
+        /// Not exactly one meter or key of the requested source is selected.
         /// </summary>
         AmbiguousKey,
 
         /// <summary>
-        /// A key of an algorithm or curve not supported yet: only ECDSA P-256 is.
+        /// A key of an algorithm, curve or key type not supported for measurement verification.
         /// </summary>
         UnsupportedKey,
 
         /// <summary>
-        /// A key not valid as given, e.g. not matching its @id.
+        /// A key or its X.509 certificate chain not valid as given, e.g. malformed DER/CBOR, off-curve, expired or not matching its @id.
         /// </summary>
-        InvalidKey
+        InvalidKey,
+
+        /// <summary>
+        /// The selected meter or charging station does not declare the requested signatureMethod (e.g. OCMF or EDL40).
+        /// </summary>
+        UnsupportedSignatureMethod,
+
+        /// <summary>
+        /// A required X.509 certificate chain is missing or does not terminate at a caller-trusted CA certificate.
+        /// </summary>
+        UntrustedCertificate
 
     }
 
 
     /// <summary>
-    /// A public key an energy meter signs its measurements with, as a verifier uses it (WWCP_POI.TS MeasurementPublicKey):
-    /// an ECDSA P-256 key, as the first pilot supports, with its @id and how it is derived, and as a canonical COSE key with
-    /// its thumbprint, the same of either format.
+    /// A public key an energy meter or charging station signs its measurements with, as a verifier uses it
+    /// (SPECIFICATION.md, section 14.1; WWCP_POI.TS MeasurementPublicKey): normalized to a canonical COSE_Key (with its
+    /// RFC 9679 SHA-256 thumbprint) for COSE-representable curves and ML-DSA, or to a canonical uncompressed DER
+    /// SubjectPublicKeyInfo (with its SHA-256) for non-COSE metrology prime curves such as secp192r1.
     /// </summary>
     public sealed class VerifiedMeasurementPublicKey
     {
@@ -109,12 +203,66 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public const String SHA256COSEThumbprint   = "sha256-cose-key-thumbprint";
 
         /// <summary>
-        /// The algorithm of every key the first pilot supports.
+        /// ECDSA over secp256r1 (P-256).
         /// </summary>
         public const String ECDSAsecp256r1         = "ECDSA-secp256r1";
 
-        private static readonly X9ECParameters      p256        = ECNamedCurveTable.GetByName("P-256");
-        private static readonly ECDomainParameters  p256Domain  = new (p256);
+        private static readonly ImmutableArray<String> COSEEncodings  = [ "COSE_Key", "CBOR", "base64" ];
+        private static readonly ImmutableArray<String> SPKIEncodings  = [ "SubjectPublicKeyInfo", "DER", "base64" ];
+
+        private sealed record SupportedECSpec(DerObjectIdentifier  OID,
+                                              String               CurveName,
+                                              String               Algorithm,
+                                              Int32?               COSECurveId,
+                                              X9ECParameters       Parameters,
+                                              Int32                FieldSize);
+
+        private static SupportedECSpec SpecOf(DerObjectIdentifier OID, String CurveName, Int32? COSECurveId)
+        {
+            var parameters = SecNamedCurves.      GetByOid(OID) ??
+                             TeleTrusTNamedCurves.GetByOid(OID) ??
+                             ECNamedCurveTable.   GetByOid(OID) ??
+                             throw new InvalidOperationException($"Missing BouncyCastle curve parameters for '{CurveName}' ({OID.Id})!");
+            return new SupportedECSpec(OID, CurveName, $"ECDSA-{CurveName}", COSECurveId, parameters, (parameters.Curve.FieldSize + 7) / 8);
+        }
+
+        private static readonly IReadOnlyDictionary<String, SupportedECSpec> SupportedECCurvesByOID =
+            new[] {
+                // COSE EC2 prime curves (RFC 9053, RFC 8812, RFC 9864)
+                SpecOf(X9ObjectIdentifiers.       Prime256v1,      "secp256r1",       1),
+                SpecOf(SecObjectIdentifiers.      SecP384r1,       "secp384r1",       2),
+                SpecOf(SecObjectIdentifiers.      SecP521r1,       "secp521r1",       3),
+                SpecOf(SecObjectIdentifiers.      SecP256k1,       "secp256k1",       8),
+                SpecOf(TeleTrusTObjectIdentifiers.BrainpoolP256R1, "brainpoolP256r1", 256),
+                SpecOf(TeleTrusTObjectIdentifiers.BrainpoolP320R1, "brainpoolP320r1", 257),
+                SpecOf(TeleTrusTObjectIdentifiers.BrainpoolP384R1, "brainpoolP384r1", 258),
+                SpecOf(TeleTrusTObjectIdentifiers.BrainpoolP512R1, "brainpoolP512r1", 259),
+
+                // Non-COSE metrology EC prime curves (SPKI-DER only)
+                SpecOf(X9ObjectIdentifiers.       Prime192v1,      "secp192r1",       null),
+                SpecOf(SecObjectIdentifiers.      SecP192k1,       "secp192k1",       null),
+                SpecOf(SecObjectIdentifiers.      SecP224r1,       "secp224r1",       null),
+                SpecOf(SecObjectIdentifiers.      SecP224k1,       "secp224k1",       null),
+                SpecOf(TeleTrusTObjectIdentifiers.BrainpoolP256T1, "brainpoolP256t1", null),
+                SpecOf(TeleTrusTObjectIdentifiers.BrainpoolP320T1, "brainpoolP320t1", null),
+                SpecOf(TeleTrusTObjectIdentifiers.BrainpoolP384T1, "brainpoolP384t1", null),
+                SpecOf(TeleTrusTObjectIdentifiers.BrainpoolP512T1, "brainpoolP512t1", null)
+            }.ToDictionary(spec => spec.OID.Id, StringComparer.Ordinal);
+
+        private static readonly IReadOnlyDictionary<Int32, SupportedECSpec> SupportedECCurvesByCOSEId =
+            SupportedECCurvesByOID.Values.
+                Where(spec => spec.COSECurveId.HasValue).
+                ToDictionary(spec => spec.COSECurveId!.Value);
+
+        private static readonly IReadOnlyDictionary<String, (String Name, Int32 COSEAlgId, Int32 PublicKeyBytes, DerObjectIdentifier OID)> SupportedMLDSAByOID =
+            new (String Name, Int32 COSEAlgId, Int32 PublicKeyBytes, DerObjectIdentifier OID)[] {
+                ("ML-DSA-44", -48, 1312, NistObjectIdentifiers.id_ml_dsa_44),
+                ("ML-DSA-65", -49, 1952, NistObjectIdentifiers.id_ml_dsa_65),
+                ("ML-DSA-87", -50, 2592, NistObjectIdentifiers.id_ml_dsa_87)
+            }.ToDictionary(entry => entry.OID.Id, StringComparer.Ordinal);
+
+        private static readonly IReadOnlyDictionary<Int32, (String Name, Int32 COSEAlgId, Int32 PublicKeyBytes, DerObjectIdentifier OID)> SupportedMLDSAByCOSEId =
+            SupportedMLDSAByOID.Values.ToDictionary(entry => entry.COSEAlgId);
 
         #endregion
 
@@ -123,82 +271,123 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// The @id as given.
         /// </summary>
-        public String                  Id              { get; }
+        public String                  Id                        { get; }
 
         /// <summary>
         /// How the @id as given is derived: SHA256OfSPKI or SHA256COSEThumbprint.
         /// </summary>
-        public String                  IdScheme        { get; }
+        public String                  IdScheme                  { get; }
 
         /// <summary>
-        /// The SHA-256 thumbprint of the canonical COSE key, as lowercase hex: the same of either format.
+        /// The canonical key identifier as 64 lowercase hex digits: the RFC 9679 SHA-256 thumbprint for COSE-representable
+        /// keys (identical across SPKIDER and COSEKey), or the SHA-256 of the canonical uncompressed DER
+        /// SubjectPublicKeyInfo for non-COSE metrology curves.
         /// </summary>
-        public String                  CanonicalId     { get; }
+        public String                  CanonicalId               { get; }
 
         /// <summary>
         /// The format it was given in.
         /// </summary>
-        public MeasurementKeyFormat    SourceFormat    { get; }
+        public MeasurementKeyFormat    SourceFormat              { get; }
 
         /// <summary>
-        /// The canonical COSE key: the curve and its coordinates only.
+        /// The canonical COSE key where COSE represents the curve or algorithm; null for non-COSE metrology curves.
         /// </summary>
-        public COSEKey                 Key             { get; }
+        public COSEKey?                Key                       { get; }
 
         /// <summary>
-        /// The canonical COSE key, as Base64 of its CBOR.
+        /// The normalized key material: Base64 of deterministic CBOR COSE_Key, or Base64 of canonical uncompressed DER SubjectPublicKeyInfo.
         /// </summary>
-        public String                  Value           { get; }
+        public String                  Value                     { get; }
 
         /// <summary>
-        /// The encodings of Value: COSE_Key, CBOR, base64.
+        /// The encodings of Value: ["COSE_Key", "CBOR", "base64"] or ["SubjectPublicKeyInfo", "DER", "base64"].
         /// </summary>
-        public ImmutableArray<String>  Encodings       { get; } = [ "COSE_Key", "CBOR", "base64" ];
+        public ImmutableArray<String>  Encodings                 { get; }
 
         /// <summary>
-        /// The algorithm: ECDSA-secp256r1.
+        /// The canonical algorithm identifier, e.g. "ECDSA-secp256r1", "ECDSA-secp192r1", "ECDSA-brainpoolP256r1", "EdDSA-Ed25519" or "ML-DSA-65".
         /// </summary>
-        public String                  Algorithm       { get; } = ECDSAsecp256r1;
+        public String                  Algorithm                 { get; }
+
+        /// <summary>
+        /// The verified DER X.509 certificate chain of the key as canonical Base64 strings, end-entity certificate first; empty when absent.
+        /// </summary>
+        public ImmutableArray<String>  CertificateChain          { get; }
+
+        /// <summary>
+        /// The lowercase hex SHA-256 thumbprints of each DER X.509 certificate in <see cref="CertificateChain"/>; empty when absent.
+        /// </summary>
+        public ImmutableArray<String>  CertificateThumbprints    { get; }
+
+        /// <summary>
+        /// The latest NotBefore timestamp across <see cref="CertificateChain"/>, if a chain is present.
+        /// </summary>
+        public DateTimeOffset?         CertificateNotBefore      { get; }
+
+        /// <summary>
+        /// The earliest NotAfter timestamp across <see cref="CertificateChain"/> (and any matched external trust anchor), if present.
+        /// </summary>
+        public DateTimeOffset?         CertificateNotAfter       { get; }
 
         #endregion
 
         #region (private) Constructor(s)
 
-        private VerifiedMeasurementPublicKey(String                Id,
-                                             String                IdScheme,
-                                             MeasurementKeyFormat  SourceFormat,
-                                             COSEKey               Key)
+        private VerifiedMeasurementPublicKey(String                  Id,
+                                             String                  IdScheme,
+                                             String                  CanonicalId,
+                                             MeasurementKeyFormat    SourceFormat,
+                                             COSEKey?                Key,
+                                             String                  Value,
+                                             ImmutableArray<String>  Encodings,
+                                             String                  Algorithm,
+                                             ImmutableArray<String>  CertificateChain,
+                                             ImmutableArray<String>  CertificateThumbprints,
+                                             DateTimeOffset?         CertificateNotBefore,
+                                             DateTimeOffset?         CertificateNotAfter)
         {
 
-            this.Id            = Id;
-            this.IdScheme      = IdScheme;
-            this.SourceFormat  = SourceFormat;
-            this.Key           = Key;
-            this.Value         = Convert.ToBase64String(Key.ToByteArray());
-            this.CanonicalId   = Convert.ToHexStringLower(Key.Thumbprint());
+            this.Id                      = Id;
+            this.IdScheme                = IdScheme;
+            this.CanonicalId             = CanonicalId;
+            this.SourceFormat            = SourceFormat;
+            this.Key                     = Key;
+            this.Value                   = Value;
+            this.Encodings               = Encodings;
+            this.Algorithm               = Algorithm;
+            this.CertificateChain        = CertificateChain;
+            this.CertificateThumbprints  = CertificateThumbprints;
+            this.CertificateNotBefore    = CertificateNotBefore;
+            this.CertificateNotAfter     = CertificateNotAfter;
 
         }
 
         #endregion
 
 
-        #region (static) TryParse(JSON, Format, out Key, out Problem, out ErrorResponse)
+        #region (static) TryParse(JSON, Format, out Key, out Problem, out ErrorResponse, At = null, TrustedCertificates = null, RequireCertificateChain = false)
 
         /// <summary>
-        /// Try to read the given public key of an energy meter, { "@id", "key" }, in the given format: of a DER encoded
-        /// SubjectPublicKeyInfo its @id must be its SHA-256, of a COSE key its thumbprint and its encoding deterministic; its
-        /// algorithm ECDSA, its curve P-256 and its point uncompressed and on the curve. No other is guessed at.
+        /// Try to read and normalize the given public key of an energy meter or charging station,
+        /// { "@id", "key", "certificateChain"? }, in the given explicit format (SPECIFICATION.md, section 14.1).
         /// </summary>
-        /// <param name="JSON">The public key, as an energy meter of a proof names it.</param>
-        /// <param name="Format">The format it is given in.</param>
-        /// <param name="Key">The key.</param>
-        /// <param name="Problem">Why it is not.</param>
+        /// <param name="JSON">The public key JSON object.</param>
+        /// <param name="Format">The explicit format it is given in.</param>
+        /// <param name="Key">The verified and normalized measurement public key.</param>
+        /// <param name="Problem">Why parsing or validation failed.</param>
         /// <param name="ErrorResponse">An optional error response.</param>
+        /// <param name="At">When X.509 certificate validity periods must hold, if checked.</param>
+        /// <param name="TrustedCertificates">Optional caller-pinned trusted CA / root certificates (canonical Base64 DER X.509).</param>
+        /// <param name="RequireCertificateChain">Whether an X.509 certificateChain is required even without external CA pins.</param>
         public static Boolean TryParse(JToken?                                                 JSON,
                                        MeasurementKeyFormat                                    Format,
                                        [NotNullWhen(true)]  out VerifiedMeasurementPublicKey?  Key,
                                        [NotNullWhen(false)] out MeasurementKeyProblem?         Problem,
-                                       [NotNullWhen(false)] out String?                        ErrorResponse)
+                                       [NotNullWhen(false)] out String?                        ErrorResponse,
+                                       DateTimeOffset?                                         At                        = null,
+                                       IEnumerable<String>?                                    TrustedCertificates       = null,
+                                       Boolean                                                 RequireCertificateChain   = false)
         {
 
             Key = null;
@@ -212,20 +401,22 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            var id = json[MeasurementPublicKey.PropertyKeys.Id]!.Value<String>()!;
+            var id       = json[MeasurementPublicKey.PropertyKeys.Id]!.Value<String>()!;
+            var keyText  = json[MeasurementPublicKey.PropertyKeys.Key]!.Value<String>()!;
 
-            Byte[] bytes;
-
-            try
-            {
-                bytes = Convert.FromBase64String(json[MeasurementPublicKey.PropertyKeys.Key]!.Value<String>()!);
-            }
-            catch (FormatException)
+            if (!TryDecodeCanonicalBase64(keyText, out var bytes))
             {
                 Problem        = MeasurementKeyProblem.InvalidKey;
-                ErrorResponse  = "The key of a measurement public key must be Base64!";
+                ErrorResponse  = "The key of a measurement public key must be canonical Base64!";
                 return false;
             }
+
+            String                  idScheme;
+            String                  canonicalId;
+            COSEKey?                coseKey     = null;
+            String                  normalizedValue;
+            ImmutableArray<String>  encodings;
+            String                  algorithmName;
 
             try
             {
@@ -233,33 +424,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (Format == MeasurementKeyFormat.SPKIDER)
                 {
 
-                    var asn1 = Asn1Object.FromByteArray(bytes);
-
-                    if (!asn1.GetDerEncoded().AsSpan().SequenceEqual(bytes))
+                    if (!TryParseSPKIBytes(bytes,
+                                           out coseKey,
+                                           out canonicalId,
+                                           out normalizedValue,
+                                           out encodings,
+                                           out algorithmName,
+                                           out Problem,
+                                           out ErrorResponse))
                     {
-                        Problem        = MeasurementKeyProblem.InvalidKey;
-                        ErrorResponse  = "A measurement SubjectPublicKeyInfo must be DER encoded, and nothing after it!";
-                        return false;
-                    }
-
-                    var spki        = SubjectPublicKeyInfo.GetInstance(asn1);
-                    var algorithm   = spki.Algorithm;
-
-                    if (algorithm.Algorithm.Id != X9ObjectIdentifiers.IdECPublicKey.Id ||
-                        algorithm.Parameters is not DerObjectIdentifier curve          ||
-                        curve.Id               != X9ObjectIdentifiers.Prime256v1.Id)
-                    {
-                        Problem        = MeasurementKeyProblem.UnsupportedKey;
-                        ErrorResponse  = "The measurement-key pilot supports ECDSA P-256 only!";
-                        return false;
-                    }
-
-                    var point = spki.PublicKey.GetOctets();
-
-                    if (!TryGetUncompressed(point, out var x, out var y))
-                    {
-                        Problem        = MeasurementKeyProblem.InvalidKey;
-                        ErrorResponse  = "A measurement key needs a valid uncompressed P-256 point!";
                         return false;
                     }
 
@@ -270,42 +443,129 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         return false;
                     }
 
-                    Key = new VerifiedMeasurementPublicKey(id, SHA256OfSPKI, Format, CanonicalOf(x, y));
+                    idScheme = SHA256OfSPKI;
 
                 }
 
                 else
                 {
 
-                    if (!COSEKey.TryParse(bytes, out var cose, out var coseError))
+                    if (!COSEKey.TryParse(bytes, out var parsedCOSE, out var coseError))
                     {
                         Problem        = MeasurementKeyProblem.InvalidKey;
                         ErrorResponse  = $"The measurement COSE key is invalid: {coseError}";
                         return false;
                     }
 
-                    if (cose.IsPrivate || cose.Curve != COSECurve.P256 || cose.X?.Length != 32 || cose.Y?.Length != 32)
+                    if (parsedCOSE.IsPrivate)
                     {
                         Problem        = MeasurementKeyProblem.UnsupportedKey;
-                        ErrorResponse  = "A public P-256 COSE measurement key is required!";
+                        ErrorResponse  = "A public COSE measurement key without private parts is required!";
                         return false;
                     }
 
-                    if (!TryGetUncompressed([ 0x04, .. cose.X, .. cose.Y ], out var x, out var y))
+                    if (parsedCOSE.KeyType == COSEKeyType.EC2)
                     {
-                        Problem        = MeasurementKeyProblem.InvalidKey;
-                        ErrorResponse  = "The measurement point is not on P-256!";
+
+                        if (!parsedCOSE.Curve.HasValue ||
+                            !SupportedECCurvesByCOSEId.TryGetValue(parsedCOSE.Curve.Value.Value, out var spec) ||
+                            parsedCOSE.X?.Length != spec.FieldSize ||
+                            parsedCOSE.Y?.Length != spec.FieldSize)
+                        {
+                            Problem        = MeasurementKeyProblem.UnsupportedKey;
+                            ErrorResponse  = "Unsupported or malformed EC2 COSE measurement key curve or coordinate width!";
+                            return false;
+                        }
+
+                        if (!TryDecodeECPoint(spec, [ 0x04, .. parsedCOSE.X, .. parsedCOSE.Y ], out var x, out var y))
+                        {
+                            Problem        = MeasurementKeyProblem.InvalidKey;
+                            ErrorResponse  = $"The measurement point is not on {spec.CurveName}!";
+                            return false;
+                        }
+
+                        coseKey        = new COSEKey(COSEKeyType.EC2, Curve: new COSECurve(spec.COSECurveId!.Value), X: x, Y: y);
+                        algorithmName  = spec.Algorithm;
+
+                    }
+
+                    else if (parsedCOSE.KeyType == COSEKeyType.OKP)
+                    {
+
+                        if (!parsedCOSE.Curve.HasValue || parsedCOSE.Y is not null || parsedCOSE.X is null)
+                        {
+                            Problem        = MeasurementKeyProblem.UnsupportedKey;
+                            ErrorResponse  = "Unsupported or malformed OKP COSE measurement key!";
+                            return false;
+                        }
+
+                        var curveId = parsedCOSE.Curve.Value.Value;
+                        if (curveId != 6 && curveId != 7)
+                        {
+                            Problem        = MeasurementKeyProblem.UnsupportedKey;
+                            ErrorResponse  = "Only Ed25519 and Ed448 OKP COSE measurement keys are supported!";
+                            return false;
+                        }
+
+                        var expectedLength = curveId == 6 ? 32 : 57;
+                        var oid            = curveId == 6 ? EdECObjectIdentifiers.id_Ed25519 : EdECObjectIdentifiers.id_Ed448;
+
+                        if (parsedCOSE.X.Length != expectedLength)
+                        {
+                            Problem        = MeasurementKeyProblem.UnsupportedKey;
+                            ErrorResponse  = $"Invalid {parsedCOSE.Curve.Value.Name} COSE public key length!";
+                            return false;
+                        }
+
+                        if (!IsValidEdwardsKey(oid, parsedCOSE.X))
+                        {
+                            Problem        = MeasurementKeyProblem.InvalidKey;
+                            ErrorResponse  = $"The measurement key is not a valid {parsedCOSE.Curve.Value.Name} public key!";
+                            return false;
+                        }
+
+                        coseKey        = new COSEKey(COSEKeyType.OKP, Curve: parsedCOSE.Curve.Value, X: [.. parsedCOSE.X]);
+                        algorithmName  = curveId == 6 ? "EdDSA-Ed25519" : "EdDSA-Ed448";
+
+                    }
+
+                    else if (parsedCOSE.KeyType == COSEKeyType.AKP)
+                    {
+
+                        if (!parsedCOSE.Algorithm.HasValue ||
+                            !SupportedMLDSAByCOSEId.TryGetValue(parsedCOSE.Algorithm.Value.Value, out var mldsa) ||
+                            parsedCOSE.Pub is null ||
+                            parsedCOSE.Pub.Length != mldsa.PublicKeyBytes)
+                        {
+                            Problem        = MeasurementKeyProblem.UnsupportedKey;
+                            ErrorResponse  = "Only public ML-DSA-44, ML-DSA-65 and ML-DSA-87 AKP COSE measurement keys are supported!";
+                            return false;
+                        }
+
+                        coseKey        = new COSEKey(COSEKeyType.AKP, Algorithm: new COSEAlgorithm(mldsa.COSEAlgId), Pub: [.. parsedCOSE.Pub]);
+                        algorithmName  = mldsa.Name;
+
+                    }
+
+                    else
+                    {
+                        Problem        = MeasurementKeyProblem.UnsupportedKey;
+                        ErrorResponse  = $"Unsupported COSE measurement key type '{parsedCOSE.KeyType}'!";
                         return false;
                     }
 
-                    if (!cose.ToByteArray().AsSpan().SequenceEqual(bytes) || id != Convert.ToHexStringLower(cose.Thumbprint()))
+                    if (!parsedCOSE.ToByteArray(CBORWriterOptions.Canonical).AsSpan().SequenceEqual(bytes) ||
+                        id != Convert.ToHexStringLower(coseKey.Thumbprint()))
                     {
                         Problem        = MeasurementKeyProblem.InvalidKey;
                         ErrorResponse  = "The COSE key must be deterministic and match its thumbprint!";
                         return false;
                     }
 
-                    Key = new VerifiedMeasurementPublicKey(id, SHA256COSEThumbprint, Format, CanonicalOf(x, y));
+                    idScheme         = SHA256COSEThumbprint;
+                    canonicalId      = Convert.ToHexStringLower(coseKey.Thumbprint());
+                    normalizedValue  = Convert.ToBase64String(coseKey.ToByteArray(CBORWriterOptions.Canonical));
+                    encodings        = COSEEncodings;
 
                 }
 
@@ -317,6 +577,36 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            if (!TryVerifyCertificateChain(json[MeasurementPublicKey.PropertyKeys.CertificateChain],
+                                           Format,
+                                           bytes,
+                                           canonicalId,
+                                           At,
+                                           TrustedCertificates,
+                                           RequireCertificateChain,
+                                           out var chainBase64,
+                                           out var chainThumbprints,
+                                           out var certNotBefore,
+                                           out var certNotAfter,
+                                           out Problem,
+                                           out ErrorResponse))
+            {
+                return false;
+            }
+
+            Key = new VerifiedMeasurementPublicKey(id,
+                                                   idScheme,
+                                                   canonicalId,
+                                                   Format,
+                                                   coseKey,
+                                                   normalizedValue,
+                                                   encodings,
+                                                   algorithmName,
+                                                   chainBase64,
+                                                   chainThumbprints,
+                                                   certNotBefore,
+                                                   certNotAfter);
+
             Problem        = null;
             ErrorResponse  = null;
             return true;
@@ -325,48 +615,560 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region (private static) TryGetUncompressed(Point, out X, out Y)
+        #region (private static) TryParseSPKIBytes(Bytes, out COSEKey, out CanonicalId, out Value, out Encodings, out Algorithm, out Problem, out ErrorResponse)
 
-        /// <summary>
-        /// The coordinates of the given uncompressed P-256 point, where it is one on the curve.
-        /// </summary>
-        private static Boolean TryGetUncompressed(Byte[]                            Point,
-                                                  [NotNullWhen(true)] out Byte[]?   X,
-                                                  [NotNullWhen(true)] out Byte[]?   Y)
+        private static Boolean TryParseSPKIBytes(Byte[]                                           Bytes,
+                                                 out COSEKey?                                     COSEKey,
+                                                 [NotNullWhen(true)]  out String?                 CanonicalId,
+                                                 [NotNullWhen(true)]  out String?                 Value,
+                                                 out ImmutableArray<String>                       Encodings,
+                                                 [NotNullWhen(true)]  out String?                 Algorithm,
+                                                 [NotNullWhen(false)] out MeasurementKeyProblem?  Problem,
+                                                 [NotNullWhen(false)] out String?                 ErrorResponse)
         {
 
-            X = Y = null;
+            COSEKey      = null;
+            CanonicalId  = null;
+            Value        = null;
+            Encodings    = default;
+            Algorithm    = null;
 
-            if (Point.Length != 65 || Point[0] != 0x04)
-                return false;
+            Asn1Object asn1;
 
             try
             {
-                if (!p256.Curve.DecodePoint(Point).IsValid())
-                    return false;
+                asn1 = Asn1Object.FromByteArray(Bytes);
             }
-            catch (ArgumentException)
+            catch (Exception e)
             {
+                Problem        = MeasurementKeyProblem.InvalidKey;
+                ErrorResponse  = $"A measurement SubjectPublicKeyInfo must be valid DER: {e.Message}";
                 return false;
             }
 
-            X = Point[1..33];
-            Y = Point[33..];
-            return true;
+            if (!asn1.GetDerEncoded().AsSpan().SequenceEqual(Bytes))
+            {
+                Problem        = MeasurementKeyProblem.InvalidKey;
+                ErrorResponse  = "A measurement SubjectPublicKeyInfo must be DER encoded, and nothing after it!";
+                return false;
+            }
+
+            SubjectPublicKeyInfo spki;
+
+            try
+            {
+                spki = SubjectPublicKeyInfo.GetInstance(asn1);
+            }
+            catch (Exception e)
+            {
+                Problem        = MeasurementKeyProblem.InvalidKey;
+                ErrorResponse  = $"Invalid measurement SubjectPublicKeyInfo structure: {e.Message}";
+                return false;
+            }
+
+            if (spki.PublicKey.PadBits != 0)
+            {
+                Problem        = MeasurementKeyProblem.InvalidKey;
+                ErrorResponse  = "A measurement SubjectPublicKeyInfo bit string must have zero unused pad bits!";
+                return false;
+            }
+
+            var algId     = spki.Algorithm;
+            var algOid    = algId.Algorithm.Id;
+            var keyOctets = spki.PublicKey.GetOctets();
+
+            // 1. Elliptic curve public keys (COSE EC2 + non-COSE metrology prime curves)
+            if (algOid == X9ObjectIdentifiers.IdECPublicKey.Id)
+            {
+
+                if (algId.Parameters is null || algId.Parameters is Asn1Null)
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = "An EC measurement SubjectPublicKeyInfo must name an elliptic curve OID!";
+                    return false;
+                }
+
+                if (algId.Parameters is not DerObjectIdentifier curveOid ||
+                    !SupportedECCurvesByOID.TryGetValue(curveOid.Id, out var spec))
+                {
+                    Problem        = MeasurementKeyProblem.UnsupportedKey;
+                    ErrorResponse  = $"Unsupported EC measurement curve '{(algId.Parameters as DerObjectIdentifier)?.Id ?? algId.Parameters.ToString()}'!";
+                    return false;
+                }
+
+                if (!TryDecodeECPoint(spec, keyOctets, out var x, out var y))
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = $"A measurement key needs a valid uncompressed or compressed {spec.CurveName} point!";
+                    return false;
+                }
+
+                Algorithm = spec.Algorithm;
+
+                if (spec.COSECurveId.HasValue)
+                {
+                    COSEKey      = new COSEKey(COSEKeyType.EC2, Curve: new COSECurve(spec.COSECurveId.Value), X: x, Y: y);
+                    CanonicalId  = Convert.ToHexStringLower(COSEKey.Thumbprint());
+                    Value        = Convert.ToBase64String(COSEKey.ToByteArray(CBORWriterOptions.Canonical));
+                    Encodings    = COSEEncodings;
+                }
+                else
+                {
+                    Byte[] uncompressedPoint = [ 0x04, .. x, .. y ];
+                    var canonicalSPKI = new SubjectPublicKeyInfo(new AlgorithmIdentifier(X9ObjectIdentifiers.IdECPublicKey, spec.OID),
+                                                                 uncompressedPoint).GetDerEncoded();
+                    CanonicalId  = Convert.ToHexStringLower(SHA256.HashData(canonicalSPKI));
+                    Value        = Convert.ToBase64String(canonicalSPKI);
+                    Encodings    = SPKIEncodings;
+                }
+
+                Problem        = null;
+                ErrorResponse  = null;
+                return true;
+
+            }
+
+            // 2. Edwards curves (Ed25519, Ed448)
+            if (algOid == EdECObjectIdentifiers.id_Ed25519.Id || algOid == EdECObjectIdentifiers.id_Ed448.Id)
+            {
+
+                if (algId.Parameters is not null)
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = "An EdDSA SubjectPublicKeyInfo must omit algorithm parameters [RFC 8410]!";
+                    return false;
+                }
+
+                var isEd25519      = algOid == EdECObjectIdentifiers.id_Ed25519.Id;
+                var expectedLength = isEd25519 ? 32 : 57;
+
+                if (keyOctets.Length != expectedLength || !IsValidEdwardsKey(algId.Algorithm, keyOctets))
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = $"Invalid {(isEd25519 ? "Ed25519" : "Ed448")} measurement public key!";
+                    return false;
+                }
+
+                COSEKey        = new COSEKey(COSEKeyType.OKP, Curve: new COSECurve(isEd25519 ? 6 : 7), X: keyOctets);
+                CanonicalId    = Convert.ToHexStringLower(COSEKey.Thumbprint());
+                Value          = Convert.ToBase64String(COSEKey.ToByteArray(CBORWriterOptions.Canonical));
+                Encodings      = COSEEncodings;
+                Algorithm      = isEd25519 ? "EdDSA-Ed25519" : "EdDSA-Ed448";
+                Problem        = null;
+                ErrorResponse  = null;
+                return true;
+
+            }
+
+            // 3. Post-quantum ML-DSA (ML-DSA-44, ML-DSA-65, ML-DSA-87)
+            if (SupportedMLDSAByOID.TryGetValue(algOid, out var mldsa))
+            {
+
+                if (algId.Parameters is not null)
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = "An ML-DSA SubjectPublicKeyInfo must omit algorithm parameters [RFC 9881]!";
+                    return false;
+                }
+
+                if (keyOctets.Length != mldsa.PublicKeyBytes)
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = $"Invalid {mldsa.Name} measurement public key length ({keyOctets.Length} != {mldsa.PublicKeyBytes})!";
+                    return false;
+                }
+
+                try
+                {
+                    PublicKeyFactory.CreateKey(spki);
+                }
+                catch (Exception e)
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = $"Invalid {mldsa.Name} measurement public key: {e.Message}";
+                    return false;
+                }
+
+                COSEKey        = new COSEKey(COSEKeyType.AKP, Algorithm: new COSEAlgorithm(mldsa.COSEAlgId), Pub: keyOctets);
+                CanonicalId    = Convert.ToHexStringLower(COSEKey.Thumbprint());
+                Value          = Convert.ToBase64String(COSEKey.ToByteArray(CBORWriterOptions.Canonical));
+                Encodings      = COSEEncodings;
+                Algorithm      = mldsa.Name;
+                Problem        = null;
+                ErrorResponse  = null;
+                return true;
+
+            }
+
+            Problem        = MeasurementKeyProblem.UnsupportedKey;
+            ErrorResponse  = $"Unsupported measurement public key algorithm '{algOid}'!";
+            return false;
 
         }
 
         #endregion
 
-        #region (private static) CanonicalOf(X, Y)
+        #region (private static) TryVerifyCertificateChain(...)
 
-        /// <summary>
-        /// The canonical COSE key of the given coordinates: the curve and the coordinates only.
-        /// </summary>
-        private static COSEKey CanonicalOf(Byte[]  X,
-                                           Byte[]  Y)
+        private static Boolean TryVerifyCertificateChain(JToken?                                          ChainToken,
+                                                         MeasurementKeyFormat                             Format,
+                                                         Byte[]                                           KeyBytes,
+                                                         String                                           CanonicalKeyId,
+                                                         DateTimeOffset?                                  At,
+                                                         IEnumerable<String>?                             TrustedCertificates,
+                                                         Boolean                                          RequireCertificateChain,
+                                                         out ImmutableArray<String>                       ChainBase64,
+                                                         out ImmutableArray<String>                       ChainThumbprints,
+                                                         out DateTimeOffset?                              CertNotBefore,
+                                                         out DateTimeOffset?                              CertNotAfter,
+                                                         [NotNullWhen(false)] out MeasurementKeyProblem?  Problem,
+                                                         [NotNullWhen(false)] out String?                 ErrorResponse)
+        {
 
-            => COSEKey.From(new ECPublicKeyParameters(p256Domain.Curve.DecodePoint([ 0x04, .. X, .. Y ]), p256Domain));
+            ChainBase64       = [];
+            ChainThumbprints  = [];
+            CertNotBefore     = null;
+            CertNotAfter      = null;
+
+            List<(X509Certificate Cert, Byte[] Raw)>? anchors = null;
+
+            if (TrustedCertificates is not null)
+            {
+
+                anchors = [];
+                var anchorParser = new X509CertificateParser();
+
+                foreach (var anchorText in TrustedCertificates)
+                {
+
+                    if (!TryDecodeCanonicalBase64(anchorText, out var anchorBytes))
+                    {
+                        Problem        = MeasurementKeyProblem.UntrustedCertificate;
+                        ErrorResponse  = "A caller-trusted CA certificate must be canonical Base64!";
+                        return false;
+                    }
+
+                    try
+                    {
+                        var parsedAnchor = anchorParser.ReadCertificate(anchorBytes);
+                        if (parsedAnchor is null || !parsedAnchor.GetEncoded().AsSpan().SequenceEqual(anchorBytes))
+                        {
+                            Problem        = MeasurementKeyProblem.UntrustedCertificate;
+                            ErrorResponse  = "A caller-trusted CA certificate must be a single DER-encoded X.509 certificate!";
+                            return false;
+                        }
+                        anchors.Add((parsedAnchor, anchorBytes));
+                    }
+                    catch (Exception e)
+                    {
+                        Problem        = MeasurementKeyProblem.UntrustedCertificate;
+                        ErrorResponse  = $"Invalid caller-trusted CA certificate: {e.Message}";
+                        return false;
+                    }
+
+                }
+
+                if (anchors.Count == 0)
+                {
+                    Problem        = MeasurementKeyProblem.UntrustedCertificate;
+                    ErrorResponse  = "Caller-trusted CA certificates must not be empty when supplied!";
+                    return false;
+                }
+
+            }
+
+            if (ChainToken is null)
+            {
+
+                if (RequireCertificateChain || anchors is not null)
+                {
+                    Problem        = MeasurementKeyProblem.UntrustedCertificate;
+                    ErrorResponse  = "The measurement public key supplies no X.509 certificateChain!";
+                    return false;
+                }
+
+                Problem        = null;
+                ErrorResponse  = null;
+                return true;
+
+            }
+
+            if (ChainToken is not JArray chainArray || chainArray.Count == 0)
+            {
+                Problem        = MeasurementKeyProblem.InvalidKey;
+                ErrorResponse  = "The certificateChain of a measurement public key must be a non-empty JSON array!";
+                return false;
+            }
+
+            var parser       = new X509CertificateParser();
+            var certificates = new List<(X509Certificate Cert, Byte[] Raw, String Base64, String Thumbprint)>(chainArray.Count);
+
+            for (var i = 0; i < chainArray.Count; i++)
+            {
+
+                if (chainArray[i]?.Type != JTokenType.String ||
+                    !TryDecodeCanonicalBase64(chainArray[i]!.Value<String>()!, out var certBytes))
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = $"The certificate {i + 1} of the measurement public key must be canonical Base64!";
+                    return false;
+                }
+
+                X509Certificate? cert;
+
+                try
+                {
+                    cert = parser.ReadCertificate(certBytes);
+                }
+                catch (Exception e)
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = $"The certificate {i + 1} of the measurement public key is invalid: {e.Message}";
+                    return false;
+                }
+
+                if (cert is null || !cert.GetEncoded().AsSpan().SequenceEqual(certBytes))
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = $"The certificate {i + 1} of the measurement public key must be DER encoded!";
+                    return false;
+                }
+
+                certificates.Add((cert, certBytes, chainArray[i]!.Value<String>()!, Convert.ToHexStringLower(SHA256.HashData(certBytes))));
+
+            }
+
+            // 1. End-entity certificate public key binding and keyUsage
+            var leaf     = certificates[0].Cert;
+            var leafSPKI = leaf.SubjectPublicKeyInfo.GetDerEncoded();
+
+            if (Format == MeasurementKeyFormat.SPKIDER)
+            {
+                if (!leafSPKI.AsSpan().SequenceEqual(KeyBytes))
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = "The first certificate of a measurement public key must be the one of the key!";
+                    return false;
+                }
+            }
+            else
+            {
+                if (!TryParseSPKIBytes(leafSPKI, out _, out var leafCanonicalId, out _, out _, out _, out _, out _) ||
+                    leafCanonicalId != CanonicalKeyId)
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = "The first certificate of a measurement public key must be the one of the key!";
+                    return false;
+                }
+            }
+
+            var leafKeyUsage = leaf.GetKeyUsage();
+            if (leafKeyUsage is not null && leafKeyUsage.Length > 0 && !leafKeyUsage[0])
+            {
+                Problem        = MeasurementKeyProblem.InvalidKey;
+                ErrorResponse  = "The end-entity measurement certificate does not allow digital signatures!";
+                return false;
+            }
+
+            // 2. Validity window of every certificate in the chain
+            DateTimeOffset maxNotBefore = new DateTimeOffset(DateTime.SpecifyKind(leaf.NotBefore, DateTimeKind.Utc));
+            DateTimeOffset minNotAfter  = new DateTimeOffset(DateTime.SpecifyKind(leaf.NotAfter,  DateTimeKind.Utc));
+
+            for (var i = 0; i < certificates.Count; i++)
+            {
+
+                var cert      = certificates[i].Cert;
+                var notBefore = new DateTimeOffset(DateTime.SpecifyKind(cert.NotBefore, DateTimeKind.Utc));
+                var notAfter  = new DateTimeOffset(DateTime.SpecifyKind(cert.NotAfter,  DateTimeKind.Utc));
+
+                if (notBefore > maxNotBefore) maxNotBefore = notBefore;
+                if (notAfter  < minNotAfter)  minNotAfter  = notAfter;
+
+                if (At.HasValue && (At.Value < notBefore || At.Value > notAfter))
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = $"The certificate {i + 1} of the measurement public key is not valid at {At.Value.ToISO8601()}!";
+                    return false;
+                }
+
+            }
+
+            // 3. Issuer-subject chain, CA constraints and cryptographic signature verification
+            for (var i = 0; i < certificates.Count - 1; i++)
+            {
+
+                var child  = certificates[i].Cert;
+                var issuer = certificates[i + 1].Cert;
+
+                if (!IsIssuedAndSignedByCA(child, issuer))
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = $"The certificate {i + 1} of a measurement public key is not validly issued by the CA certificate {i + 2}!";
+                    return false;
+                }
+
+            }
+
+            // 4. Optional caller-pinned CA / root certificate anchoring
+            if (anchors is not null)
+            {
+
+                var last = certificates[^1];
+                var directMatch = anchors.FirstOrDefault(anchor => anchor.Raw.AsSpan().SequenceEqual(last.Raw) &&
+                                                                   IsCertificateValidAt(anchor.Cert, At));
+
+                if (directMatch.Cert is null)
+                {
+
+                    var issuingAnchor = anchors.FirstOrDefault(anchor => IsCertificateValidAt(anchor.Cert, At) &&
+                                                                         IsIssuedAndSignedByCA(last.Cert, anchor.Cert));
+
+                    if (issuingAnchor.Cert is null)
+                    {
+                        Problem        = MeasurementKeyProblem.UntrustedCertificate;
+                        ErrorResponse  = "The measurement certificate chain does not terminate at a caller-trusted CA certificate!";
+                        return false;
+                    }
+
+                    var anchorNotAfter = new DateTimeOffset(DateTime.SpecifyKind(issuingAnchor.Cert.NotAfter, DateTimeKind.Utc));
+                    if (anchorNotAfter < minNotAfter)
+                        minNotAfter = anchorNotAfter;
+
+                }
+
+            }
+
+            ChainBase64       = [.. certificates.Select(item => item.Base64)];
+            ChainThumbprints  = [.. certificates.Select(item => item.Thumbprint)];
+            CertNotBefore     = maxNotBefore;
+            CertNotAfter      = minNotAfter;
+            Problem           = null;
+            ErrorResponse     = null;
+            return true;
+
+        }
+
+        private static Boolean IsCertificateValidAt(X509Certificate Cert, DateTimeOffset? At)
+        {
+            if (!At.HasValue)
+                return true;
+            var notBefore = new DateTimeOffset(DateTime.SpecifyKind(Cert.NotBefore, DateTimeKind.Utc));
+            var notAfter  = new DateTimeOffset(DateTime.SpecifyKind(Cert.NotAfter,  DateTimeKind.Utc));
+            return At.Value >= notBefore && At.Value <= notAfter;
+        }
+
+        private static Boolean IsIssuedAndSignedByCA(X509Certificate Child, X509Certificate Issuer)
+        {
+
+            if (!Child.IssuerDN.Equivalent(Issuer.SubjectDN))
+                return false;
+
+            if (Issuer.GetBasicConstraints() < 0)
+                return false;
+
+            var issuerUsage = Issuer.GetKeyUsage();
+            if (issuerUsage is not null && issuerUsage.Length > 5 && !issuerUsage[5])
+                return false;
+
+            try
+            {
+                Child.Verify(Issuer.GetPublicKey());
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+
+        }
+
+        #endregion
+
+        #region (private static) TryDecodeECPoint / IsValidEdwardsKey / TryDecodeCanonicalBase64
+
+        private static Boolean TryDecodeECPoint(SupportedECSpec                   Spec,
+                                                Byte[]                            Encoded,
+                                                [NotNullWhen(true)] out Byte[]?   X,
+                                                [NotNullWhen(true)] out Byte[]?   Y)
+        {
+
+            X = Y = null;
+
+            if (Encoded.Length == 0)
+                return false;
+
+            var prefix = Encoded[0];
+
+            // RFC 5480 section 2.2: uncompressed (0x04) or compressed (0x02 / 0x03); hybrid (0x06 / 0x07) and infinity (0x00) refused.
+            var validLength = prefix switch {
+                                  0x04         => Encoded.Length == 1 + 2 * Spec.FieldSize,
+                                  0x02 or 0x03 => Encoded.Length == 1 + Spec.FieldSize,
+                                  _            => false
+                              };
+
+            if (!validLength)
+                return false;
+
+            try
+            {
+
+                var point = Spec.Parameters.Curve.DecodePoint(Encoded);
+
+                if (point.IsInfinity || !point.IsValid())
+                    return false;
+
+                var uncompressed = point.Normalize().GetEncoded(false);
+                if (uncompressed.Length != 1 + 2 * Spec.FieldSize || uncompressed[0] != 0x04)
+                    return false;
+
+                X = uncompressed[1..(1 + Spec.FieldSize)];
+                Y = uncompressed[(1 + Spec.FieldSize)..];
+                return true;
+
+            }
+            catch
+            {
+                return false;
+            }
+
+        }
+
+        private static Boolean IsValidEdwardsKey(DerObjectIdentifier OID, Byte[] RawBytes)
+        {
+            try
+            {
+                PublicKeyFactory.CreateKey(new SubjectPublicKeyInfo(new AlgorithmIdentifier(OID), RawBytes));
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static Boolean TryDecodeCanonicalBase64(String?                          Text,
+                                                         [NotNullWhen(true)] out Byte[]?  Bytes)
+        {
+
+            Bytes = null;
+
+            if (String.IsNullOrEmpty(Text))
+                return false;
+
+            try
+            {
+                var decoded = Convert.FromBase64String(Text);
+                if (decoded.Length == 0 || Convert.ToBase64String(decoded) != Text)
+                    return false;
+                Bytes = decoded;
+                return true;
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+
+        }
 
         #endregion
 
@@ -403,53 +1205,70 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
 
     /// <summary>
-    /// A measurement public key bound to an EVSE by a verified proof (WWCP_POI.TS verifyMeterKey): the energy meter of that
-    /// EVSE, of the serial number asked for, and the one key of it asked for. A current snapshot is no evidence of when the
-    /// meter was installed or its key rotated, nor a lease on local trust: a verifier verifies again for every use.
+    /// A measurement public key bound to an EVSE by a verified proof (SPECIFICATION.md, section 14.1; WWCP_POI.TS
+    /// verifyMeterKey): of the EVSE's own meter ("evse-meter"), one of the station's energyMeters ("station-meter"), or the
+    /// charging station signing measurements itself ("charging-station"), of the serial number asked for, and the one key of
+    /// it asked for. A current snapshot is no evidence of when the meter was installed or its key rotated, nor a lease on
+    /// local trust: a verifier verifies again for every use.
     /// </summary>
     /// <param name="EVSEId">The EVSE.</param>
     /// <param name="ChargingStationId">The charging station of the EVSE.</param>
-    /// <param name="MeterId">The energy meter of the EVSE.</param>
+    /// <param name="MeterId">The energy meter @id (or the charging station @id when MeterSource is ChargingStation).</param>
     /// <param name="MeterSerialNumber">Its serial number.</param>
-    /// <param name="Key">The key.</param>
+    /// <param name="Key">The verified and normalized measurement public key.</param>
     /// <param name="Evidence">The evidence of the binding.</param>
+    /// <param name="MeterSource">Which source on the proven charging station supplied the key.</param>
+    /// <param name="SignatureMethods">The canonical signature methods declared by the selected meter or station.</param>
+    /// <param name="SignatureMethod">The matched canonical signature method when one was requested, else null.</param>
+    /// <param name="CertificateTrust">How the key's X.509 certificate chain was established: "none", "chain-verified" or "ca-anchored".</param>
     public sealed record VerifiedMeterKeyBinding(String                        EVSEId,
                                                  String                        ChargingStationId,
                                                  String                        MeterId,
                                                  String                        MeterSerialNumber,
                                                  VerifiedMeasurementPublicKey  Key,
-                                                 MeterKeyEvidence              Evidence)
+                                                 MeterKeyEvidence              Evidence,
+                                                 MeasurementKeySource          MeterSource        = MeasurementKeySource.EVSEMeter,
+                                                 ImmutableArray<String>        SignatureMethods   = default,
+                                                 String?                       SignatureMethod    = null,
+                                                 String                        CertificateTrust   = VerifiedMeterKeyBinding.NoCertificateTrust)
     {
 
         /// <summary>
         /// The association of a key a current snapshot gives.
         /// </summary>
-        public const String CurrentSnapshot        = "current-snapshot";
+        public const String CurrentSnapshot           = "current-snapshot";
 
         /// <summary>
         /// The association of a key attested at the time of a measurement (HistoricalMeterEvidence).
         /// </summary>
-        public const String HistoricalAttestation  = "historical-attestation";
+        public const String HistoricalAttestation     = "historical-attestation";
+
+        /// <summary>
+        /// No X.509 certificateChain was present on the measurement key.
+        /// </summary>
+        public const String NoCertificateTrust        = "none";
+
+        /// <summary>
+        /// The X.509 certificateChain on the measurement key was structurally, cryptographically and temporally verified under RNO proof attestation.
+        /// </summary>
+        public const String ChainVerifiedTrust        = "chain-verified";
+
+        /// <summary>
+        /// The X.509 certificateChain on the measurement key was verified and anchored to a caller-trusted CA certificate.
+        /// </summary>
+        public const String CAAnchoredCertificateTrust = "ca-anchored";
 
 
-        #region (static) TryVerify(TrustContext, Proof, EVSEId, MeterSerialNumber, Format, out Binding, out Problem, out ErrorResponse, MeterId = null, KeyId = null)
+        #region (static) TryVerify(TrustContext, Proof, EVSEId, MeterSerialNumber, Format, out Binding, out Problem, out ErrorResponse, ...)
 
         /// <summary>
         /// Verify the given proof against the given trust context, evaluated of the decisions of the app, and bind the key of
-        /// the energy meter of the given EVSE: its meter of the given serial number, and of the given @id where one is given,
-        /// and exactly one key of it, the given one where several are named. No other EVSE or meter is looked at, nor a key
-        /// tried until one verifies, nor a signing key of the CPO or the RNO taken instead.
+        /// the requested measurement signer ("evse-meter", "station-meter" or "charging-station") of the given EVSE: of the
+        /// given serial number, of the given @id where one is given, declaring the requested signatureMethod where one is
+        /// given, and exactly one key of it, with its X.509 certificateChain validated at TrustContext.EvaluatedAt (and
+        /// anchored in TrustedCertificates where given). No other EVSE, source or meter is looked at, nor a key tried until
+        /// one verifies, nor a signing key of the CPO or the RNO taken instead.
         /// </summary>
-        /// <param name="TrustContext">The trust context.</param>
-        /// <param name="Proof">The proof of the charging station of the EVSE.</param>
-        /// <param name="EVSEId">The EVSE.</param>
-        /// <param name="MeterSerialNumber">The serial number of its meter, e.g. as the measurements name it.</param>
-        /// <param name="Format">The format the key is given in.</param>
-        /// <param name="Binding">The key bound to the EVSE.</param>
-        /// <param name="Problem">Why it is not, where the key is.</param>
-        /// <param name="ErrorResponse">An optional error response.</param>
-        /// <param name="MeterId">The @id of the meter, if known.</param>
-        /// <param name="KeyId">The @id of the key, where the meter names several.</param>
         public static Boolean TryVerify(RoamingNetworkTrustContext                         TrustContext,
                                         RoamingNetworkProof                                Proof,
                                         String                                             EVSEId,
@@ -458,8 +1277,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                         [NotNullWhen(true)]  out VerifiedMeterKeyBinding?  Binding,
                                         out MeasurementKeyProblem?                         Problem,
                                         [NotNullWhen(false)] out String?                   ErrorResponse,
-                                        String?                                            MeterId   = null,
-                                        String?                                            KeyId     = null)
+                                        String?                                            MeterId                   = null,
+                                        String?                                            KeyId                     = null,
+                                        MeasurementKeySource                               MeterSource               = MeasurementKeySource.EVSEMeter,
+                                        String?                                            SignatureMethod           = null,
+                                        IEnumerable<String>?                               TrustedCertificates       = null,
+                                        Boolean                                            RequireCertificateChain   = false)
         {
 
             Binding  = null;
@@ -474,25 +1297,170 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (station.EVSEs.FirstOrDefault(evse => VerifiedChargingStation.IdOf(evse) == EVSEId)?[EVSE.PropertyKeys.EnergyMeter] is not JObject meter)
+            if (!Enum.IsDefined(MeterSource))
             {
-                Problem        = MeasurementKeyProblem.MissingMeter;
-                ErrorResponse  = "The selected EVSE supplies no directly associated energy meter!";
+                ErrorResponse = "Unsupported measurement-key source!";
                 return false;
             }
 
-            var meterId  = VerifiedChargingStation.IdOf(meter);
-            var serial   = meter[EnergyMeter.PropertyKeys.SerialNumber]?.Type == JTokenType.String ? meter[EnergyMeter.PropertyKeys.SerialNumber]!.Value<String>()! : "";
+            var stationId = VerifiedChargingStation.IdOf(station.ChargingStation);
+            JObject signerEntity;
+            String  boundMeterId;
+            String  boundSerial;
 
-            if (meterId.Length == 0 || serial.Length == 0 || MeterSerialNumber.Trim().Length == 0 || serial != MeterSerialNumber || (MeterId is not null && meterId != MeterId))
+            switch (MeterSource)
             {
-                Problem        = MeasurementKeyProblem.IdentityMismatch;
-                ErrorResponse  = "The signed meter identity does not match the selected EVSE meter!";
-                return false;
+
+                case MeasurementKeySource.EVSEMeter:
+                {
+
+                    if (station.EVSEs.FirstOrDefault(evse => VerifiedChargingStation.IdOf(evse) == EVSEId)?[EVSE.PropertyKeys.EnergyMeter] is not JObject meter)
+                    {
+                        Problem        = MeasurementKeyProblem.MissingMeter;
+                        ErrorResponse  = "The selected EVSE supplies no directly associated energy meter!";
+                        return false;
+                    }
+
+                    boundMeterId = VerifiedChargingStation.IdOf(meter);
+                    boundSerial  = meter[EnergyMeter.PropertyKeys.SerialNumber]?.Type == JTokenType.String
+                                       ? meter[EnergyMeter.PropertyKeys.SerialNumber]!.Value<String>()!
+                                       : "";
+
+                    if (boundMeterId.Length == 0 || boundSerial.Length == 0 || MeterSerialNumber.Trim().Length == 0 ||
+                        !String.Equals(boundSerial, MeterSerialNumber, StringComparison.Ordinal) ||
+                        (MeterId is not null && !String.Equals(boundMeterId, MeterId, StringComparison.Ordinal)))
+                    {
+                        Problem        = MeasurementKeyProblem.IdentityMismatch;
+                        ErrorResponse  = "The signed meter identity does not match the selected EVSE meter!";
+                        return false;
+                    }
+
+                    signerEntity = meter;
+                    break;
+
+                }
+
+                case MeasurementKeySource.StationMeter:
+                {
+
+                    var stationMeters = Proof.GivenBelow(station.ChargingStation, ChargingStation.PropertyKeys.EnergyMeters).ToArray();
+
+                    if (stationMeters.Length == 0)
+                    {
+                        Problem        = MeasurementKeyProblem.MissingMeter;
+                        ErrorResponse  = "The charging station of the selected EVSE supplies no station energy meters!";
+                        return false;
+                    }
+
+                    if (MeterSerialNumber.Trim().Length == 0)
+                    {
+                        Problem        = MeasurementKeyProblem.IdentityMismatch;
+                        ErrorResponse  = "The signed meter identity does not match any energy meter of the charging station!";
+                        return false;
+                    }
+
+                    var matchingMeters = stationMeters.Where(meter => {
+                                             var id     = VerifiedChargingStation.IdOf(meter);
+                                             var serial = meter[EnergyMeter.PropertyKeys.SerialNumber]?.Type == JTokenType.String
+                                                              ? meter[EnergyMeter.PropertyKeys.SerialNumber]!.Value<String>()!
+                                                              : "";
+                                             return id.Length > 0 &&
+                                                    String.Equals(serial, MeterSerialNumber, StringComparison.Ordinal) &&
+                                                    (MeterId is null || String.Equals(id, MeterId, StringComparison.Ordinal));
+                                         }).ToArray();
+
+                    if (matchingMeters.Length == 0)
+                    {
+                        Problem        = MeasurementKeyProblem.IdentityMismatch;
+                        ErrorResponse  = "The signed meter identity does not match any energy meter of the charging station!";
+                        return false;
+                    }
+
+                    if (matchingMeters.Length > 1)
+                    {
+                        Problem        = MeasurementKeyProblem.AmbiguousKey;
+                        ErrorResponse  = "Select exactly one explicitly identified station energy meter!";
+                        return false;
+                    }
+
+                    signerEntity = matchingMeters[0];
+                    boundMeterId = VerifiedChargingStation.IdOf(signerEntity);
+                    boundSerial  = signerEntity[EnergyMeter.PropertyKeys.SerialNumber]!.Value<String>()!;
+                    break;
+
+                }
+
+                case MeasurementKeySource.ChargingStation:
+                {
+
+                    var stationJSON        = station.ChargingStation;
+                    var hasStationKeys     = stationJSON[ChargingStation.PropertyKeys.PublicKeys]       is JArray { Count: > 0 };
+                    var hasStationMethods  = stationJSON[ChargingStation.PropertyKeys.SignatureMethods] is JArray { Count: > 0 };
+
+                    if (!hasStationKeys && !hasStationMethods)
+                    {
+                        Problem        = MeasurementKeyProblem.MissingMeter;
+                        ErrorResponse  = "The charging station of the selected EVSE supplies no station measurement keys!";
+                        return false;
+                    }
+
+                    boundMeterId = stationId;
+                    boundSerial  = stationJSON[ChargingStation.PropertyKeys.SerialNumber]?.Type == JTokenType.String
+                                       ? stationJSON[ChargingStation.PropertyKeys.SerialNumber]!.Value<String>()!
+                                       : "";
+
+                    if (boundMeterId.Length == 0 || boundSerial.Length == 0 || MeterSerialNumber.Trim().Length == 0 ||
+                        !String.Equals(boundSerial, MeterSerialNumber, StringComparison.Ordinal) ||
+                        (MeterId is not null && !String.Equals(boundMeterId, MeterId, StringComparison.Ordinal)))
+                    {
+                        Problem        = MeasurementKeyProblem.IdentityMismatch;
+                        ErrorResponse  = "The signed meter identity does not match the charging station!";
+                        return false;
+                    }
+
+                    signerEntity = stationJSON;
+                    break;
+
+                }
+
+                default:
+                    ErrorResponse = "Unsupported measurement-key source!";
+                    return false;
+
             }
 
-            var keys = (meter[EnergyMeter.PropertyKeys.PublicKeys] as JArray ?? []).
-                           Where(key => KeyId is null || (key is JObject json && json[MeasurementPublicKey.PropertyKeys.Id]?.Type == JTokenType.String && json[MeasurementPublicKey.PropertyKeys.Id]!.Value<String>() == KeyId)).
+            var declaredMethods = CanonicalSignatureMethodsOf(signerEntity[EnergyMeter.PropertyKeys.SignatureMethods]);
+            String? matchedSignatureMethod = null;
+
+            if (SignatureMethod is not null)
+            {
+
+                if (!POI.SignatureMethod.TryParse(SignatureMethod, out var parsedRequested))
+                {
+                    Problem        = MeasurementKeyProblem.UnsupportedSignatureMethod;
+                    ErrorResponse  = "The requested signature method must not be empty!";
+                    return false;
+                }
+
+                var requestedCanonical = parsedRequested.ToString();
+                var matched            = declaredMethods.FirstOrDefault(method => String.Equals(method, requestedCanonical, StringComparison.OrdinalIgnoreCase));
+
+                if (matched is null)
+                {
+                    Problem        = MeasurementKeyProblem.UnsupportedSignatureMethod;
+                    ErrorResponse  = $"The selected measurement signer does not declare the requested signature method '{requestedCanonical}'!";
+                    return false;
+                }
+
+                matchedSignatureMethod = matched;
+
+            }
+
+            var keys = (signerEntity[EnergyMeter.PropertyKeys.PublicKeys] as JArray ?? []).
+                           Where(candidate => KeyId is null ||
+                                              (candidate is JObject json &&
+                                               json[MeasurementPublicKey.PropertyKeys.Id]?.Type == JTokenType.String &&
+                                               String.Equals(json[MeasurementPublicKey.PropertyKeys.Id]!.Value<String>(), KeyId, StringComparison.Ordinal))).
                            ToArray();
 
             if (keys.Length != 1)
@@ -502,13 +1470,34 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (!VerifiedMeasurementPublicKey.TryParse(keys[0], Format, out var key, out Problem, out ErrorResponse))
+            var trustedCertList = TrustedCertificates?.ToArray();
+
+            if (!VerifiedMeasurementPublicKey.TryParse(keys[0],
+                                                       Format,
+                                                       out var key,
+                                                       out Problem,
+                                                       out ErrorResponse,
+                                                       At:                      TrustContext.EvaluatedAt,
+                                                       TrustedCertificates:     trustedCertList,
+                                                       RequireCertificateChain: RequireCertificateChain))
+            {
                 return false;
+            }
+
+            var validUntil = station.Verification.ValidUntil;
+            if (key.CertificateNotAfter.HasValue && key.CertificateNotAfter.Value < validUntil)
+                validUntil = key.CertificateNotAfter.Value;
+
+            var certificateTrust = key.CertificateChain.IsEmpty
+                                       ? NoCertificateTrust
+                                       : trustedCertList is not null
+                                             ? CAAnchoredCertificateTrust
+                                             : ChainVerifiedTrust;
 
             Binding = new VerifiedMeterKeyBinding(EVSEId,
-                                                  VerifiedChargingStation.IdOf(station.ChargingStation),
-                                                  meterId,
-                                                  serial,
+                                                  stationId,
+                                                  boundMeterId,
+                                                  boundSerial,
                                                   key,
                                                   new MeterKeyEvidence(TrustContext.RoamingNetworkId,
                                                                        TrustContext.RoamingNetworkOperatorId,
@@ -517,10 +1506,37 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                        station.Verification.ETag,
                                                                        TrustContext.KeyStatementDigest,
                                                                        station.Verification.VerifiedAt,
-                                                                       station.Verification.ValidUntil,
-                                                                       CurrentSnapshot));
+                                                                       validUntil,
+                                                                       CurrentSnapshot),
+                                                  MeterSource,
+                                                  declaredMethods,
+                                                  matchedSignatureMethod,
+                                                  certificateTrust);
 
             return true;
+
+        }
+
+        private static ImmutableArray<String> CanonicalSignatureMethodsOf(JToken? Token)
+        {
+
+            if (Token is not JArray array || array.Count == 0)
+                return [];
+
+            var methods = new List<String>(array.Count);
+
+            foreach (var item in array)
+            {
+                if (item?.Type == JTokenType.String &&
+                    POI.SignatureMethod.TryParse(item.Value<String>()!, out var parsed) &&
+                    !methods.Any(existing => String.Equals(existing, parsed.ToString(), StringComparison.OrdinalIgnoreCase)))
+                {
+                    methods.Add(parsed.ToString());
+                }
+            }
+
+            methods.Sort(StringComparer.Ordinal);
+            return [.. methods];
 
         }
 

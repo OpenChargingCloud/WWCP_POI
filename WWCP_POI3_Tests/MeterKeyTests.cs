@@ -18,10 +18,23 @@
 #region Usings
 
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 
 using Newtonsoft.Json.Linq;
 
 using NUnit.Framework;
+
+using Org.BouncyCastle.Asn1;
+using Org.BouncyCastle.Asn1.EdEC;
+using Org.BouncyCastle.Asn1.Nist;
+using Org.BouncyCastle.Asn1.Sec;
+using Org.BouncyCastle.Asn1.TeleTrust;
+using Org.BouncyCastle.Asn1.X509;
+using Org.BouncyCastle.Asn1.X9;
+using Org.BouncyCastle.Crypto.Generators;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Security;
+using Org.BouncyCastle.X509;
 
 using org.GraphDefined.Vanaheimr.Illias;
 
@@ -261,6 +274,249 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                 Assert.That(VerifiedMeterKeyBinding.TryVerify(later,   proof,                                                                EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out _, out _, out _),  Is.False);
                 Assert.That(RoamingNetworkTrustContext.TryCreate(anchor, statement, anchor.Keys.Take(1), out _, out _, At: GeneratedAt),  Is.False);
             }
+
+        }
+
+        #endregion
+
+        #region COSE_and_metrology_curves_EdDSA_and_MLDSA_normalize_consistently()
+
+        [Test]
+        public void COSE_and_metrology_curves_EdDSA_and_MLDSA_normalize_consistently()
+        {
+
+            static JObject SPKIJson(Byte[] SPKI)
+                => new (new JProperty("@id", Convert.ToHexStringLower(SHA256.HashData(SPKI))),
+                        new JProperty("key", Convert.ToBase64String(SPKI)));
+
+            static Byte[] NewECKey(DerObjectIdentifier CurveOID, Boolean Compressed = false)
+            {
+                var generator = new ECKeyPairGenerator();
+                generator.Init(new ECKeyGenerationParameters(CurveOID, new SecureRandom()));
+                var pub = (ECPublicKeyParameters) generator.GenerateKeyPair().Public;
+                return new SubjectPublicKeyInfo(new AlgorithmIdentifier(X9ObjectIdentifiers.IdECPublicKey, CurveOID),
+                                                pub.Q.Normalize().GetEncoded(Compressed)).GetDerEncoded();
+            }
+
+            // 1. P-384, Brainpool P-256r1, Ed25519 and ML-DSA-65 round-trip between SPKI-DER and COSEKey with identical CanonicalId
+            var edPair    = COSEKeyPair.NewEd25519();
+            var edSPKI    = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(edPair.Public).GetDerEncoded();
+            var mldsaPair = COSEKeyPair.NewMLDsa65();
+            var mldsaSPKI = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(mldsaPair.Public).GetDerEncoded();
+
+            foreach (var (spkiBytes, expectedAlg) in new[] {
+                         (NewECKey(SecObjectIdentifiers.      SecP384r1),       "ECDSA-secp384r1"),
+                         (NewECKey(TeleTrusTObjectIdentifiers.BrainpoolP256R1), "ECDSA-brainpoolP256r1"),
+                         (edSPKI,                                               "EdDSA-Ed25519"),
+                         (mldsaSPKI,                                            "ML-DSA-65")
+                     })
+            {
+                Assert.That(VerifiedMeasurementPublicKey.TryParse(SPKIJson(spkiBytes), MeasurementKeyFormat.SPKIDER, out var fromSPKI, out _, out var err), Is.True, err);
+                Assert.That(fromSPKI!.Algorithm, Is.EqualTo(expectedAlg));
+                Assert.That(fromSPKI.Encodings,  Is.EqualTo(new[] { "COSE_Key", "CBOR", "base64" }));
+
+                var coseJson = new JObject(new JProperty("@id", fromSPKI.CanonicalId),
+                                           new JProperty("key", fromSPKI.Value));
+                Assert.That(VerifiedMeasurementPublicKey.TryParse(coseJson, MeasurementKeyFormat.COSEKey, out var fromCOSE, out _, out err), Is.True, err);
+                Assert.That(fromCOSE!.CanonicalId, Is.EqualTo(fromSPKI.CanonicalId));
+                Assert.That(fromCOSE.Value,        Is.EqualTo(fromSPKI.Value));
+                Assert.That(fromCOSE.Algorithm,    Is.EqualTo(expectedAlg));
+            }
+
+            // 2. secp192r1 (non-COSE metrology curve): compressed and uncompressed SPKI normalize to identical uncompressed SPKI DER
+            var p192Gen = new ECKeyPairGenerator();
+            p192Gen.Init(new ECKeyGenerationParameters(SecObjectIdentifiers.SecP192r1, new SecureRandom()));
+            var p192Pub          = (ECPublicKeyParameters) p192Gen.GenerateKeyPair().Public;
+            var p192Uncompressed = new SubjectPublicKeyInfo(new AlgorithmIdentifier(X9ObjectIdentifiers.IdECPublicKey, SecObjectIdentifiers.SecP192r1),
+                                                            p192Pub.Q.Normalize().GetEncoded(false)).GetDerEncoded();
+            var p192Compressed   = new SubjectPublicKeyInfo(new AlgorithmIdentifier(X9ObjectIdentifiers.IdECPublicKey, SecObjectIdentifiers.SecP192r1),
+                                                            p192Pub.Q.Normalize().GetEncoded(true)).GetDerEncoded();
+
+            Assert.That(VerifiedMeasurementPublicKey.TryParse(SPKIJson(p192Uncompressed), MeasurementKeyFormat.SPKIDER, out var uKey, out _, out var uErr), Is.True, uErr);
+            Assert.That(VerifiedMeasurementPublicKey.TryParse(SPKIJson(p192Compressed),   MeasurementKeyFormat.SPKIDER, out var cKey, out _, out var cErr), Is.True, cErr);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(uKey!.Algorithm,   Is.EqualTo("ECDSA-secp192r1"));
+                Assert.That(uKey.Encodings,    Is.EqualTo(new[] { "SubjectPublicKeyInfo", "DER", "base64" }));
+                Assert.That(uKey.CanonicalId,  Is.EqualTo(uKey.Id));
+                Assert.That(cKey!.CanonicalId, Is.EqualTo(uKey.CanonicalId));
+                Assert.That(cKey.Value,        Is.EqualTo(uKey.Value));
+                Assert.That(cKey.Id,           Is.Not.EqualTo(uKey.Id));
+            }
+
+            // 3. RSA SPKI is refused as UnsupportedKey
+            using var rsa = RSA.Create(2048);
+            var rsaSPKI   = rsa.ExportSubjectPublicKeyInfo();
+            Assert.That(VerifiedMeasurementPublicKey.TryParse(SPKIJson(rsaSPKI), MeasurementKeyFormat.SPKIDER, out _, out var rsaProblem, out _), Is.False);
+            Assert.That(rsaProblem, Is.EqualTo(MeasurementKeyProblem.UnsupportedKey));
+
+        }
+
+        #endregion
+
+        #region Station_meters_station_signers_and_signature_methods_bind_only_when_explicitly_selected()
+
+        [Test]
+        public void Station_meters_station_signers_and_signature_methods_bind_only_when_explicitly_selected()
+        {
+
+            var changed = (JObject) raw["poiEvidence"]!["chargingStationProof"]!.DeepClone();
+            var station = (JObject) changed["roamingNetwork"]!["chargingStationOperators"]![0]!["chargingPools"]![0]!["chargingStations"]!["@leaves"]![0]!["@entity"]!;
+            var evse    = (JObject) station["EVSEs"]![0]!;
+
+            var edPair  = COSEKeyPair.NewEd25519();
+            var edSPKI  = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(edPair.Public).GetDerEncoded();
+            var edKey   = new JObject(new JProperty("@id", Convert.ToHexStringLower(SHA256.HashData(edSPKI))),
+                                      new JProperty("key", Convert.ToBase64String(edSPKI)));
+
+            var bpGen   = new ECKeyPairGenerator();
+            bpGen.Init(new ECKeyGenerationParameters(TeleTrusTObjectIdentifiers.BrainpoolP256R1, new SecureRandom()));
+            var bpSPKI  = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(bpGen.GenerateKeyPair().Public).GetDerEncoded();
+            var bpKey   = new JObject(new JProperty("@id", Convert.ToHexStringLower(SHA256.HashData(bpSPKI))),
+                                      new JProperty("key", Convert.ToBase64String(bpSPKI)));
+
+            ((JObject) evse["energyMeter"]!)["signatureMethods"] = new JArray("OCMF");
+            station["serialNumber"]     = "STATION-WB-2026-09";
+            station["signatureMethods"] = new JArray("EDL40", "OCMF");
+            station["publicKeys"]       = new JArray(edKey);
+            station["energyMeters"]     = new JArray(new JObject(new JProperty("@id",              "DE*POI*SM1"),
+                                                                 new JProperty("serialNumber",     "STATION-GRID-METER-01"),
+                                                                 new JProperty("signatureMethods", new JArray("EDL40")),
+                                                                 new JProperty("publicKeys",       new JArray(bpKey)),
+                                                                 new JProperty("created",          "2026-01-01T00:00:00.000Z"),
+                                                                 new JProperty("lastChange",       "2026-01-01T00:00:00.000Z")));
+
+            var reattested = Reattest(changed);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                // EVSE meter accepts OCMF, refuses EDL40, and never falls back to station meter or charging station
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out var evseBinding, out _, out var err,
+                                                              SignatureMethod: "ocmf"), Is.True, err);
+                Assert.That(evseBinding!.MeterSource,     Is.EqualTo(MeasurementKeySource.EVSEMeter));
+                Assert.That(evseBinding.SignatureMethod,  Is.EqualTo("OCMF"));
+                Assert.That(evseBinding.SignatureMethods, Is.EqualTo(new[] { "OCMF" }));
+
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out _, out var methodProblem, out _,
+                                                              SignatureMethod: "EDL40"), Is.False);
+                Assert.That(methodProblem, Is.EqualTo(MeasurementKeyProblem.UnsupportedSignatureMethod));
+
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, "STATION-GRID-METER-01", MeasurementKeyFormat.SPKIDER, out _, out var noFallback, out _), Is.False);
+                Assert.That(noFallback, Is.EqualTo(MeasurementKeyProblem.IdentityMismatch));
+
+                // Explicit station-meter selection binds Brainpool P-256r1 + EDL40
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, "STATION-GRID-METER-01", MeasurementKeyFormat.SPKIDER, out var stationMeterBinding, out _, out err,
+                                                              MeterSource: MeasurementKeySource.StationMeter, SignatureMethod: "edl40"), Is.True, err);
+                Assert.That(stationMeterBinding!.MeterId,         Is.EqualTo("DE*POI*SM1"));
+                Assert.That(stationMeterBinding.MeterSource,      Is.EqualTo(MeasurementKeySource.StationMeter));
+                Assert.That(stationMeterBinding.SignatureMethod,  Is.EqualTo("EDL40"));
+                Assert.That(stationMeterBinding.Key.Algorithm,    Is.EqualTo("ECDSA-brainpoolP256r1"));
+
+                // Explicit charging-station selection binds station Ed25519 measurement key
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, "STATION-WB-2026-09", MeasurementKeyFormat.SPKIDER, out var csBinding, out _, out err,
+                                                              MeterSource: MeasurementKeySource.ChargingStation, SignatureMethod: "EDL40"), Is.True, err);
+                Assert.That(csBinding!.MeterId,         Is.EqualTo("DE*POI*S1"));
+                Assert.That(csBinding.MeterSource,      Is.EqualTo(MeasurementKeySource.ChargingStation));
+                Assert.That(csBinding.Key.Algorithm,    Is.EqualTo("EdDSA-Ed25519"));
+
+            }
+
+        }
+
+        #endregion
+
+        #region X509_certificate_chains_and_caller_trusted_CA_roots_validate_and_cap_freshness()
+
+        [Test]
+        public void X509_certificate_chains_and_caller_trusted_CA_roots_validate_and_cap_freshness()
+        {
+
+            using var caKey      = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+            var caReq            = new CertificateRequest("CN=PTB Metrology Root CA", caKey, HashAlgorithmName.SHA384);
+            caReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            caReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+            using var caCert     = caReq.CreateSelfSigned(GeneratedAt.AddDays(-10), GeneratedAt.AddDays(30));
+
+            using var otherCAKey = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+            var otherCAReq       = new CertificateRequest("CN=Unrelated Root CA", otherCAKey, HashAlgorithmName.SHA384);
+            otherCAReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            using var otherCA    = otherCAReq.CreateSelfSigned(GeneratedAt.AddDays(-10), GeneratedAt.AddDays(30));
+
+            var shortNotAfter    = DateTimeOffset.FromUnixTimeSeconds(GeneratedAt.AddMinutes(5).ToUnixTimeSeconds());
+            using var leafKey    = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var leafReq          = new CertificateRequest("CN=CHARGY-POI-METER-001", leafKey, HashAlgorithmName.SHA256);
+            leafReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+            leafReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            using var leafCert   = leafReq.Create(caCert, GeneratedAt.AddHours(-1), shortNotAfter, [ 0x01, 0x02, 0x03, 0x04 ]);
+
+            var leafSPKI         = leafCert.PublicKey.ExportSubjectPublicKeyInfo();
+            var caBase64         = Convert.ToBase64String(caCert.RawData);
+            var otherCABase64    = Convert.ToBase64String(otherCA.RawData);
+            var leafBase64       = Convert.ToBase64String(leafCert.RawData);
+
+            var changed = (JObject) raw["poiEvidence"]!["chargingStationProof"]!.DeepClone();
+            var meter   = (JObject) changed["roamingNetwork"]!["chargingStationOperators"]![0]!["chargingPools"]![0]!["chargingStations"]!["@leaves"]![0]!["@entity"]!["EVSEs"]![0]!["energyMeter"]!;
+            meter["publicKeys"] = new JArray(new JObject(new JProperty("@id",              Convert.ToHexStringLower(SHA256.HashData(leafSPKI))),
+                                                         new JProperty("key",              Convert.ToBase64String(leafSPKI)),
+                                                         new JProperty("certificateChain", new JArray(leafBase64))));
+
+            var reattested = Reattest(changed);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                // Without caller CA pins: chain-verified, ValidUntil capped by leaf NotAfter (5 min < 23 h attestation)
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out var chainVerified, out _, out var err), Is.True, err);
+                Assert.That(chainVerified!.CertificateTrust,       Is.EqualTo(VerifiedMeterKeyBinding.ChainVerifiedTrust));
+                Assert.That(chainVerified.Evidence.ValidUntil,     Is.EqualTo(shortNotAfter));
+                Assert.That(chainVerified.Key.CertificateChain,    Has.Length.EqualTo(1));
+
+                // With matching caller CA pin: ca-anchored
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out var caAnchored, out _, out err,
+                                                              TrustedCertificates: [ caBase64 ]), Is.True, err);
+                Assert.That(caAnchored!.CertificateTrust,          Is.EqualTo(VerifiedMeterKeyBinding.CAAnchoredCertificateTrust));
+
+                // With non-matching caller CA pin: UntrustedCertificate
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out _, out var untrustedProblem, out _,
+                                                              TrustedCertificates: [ otherCABase64 ]), Is.False);
+                Assert.That(untrustedProblem, Is.EqualTo(MeasurementKeyProblem.UntrustedCertificate));
+
+                // Original proof without certificateChain refused when RequireCertificateChain or TrustedCertificates supplied
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, proof, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out _, out var missingChainProblem, out _,
+                                                              RequireCertificateChain: true), Is.False);
+                Assert.That(missingChainProblem, Is.EqualTo(MeasurementKeyProblem.UntrustedCertificate));
+
+                // Expired leaf certificate at later evaluation time: InvalidKey
+                var afterCertExpiry = TSVectors.ContextOf(anchor, statement, shortNotAfter.AddSeconds(1));
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(afterCertExpiry, reattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out _, out var expiredProblem, out _), Is.False);
+                Assert.That(expiredProblem, Is.EqualTo(MeasurementKeyProblem.InvalidKey));
+
+            }
+
+        }
+
+        private static RoamingNetworkProof Reattest(JObject ChangedProof)
+        {
+
+            Assert.That(TSVectors.ProofOf(ChangedProof).TryCalculateETag(out var root, out var error), Is.True, error);
+
+            var commitId = Convert.ToHexStringLower(SHA256.HashData(root.Digest.AsSpan()));
+            ChangedProof["commitId"] = commitId;
+            ChangedProof["revision"] = 2;
+
+            var index = 0;
+            foreach (var attestation in ChangedProof["attestations"]!.Cast<JObject>())
+            {
+                attestation["eTag"]     = root.ToJSON();
+                attestation["commitId"] = commitId;
+                attestation["revision"] = 2;
+                Assert.That(RoamingNetworkAttestation.TryParse(attestation, out var parsed, out error), Is.True, error);
+                attestation["value"]    = TSVectors.Sign(index++ == 0 ? (Byte) 42 : (Byte) 44, parsed!.GetSigningBytes());
+            }
+
+            return TSVectors.ProofOf(ChangedProof);
 
         }
 
