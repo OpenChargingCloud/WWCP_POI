@@ -148,9 +148,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public Boolean TryGetChargingStationProof(ChargingStation_Id                                ChargingStationId,
                                                   [NotNullWhen(true)]  out RoamingNetworkProof?     Proof,
                                                   [NotNullWhen(false)] out String?                  ErrorResponse,
-                                                  RoamingNetworkCommit_Id?                          CommitId       = null,
-                                                  UInt64?                                           Revision       = null,
-                                                  IEnumerable<RoamingNetworkAttestation>?           Attestations   = null)
+                                                  RoamingNetworkCommit_Id?                          CommitId                      = null,
+                                                  UInt64?                                           Revision                      = null,
+                                                  IEnumerable<RoamingNetworkAttestation>?           Attestations                  = null,
+                                                  IEnumerable<ConformityAssessmentBody_Id>?         ConformityAssessmentBodyIds   = null)
         {
 
             Proof = null;
@@ -350,6 +351,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             #region The certificates the station and its energy meters name, in the bodies issuing them
 
+            var requestedBodies = (ConformityAssessmentBodyIds ?? []).ToHashSet();
             var certificateIds  = chargingStation.CertificateIds.
                                       Concat(energyMeters.SelectMany(energyMeter => energyMeter.CertificateIds)).
                                       ToHashSet();
@@ -364,7 +366,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                      Where (index => certificateIds.Contains(body.Certificates[index].Id)).
                                                      ToArray();
 
-                if (certificateIndices.Length == 0)
+                if (certificateIndices.Length == 0 && !requestedBodies.Contains(body.Id))
                     continue;
 
                 var bodyNode  = Root.Arrays[POI.RoamingNetwork.PropertyKeys.ConformityAssessmentBodies].Children![bodyIndex];
@@ -485,16 +487,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public Boolean TryGetChargingStationProof(EVSE_Id                                           EVSEId,
                                                   [NotNullWhen(true)]  out RoamingNetworkProof?     Proof,
                                                   [NotNullWhen(false)] out String?                  ErrorResponse,
-                                                  RoamingNetworkCommit_Id?                          CommitId       = null,
-                                                  UInt64?                                           Revision       = null,
-                                                  IEnumerable<RoamingNetworkAttestation>?           Attestations   = null)
+                                                  RoamingNetworkCommit_Id?                          CommitId                      = null,
+                                                  UInt64?                                           Revision                      = null,
+                                                  IEnumerable<RoamingNetworkAttestation>?           Attestations                  = null,
+                                                  IEnumerable<ConformityAssessmentBody_Id>?         ConformityAssessmentBodyIds   = null)
         {
 
             foreach (var chargingStationOperator in RoamingNetwork.ChargingStationOperators)
                 if (chargingStationOperator.TryGetEVSE(EVSEId, out _))
                     foreach (var chargingStation in chargingStationOperator.ChargingStations)
                         if (chargingStation.EVSEs.Contains(EVSEId))
-                            return TryGetChargingStationProof(chargingStation.Id, out Proof, out ErrorResponse, CommitId, Revision, Attestations);
+                            return TryGetChargingStationProof(chargingStation.Id, out Proof, out ErrorResponse, CommitId, Revision, Attestations, ConformityAssessmentBodyIds);
 
             Proof          = null;
             ErrorResponse  = $"The EVSE '{EVSEId}' is unknown in the roaming network '{RoamingNetwork.Id}'!";

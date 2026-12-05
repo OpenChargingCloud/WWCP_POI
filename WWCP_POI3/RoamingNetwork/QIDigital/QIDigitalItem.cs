@@ -256,20 +256,124 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             }
 
-            if (!SameText(ManufacturerId, actual.ManufacturerId, StringComparison.OrdinalIgnoreCase))
-                ErrorResponse = $"The {Text} is one of the manufacturer '{actual.ManufacturerId}', not of '{ManufacturerId}'!";
+            return MatchesActual(actual, out ErrorResponse);
 
-            else if (!SameText(ModelId, actual.ModelId, StringComparison.OrdinalIgnoreCase))
-                ErrorResponse = $"The {Text} is one of the model '{actual.ModelId}', not of '{ModelId}'!";
+        }
 
-            else if (SerialNumber != actual.SerialNumber)
-                ErrorResponse = $"The {Text} has the serial number '{actual.SerialNumber}', not '{SerialNumber}'!";
+        #endregion
 
-            else if (HardwareRevision != actual.HardwareRevision)
-                ErrorResponse = $"The {Text} is of the hardware revision '{actual.HardwareRevision}', not '{HardwareRevision}'!";
+        #region (internal static) OfChargingStationJSON(ChargingStationJSON)
 
-            else if (FirmwareVersion != actual.FirmwareVersion)
-                ErrorResponse = $"The {Text} runs the firmware version '{actual.FirmwareVersion}', not '{FirmwareVersion}'!";
+        internal static QIDigitalItem OfChargingStationJSON(JObject ChargingStationJSON)
+        {
+
+            var idText  = VerifiedChargingStation.IdOf(ChargingStationJSON);
+            var id      = ChargingStation_Id.TryParse(idText, out var parsed) ? parsed.ToString() : idText.Trim();
+
+            return new QIDigitalItem(ChargingStationType,
+                                     id,
+                                     QIDigitalJSON.Text(ChargingStationJSON, PropertyKeys.ManufacturerId)?.Trim(),
+                                     QIDigitalJSON.Text(ChargingStationJSON, PropertyKeys.ModelId)?.       Trim(),
+                                     QIDigitalJSON.Text(ChargingStationJSON, PropertyKeys.SerialNumber)     is String sn && POI.SerialNumber.    TryParse(sn, out var parsedSn) ? parsedSn : null,
+                                     QIDigitalJSON.Text(ChargingStationJSON, PropertyKeys.HardwareRevision) is String hw && POI.HardwareRevision.TryParse(hw, out var parsedHw) ? parsedHw : null,
+                                     QIDigitalJSON.Text(ChargingStationJSON, PropertyKeys.FirmwareVersion)  is String fw && POI.FirmwareVersion. TryParse(fw, out var parsedFw) ? parsedFw : null);
+
+        }
+
+        #endregion
+
+        #region (internal static) OfEnergyMeterJSON(EnergyMeterJSON)
+
+        internal static QIDigitalItem OfEnergyMeterJSON(JObject EnergyMeterJSON)
+
+            => new (EnergyMeterType,
+                    VerifiedChargingStation.IdOf(EnergyMeterJSON).Trim(),
+                    QIDigitalJSON.Text(EnergyMeterJSON, PropertyKeys.ManufacturerId)?.Trim(),
+                    QIDigitalJSON.Text(EnergyMeterJSON, PropertyKeys.ModelId)?.       Trim(),
+                    QIDigitalJSON.Text(EnergyMeterJSON, PropertyKeys.SerialNumber)     is String sn && POI.SerialNumber.    TryParse(sn, out var parsedSn) ? parsedSn : null,
+                    QIDigitalJSON.Text(EnergyMeterJSON, PropertyKeys.HardwareRevision) is String hw && POI.HardwareRevision.TryParse(hw, out var parsedHw) ? parsedHw : null,
+                    QIDigitalJSON.Text(EnergyMeterJSON, PropertyKeys.FirmwareVersion)  is String fw && POI.FirmwareVersion. TryParse(fw, out var parsedFw) ? parsedFw : null);
+
+        #endregion
+
+        #region TryVerify(Station, out ErrorResponse)
+
+        /// <summary>
+        /// Whether it matches the attested charging station or one of the attested energy meters in the given verified
+        /// charging station proof, as it is at runtime.
+        /// </summary>
+        public Boolean TryVerify(VerifiedChargingStation           Station,
+                                 [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            QIDigitalItem actual;
+
+            if (Type == ChargingStationType)
+            {
+
+                if (!ChargingStation_Id.TryParse(Id, out var chargingStationId) ||
+                    !ChargingStation_Id.TryParse(VerifiedChargingStation.IdOf(Station.ChargingStation), out var actualStationId) ||
+                    chargingStationId != actualStationId)
+                {
+                    ErrorResponse = $"The {Text} is none of the roaming network '{Station.RoamingNetworkId}'!";
+                    return false;
+                }
+
+                actual = OfChargingStationJSON(Station.ChargingStation);
+
+            }
+            else
+            {
+
+                if (!EnergyMeter_Id.TryParse(Id, out var energyMeterId))
+                {
+                    ErrorResponse = $"The {Text} is none of the roaming network '{Station.RoamingNetworkId}'!";
+                    return false;
+                }
+
+                var allMeters = Station.EnergyMeters.
+                                    Concat((Station.ChargingPool[ChargingPool.PropertyKeys.EnergyMeters] as JArray ?? []).OfType<JObject>()).
+                                    Concat(Station.Proof.Given(RoamingNetwork.PropertyKeys.GridOperators).
+                                               SelectMany(go  => Station.Proof.GivenBelow(go, GridOperator.PropertyKeys.GridConnectionPoints)).
+                                               Select    (gcp => gcp[GridConnectionPoint.PropertyKeys.EnergyMeter]).
+                                               OfType<JObject>());
+
+                if (allMeters.FirstOrDefault(meter => EnergyMeter_Id.TryParse(VerifiedChargingStation.IdOf(meter), out var meterId) && meterId == energyMeterId) is not JObject foundMeter)
+                {
+                    ErrorResponse = $"The {Text} is none of the roaming network '{Station.RoamingNetworkId}'!";
+                    return false;
+                }
+
+                actual = OfEnergyMeterJSON(foundMeter);
+
+            }
+
+            return MatchesActual(actual, out ErrorResponse);
+
+        }
+
+        #endregion
+
+        #region (private) MatchesActual(Actual, out ErrorResponse)
+
+        private Boolean MatchesActual(QIDigitalItem                     Actual,
+                                      [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            if (!SameText(ManufacturerId, Actual.ManufacturerId, StringComparison.OrdinalIgnoreCase))
+                ErrorResponse = $"The {Text} is one of the manufacturer '{Actual.ManufacturerId}', not of '{ManufacturerId}'!";
+
+            else if (!SameText(ModelId, Actual.ModelId, StringComparison.OrdinalIgnoreCase))
+                ErrorResponse = $"The {Text} is one of the model '{Actual.ModelId}', not of '{ModelId}'!";
+
+            else if (SerialNumber != Actual.SerialNumber)
+                ErrorResponse = $"The {Text} has the serial number '{Actual.SerialNumber}', not '{SerialNumber}'!";
+
+            else if (HardwareRevision != Actual.HardwareRevision)
+                ErrorResponse = $"The {Text} is of the hardware revision '{Actual.HardwareRevision}', not '{HardwareRevision}'!";
+
+            else if (FirmwareVersion != Actual.FirmwareVersion)
+                ErrorResponse = $"The {Text} runs the firmware version '{Actual.FirmwareVersion}', not '{FirmwareVersion}'!";
 
             else
                 ErrorResponse = null;

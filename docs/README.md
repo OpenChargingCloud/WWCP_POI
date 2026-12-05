@@ -91,6 +91,7 @@ status; brands, embedded on several levels, have a file of their own:
 | Charging station models | [ChargingStationManufacturer](ChargingStationManufacturer.md#chargingstationmodels) |
 | Energy meter models | [EnergyMeterManufacturer](EnergyMeterManufacturer.md#energymetermodels) |
 | Certificates of charging station and energy meter models | [ConformityAssessmentBody](ConformityAssessmentBody.md) |
+| QI-Digital metrological documents (`D-CoC`, `DDoC`, `DCC`) | [concepts/QIDigital.md](../concepts/QIDigital.md) |
 | Transparency software releases | [TransparencySoftwareManufacturer](TransparencySoftwareManufacturer.md) |
 | Signing and identity keys | [RoamingNetworkOperator](RoamingNetworkOperator.md#keys), and each party: [ChargingStationOperator](ChargingStationOperator.md), [EMobilityProvider](EMobilityProvider.md), [GridOperator](GridOperator.md), [ParkingOperator](ParkingOperator.md), [ChargingStationManufacturer](ChargingStationManufacturer.md), [EnergyMeterManufacturer](EnergyMeterManufacturer.md), [TransparencySoftwareManufacturer](TransparencySoftwareManufacturer.md), [ConformityAssessmentBody](ConformityAssessmentBody.md) |
 | Data licenses | [RoamingNetwork](RoamingNetwork.md), [ChargingStationOperator](ChargingStationOperator.md), [ChargingPool](ChargingPool.md) |

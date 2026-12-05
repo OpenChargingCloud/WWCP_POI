@@ -280,6 +280,32 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region TryVerify(Station, out ErrorResponse)
+
+        /// <summary>
+        /// Whether it is an attested manufacturer of the given verified charging station proof, of the kind it names.
+        /// </summary>
+        public Boolean TryVerify(VerifiedChargingStation           Station,
+                                 [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            var childArray = Type == ChargingStationManufacturerType
+                                 ? RoamingNetwork.PropertyKeys.ChargingStationManufacturers
+                                 : RoamingNetwork.PropertyKeys.EnergyMeterManufacturers;
+
+            if (!Station.Proof.Given(childArray).Any(manufacturer => QIDigitalModel.SameId(VerifiedChargingStation.IdOf(manufacturer), ManufacturerId)))
+            {
+                ErrorResponse = $"The {(Type == ChargingStationManufacturerType ? "charging station" : "energy meter")} manufacturer '{ManufacturerId}' is none of the roaming network '{Station.RoamingNetworkId}'!";
+                return false;
+            }
+
+            ErrorResponse = null;
+            return true;
+
+        }
+
+        #endregion
+
 
         #region (static) TryParse(JSON, out Manufacturer, out ErrorResponse)
 

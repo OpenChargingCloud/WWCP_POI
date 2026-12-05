@@ -169,12 +169,23 @@ Specified and implemented generalized measurement-key binding and historical evi
   anchoring (`certificateTrust`: `"none"` / `"chain-verified"` / `"ca-anchored"`), and 22 new golden vectors in
   `poi-verifier.json` (`POIPrices/meter-key-vectors.json`).
 
-### 3.2 Promote QI-Digital Metrological Documents (`Example A14`) to a Specified Profile & `ChargyWebApp`
-`WWCP_POI3/RoamingNetwork/QIDigital`, `WWCP_POI.TS/src/qidigital`, and `poi-qidigital.json` already verify Digital
-Calibration Certificates (DCC), EU-Type Examination Certificates (Module B), Quality System Approvals (Module D), and
-Declarations of Conformity.
-* **To-do:** Document QI-Digital verification as a formal companion profile in `docs/` / [SPECIFICATION.md](SPECIFICATION.md)
-  and expose metrology certificate verification in `ChargyWebApp`.
+### 3.2 ✅ Promote QI-Digital Metrological Documents (`Example A14`) to a Specified Profile & `ChargyWebApp`-Ready Verifier (Done)
+Specified and implemented the formal QI-Digital metrological companion profile and offline/online bundle verifier in
+[concepts/QIDigital.md](concepts/QIDigital.md), [SPECIFICATION.md](SPECIFICATION.md) sections `8.4`, `14.10`, and
+`14.11` (resolving open point 1 of `14.1`), `WWCP_POI3`, `WWCP_POI.TS`, and `WWCPPOIConformanceTests`:
+* **Companion profile & `?conformityAssessmentBodyIds=` station proofs:** Documented canonical JSON envelope/signature/digest
+  rules for `DigitalCertificateOfConformity` (Modules B/D/D1/E/E1/F/F1/G/H/H1), `DigitalDeclarationOfConformity`, and
+  `DigitalCalibrationCertificate` in [concepts/QIDigital.md](concepts/QIDigital.md) and [SPECIFICATION.md](SPECIFICATION.md)
+  section `14.10`, and added optional `?conformityAssessmentBodyIds=` (`8.4`, HTTP + WebSocket `chargingStationProof`) so
+  compact station proofs reveal RNO-attested `ConformityAssessmentBody` skeletons even when external QI-Digital
+  documents are not listed in legacy `certificateIds`.
+* **Cross-language bundle verifier & `POIClient.qiDigital`:** Implemented `VerifiedQIDigitalBundle` (`WWCP_POI3`) and
+  `verifyQIDigitalBundle` / `parseQIDigitalDocument` / `qiDigitalBodyIds` / `POIClient.qiDigital` (`WWCP_POI.TS`) with
+  `complianceLevel` classification (`"full-metrological-chain"`, `"conformity-assessed"`, `"calibrated"`, `"partial"`),
+  conservative `validUntil` clamping across RNO attestations and issuer signing keys, target meter/station resolution
+  (`evse-meter`, `station-meter`, `charging-station`), and policy checks (declared certificates, passing calibration
+  conformity, `recalibrationDue`, caller-supplied key revocations), pinned by 16 new `bundles` golden vectors in
+  `poi-qidigital.json` (64 total QI-Digital vectors).
 
 ### 3.3 Optional Signed Operational Status Statements (`8.8` point 4, `12.6` point 3)
 * **To-do:** Design optional CPO-signed `StatusStatements` (analogous to `PriceStatements`) for auditable availability

@@ -869,6 +869,85 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region Bundle_and_station_proof_verification_cover_full_metrological_chain_and_policy_refusals()
+
+        [Test]
+        public void Bundle_and_station_proof_verification_cover_full_metrological_chain_and_policy_refusals()
+        {
+
+            var network        = NewNetwork(MeterOfTemplate: true).WithKeyStatement();
+            var anchor         = network.TrustAnchor();
+            var history        = RoamingNetworkHistory.Start(network);
+            history.AttestationSigners = [ network.OperatorSigner() ];
+            Assert.That(history.TryAttest(out _, out var attestError, T0), Is.True, attestError);
+
+            network.TryGetChargingStationOperatorById(GEF, out var cso);
+            cso!.TryGetEffectiveEVSE(EVSE_Id.Parse("DE*GEF*E1*1"), out var effectiveEvse);
+            var effectiveMeterItem = QIDigitalItem.Of(effectiveEvse!.EnergyMeter!);
+
+            var typeExam       = SignedBy(NewDCoC(),                                      TestParties.Party(PTB)).   ToJSON();
+            var qualitySystem  = SignedBy(NewQualitySystem(),                             TestParties.Party(PTB)).   ToJSON();
+            var declaration    = SignedBy(NewDDoC(WithQualitySystem: true),               TestParties.Party(METERS)).ToJSON();
+            var calibration    = SignedBy(NewDCC(network, effectiveMeterItem),            TestParties.Party(LAB)).   ToJSON();
+            var allDocs        = new[] { typeExam, qualitySystem, declaration, calibration };
+
+            var bodyIds        = VerifiedQIDigitalBundle.RequiredConformityAssessmentBodyIds(allDocs);
+            Assert.That(bodyIds.Select(id => id.ToString()), Is.EqualTo(new[] { "EM-LAB", "PTB" }));
+
+            // Station proof WITHOUT conformityAssessmentBodyIds omits EM-LAB and PTB -> refused.
+            Assert.That(history.TryGetChargingStationProof(EVSE_Id.Parse("DE*GEF*E1*1"), out var plainProof, out var plainErr, At: T0), Is.True, plainErr);
+            Assert.That(VerifiedQIDigitalBundle.TryVerify(anchor, plainProof!, allDocs, out _, out var missingBodyError, T0, EVSEId: "DE*GEF*E1*1"), Is.False);
+            Assert.That(missingBodyError, Does.Contain("PTB"));
+
+            // Station proof WITH conformityAssessmentBodyIds includes EM-LAB and PTB -> full metrological chain verified!
+            Assert.That(history.TryGetChargingStationProof(EVSE_Id.Parse("DE*GEF*E1*1"), out var proof, out var proofErr, At: T0, ConformityAssessmentBodyIds: bodyIds), Is.True, proofErr);
+            Assert.That(VerifiedQIDigitalBundle.TryVerify(anchor,
+                                                          proof!,
+                                                          allDocs,
+                                                          out var proofBundle,
+                                                          out var bundleError,
+                                                          T0,
+                                                          EVSEId: "DE*GEF*E1*1",
+                                                          Policy: new QIDigitalBundlePolicy(RequireTypeExamination:         true,
+                                                                                            RequireQualitySystemApproval:   true,
+                                                                                            RequireDeclarationOfConformity: true,
+                                                                                            RequireCalibrationCertificate:  true)),
+                        Is.True, bundleError);
+
+            Assert.That(VerifiedQIDigitalBundle.TryVerify(network,
+                                                          allDocs,
+                                                          out var netBundle,
+                                                          out var netBundleError,
+                                                          T0,
+                                                          EVSEId: "DE*GEF*E1*1"),
+                        Is.True, netBundleError);
+
+            // Missing referenced quality-system certificate in bundle -> refused by default.
+            Assert.That(VerifiedQIDigitalBundle.TryVerify(anchor, proof!, [ typeExam, declaration, calibration ], out _, out var missingCertErr, T0, EVSEId: "DE*GEF*E1*1"), Is.False);
+            Assert.That(missingCertErr, Does.Contain("DE-26-QS-PTB-0007"));
+
+            // Failing DCC conformity -> refused when RequirePassingCalibration is true.
+            var failingDcc = SignedBy(NewDCC(network, effectiveMeterItem, Error: 1.50m), TestParties.Party(LAB)).ToJSON();
+            Assert.That(VerifiedQIDigitalBundle.TryVerify(anchor, proof!, [ typeExam, qualitySystem, declaration, failingDcc ], out _, out var failErr, T0, EVSEId: "DE*GEF*E1*1"), Is.False);
+            Assert.That(failErr, Does.Contain("does not pass"));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(proofBundle!.TrustSource,      Is.EqualTo(QIDigitalTrustSource.StationProof));
+                Assert.That(proofBundle.ComplianceLevel,   Is.EqualTo(QIDigitalComplianceLevel.FullMetrologicalChain));
+                Assert.That(proofBundle.TargetItem?.Id,    Is.EqualTo("meter-1"));
+                Assert.That(proofBundle.Documents,         Has.Length.EqualTo(4));
+                Assert.That(proofBundle.ValidUntil,        Is.EqualTo(T0.AddMinutes(15))); // capped by 15-minute root attestation
+
+                Assert.That(netBundle!.TrustSource,        Is.EqualTo(QIDigitalTrustSource.RoamingNetwork));
+                Assert.That(netBundle.ComplianceLevel,     Is.EqualTo(QIDigitalComplianceLevel.FullMetrologicalChain));
+                Assert.That(netBundle.ValidUntil,          Is.EqualTo(DateTimeOffset.Parse("2029-02-28T23:59:59Z"))); // capped by quality-system D-CoC ValidUntil
+            }
+
+        }
+
+        #endregion
+
     }
 
 }

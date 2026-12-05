@@ -99,6 +99,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public UInt64?                                                    Revision               { get; }
 
         /// <summary>
+        /// The verified proof backing this charging station.
+        /// </summary>
+        public RoamingNetworkProof                                        Proof                  { get; }
+
+        /// <summary>
         /// What the proof attests, and by whom, e.g. until when the observation holds at most.
         /// </summary>
         public RoamingNetworkProofVerification                            Verification           { get; }
@@ -113,6 +118,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region (private) Constructor(s)
 
         private VerifiedChargingStation(RoamingNetwork_Id                                     RoamingNetworkId,
+                                        RoamingNetworkProof                                   Proof,
                                         JObject                                               Operator,
                                         JObject                                               ChargingPool,
                                         JObject                                               ChargingStation,
@@ -127,6 +133,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         {
 
             this.RoamingNetworkId     = RoamingNetworkId;
+            this.Proof                = Proof;
             this.Operator             = Operator;
             this.ChargingPool         = ChargingPool;
             this.ChargingStation      = ChargingStation;
@@ -414,6 +421,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 warnings.Add(TextMismatch);
 
             Station        = new VerifiedChargingStation(RoamingNetwork_Id.Parse(IdOf(Proof.RoamingNetwork)),
+                                                         Proof,
                                                          operatorJSON,
                                                          poolJSON,
                                                          stationJSON,

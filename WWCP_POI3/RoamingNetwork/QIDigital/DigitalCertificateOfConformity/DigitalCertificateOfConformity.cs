@@ -587,6 +587,49 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region TryVerify(Station, out ErrorResponse, At = null)
+
+        /// <summary>
+        /// Verify this certificate against the attested parties and models of a verified charging station proof.
+        /// </summary>
+        public Boolean TryVerify(VerifiedChargingStation           Station,
+                                 [NotNullWhen(false)] out String?  ErrorResponse,
+                                 DateTimeOffset?                   At   = null)
+        {
+
+            if (!VerifiedQIDigitalBundle.TryGetBody(Station, ConformityAssessmentBodyId, out var body, out var keysError))
+            {
+                ErrorResponse = keysError ?? $"The conformity assessment body '{ConformityAssessmentBodyId}' of {DocumentText} is none of the roaming network '{Station.RoamingNetworkId}'!";
+                return false;
+            }
+
+            if (body.NotifiedBodyNumber != NotifiedBodyNumber)
+            {
+                ErrorResponse = $"The conformity assessment body '{body.Id}' is the notified body '{body.NotifiedBodyNumber ?? "none"}', not '{NotifiedBodyNumber}' as {DocumentText} says!";
+                return false;
+            }
+
+            if (!body.NotifiedFor.Contains(Legislation.Name))
+            {
+                ErrorResponse = $"The conformity assessment body '{body.Id}' is not notified for the {Legislation.Name}, {DocumentText} is issued under!";
+                return false;
+            }
+
+            if (At is DateTimeOffset at && !IsValidAt(at))
+            {
+                ErrorResponse = $"{Capitalized(DocumentText)} is not valid at {at.ToISO8601()}!";
+                return false;
+            }
+
+            return (Model is not null
+                        ? Model.        TryVerify(Station, out ErrorResponse)
+                        : Manufacturer!.TryVerify(Station, out ErrorResponse)) &&
+                   TryVerify(body.SigningKeys, out ErrorResponse, At);
+
+        }
+
+        #endregion
+
         #region TryCover(Item, out ErrorResponse)
 
         /// <summary>

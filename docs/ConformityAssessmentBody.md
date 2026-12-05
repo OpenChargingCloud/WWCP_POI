@@ -35,7 +35,7 @@ The identification is a `ConformityAssessmentBody_Id`, any nonempty text, trimme
 | Embedded in | [RoamingNetwork](RoamingNetwork.md) as `conformityAssessmentBodies` |
 | Owner | itself (signing key), or the RNO while it has no signing keys; its signing keys: a signing or an identity key; its identity keys: an identity key; or, for recovery, an identity key of the RNO; added and removed by the RNO |
 | Embeds | its certificates, `certificates` |
-| HTTP | `GET ~/RNs/{RN_Id}/CABs/{CAB_Id}`, with its certificates (`?without=certificates` leaves them out), listed by `GET ~/RNs/{RN_Id}/CABs`; its certificates `GET ~/RNs/{RN_Id}/CABs/{CAB_Id}/certificates[/{Certificate_Id}]` |
+| HTTP | `GET ~/RNs/{RN_Id}/CABs/{CAB_Id}`, with its certificates (`?without=certificates` leaves them out), listed by `GET ~/RNs/{RN_Id}/CABs`; its certificates `GET ~/RNs/{RN_Id}/CABs/{CAB_Id}/certificates[/{Certificate_Id}]`; station proofs include requested bodies via `?conformityAssessmentBodyIds=` ([concepts/QIDigital.md](../concepts/QIDigital.md)) |
 
 
 ## Common properties

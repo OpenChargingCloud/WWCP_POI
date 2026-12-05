@@ -253,7 +253,24 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             }
 
-            return TryGetProof(roamingNetwork, ChargingStationId, EVSEId, hashAlgorithm, out var proof, out var proofError)
+            List<ConformityAssessmentBody_Id>? requestedBodies = null;
+
+            if (Request.QueryString.GetString("conformityAssessmentBodyIds") is String bodyIdsText)
+            {
+
+                requestedBodies = [];
+
+                foreach (var item in bodyIdsText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (!ConformityAssessmentBody_Id.TryParse(item, out var bodyId))
+                        return EntityErrorResponse(Request, HTTPStatusCode.BadRequest, $"Invalid conformity assessment body identification '{item}'!");
+
+                    requestedBodies.Add(bodyId);
+                }
+
+            }
+
+            return TryGetProof(roamingNetwork, ChargingStationId, EVSEId, hashAlgorithm, requestedBodies, out var proof, out var proofError)
                        ? EntityResponse(Request, proof.ToJSON())
                        : EntityErrorResponse(Request, HTTPStatusCode.NotFound, proofError);
 
@@ -271,20 +288,21 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                     ChargingStation_Id?                            ChargingStationId,
                                     EVSE_Id?                                       EVSEId,
                                     ETagHashAlgorithm?                             HashAlgorithm,
+                                    IEnumerable<ConformityAssessmentBody_Id>?      ConformityAssessmentBodyIds,
                                     [NotNullWhen(true)]  out RoamingNetworkProof?  Proof,
                                     [NotNullWhen(false)] out String?               ErrorResponse)
         {
 
             if (roamingNetworkHistories.TryGetValue(RoamingNetwork.Id, out var history))
                 return ChargingStationId.HasValue
-                           ? history.TryGetChargingStationProof(ChargingStationId.Value, out Proof, out ErrorResponse, HashAlgorithm, TimeProvider.GetUtcNow())
-                           : history.TryGetChargingStationProof(EVSEId!.Value,           out Proof, out ErrorResponse, HashAlgorithm, TimeProvider.GetUtcNow());
+                           ? history.TryGetChargingStationProof(ChargingStationId.Value, out Proof, out ErrorResponse, HashAlgorithm, TimeProvider.GetUtcNow(), ConformityAssessmentBodyIds)
+                           : history.TryGetChargingStationProof(EVSEId!.Value,           out Proof, out ErrorResponse, HashAlgorithm, TimeProvider.GetUtcNow(), ConformityAssessmentBodyIds);
 
             var tree = RoamingNetwork.EffectiveTree(HashAlgorithm ?? RoamingNetwork.TreeHashAlgorithms[0]);
 
             return ChargingStationId.HasValue
-                       ? tree.TryGetChargingStationProof(ChargingStationId.Value, out Proof, out ErrorResponse)
-                       : tree.TryGetChargingStationProof(EVSEId!.Value,           out Proof, out ErrorResponse);
+                       ? tree.TryGetChargingStationProof(ChargingStationId.Value, out Proof, out ErrorResponse, ConformityAssessmentBodyIds: ConformityAssessmentBodyIds)
+                       : tree.TryGetChargingStationProof(EVSEId!.Value,           out Proof, out ErrorResponse, ConformityAssessmentBodyIds: ConformityAssessmentBodyIds);
 
         }
 
@@ -443,11 +461,31 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 }
 
+                List<ConformityAssessmentBody_Id>? requestedBodies = null;
+
+                if (request.Payload["conformityAssessmentBodyIds"] is JToken bodyIdsToken)
+                {
+
+                    if (bodyIdsToken is not JArray bodyIdsArray)
+                        return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, "conformityAssessmentBodyIds must be a JSON array of identifications!"));
+
+                    requestedBodies = [];
+
+                    foreach (var bodyIdToken in bodyIdsArray)
+                    {
+                        if (bodyIdToken.Type != JTokenType.String || !ConformityAssessmentBody_Id.TryParse(bodyIdToken.Value<String>() ?? "", out var bodyId))
+                            return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, "Invalid conformity assessment body identification!"));
+
+                        requestedBodies.Add(bodyId);
+                    }
+
+                }
+
                 if (request.Payload[PropertyKeys.ChargingStationId] is JToken chargingStationIdJSON)
                     return Task.FromResult(
                                chargingStationIdJSON.Type != JTokenType.String || !ChargingStation_Id.TryParse(chargingStationIdJSON.Value<String>() ?? "", out var chargingStationId)
                                    ? request.Error(POIWebSocketErrorCodes.FormatViolation, "Invalid charging station identification!")
-                                   : History.TryGetChargingStationProof(chargingStationId, out var proof, out var proofError, hashAlgorithm, TimeProvider.GetUtcNow())
+                                   : History.TryGetChargingStationProof(chargingStationId, out var proof, out var proofError, hashAlgorithm, TimeProvider.GetUtcNow(), requestedBodies)
                                          ? request.Respond(proof.ToJSON())
                                          : request.Error(POIWebSocketErrorCodes.NotFound, proofError)
                            );
@@ -456,7 +494,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return Task.FromResult(
                                evseIdJSON.Type != JTokenType.String || !EVSE_Id.TryParse(evseIdJSON.Value<String>() ?? "", out var evseId)
                                    ? request.Error(POIWebSocketErrorCodes.FormatViolation, "Invalid EVSE identification!")
-                                   : History.TryGetChargingStationProof(evseId, out var proof, out var proofError, hashAlgorithm, TimeProvider.GetUtcNow())
+                                   : History.TryGetChargingStationProof(evseId, out var proof, out var proofError, hashAlgorithm, TimeProvider.GetUtcNow(), requestedBodies)
                                          ? request.Respond(proof.ToJSON())
                                          : request.Error(POIWebSocketErrorCodes.NotFound, proofError)
                            );

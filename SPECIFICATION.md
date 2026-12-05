@@ -1225,9 +1225,12 @@ A **charging station proof** gives completely:
 All other child arrays are pruned. POI_API serves it as
 `GET ~/RNs/{RN_Id}/CSOs/{CSO_Id}/CPs/{CP_Id}/CSs/{CS_Id}/proof` (also `~/RNs/{RN_Id}/CSs/{CS_Id}/proof`;
 `…/EVSEs/{EVSE_Id}/proof` and `~/RNs/{RN_Id}/EVSEs/{EVSE_Id}/proof` give the proof of its station), with
-`?hashAlgorithm=` one of the network's, the first one by default, and over the WebSocket as
-`chargingStationProof {chargingStationId | EVSEId, hashAlgorithm?}`. It is made for the head of the history,
-with the attestations of the head valid at the time; the tree of the head is kept until the head changes.
+`?hashAlgorithm=` one of the network's, the first one by default, and optional comma-separated
+`?conformityAssessmentBodyIds=` naming additional conformity assessment bodies (e.g. calibration laboratories and
+notified bodies of QI-Digital papers, 14.10) whose skeletons are included in `conformityAssessmentBodies`, and over
+the WebSocket as `chargingStationProof {chargingStationId | EVSEId, hashAlgorithm?, conformityAssessmentBodyIds?}`.
+It is made for the head of the history, with the attestations of the head valid at the time; the tree of the head is
+kept until the head changes.
 
 **Size** (informative): with 5,000 operators, one of them with 200,000 pools of 3 stations with 2 EVSEs
 each and 50 tariffs, a station proof has about 13 + 18 + 2 + 2 × 6 audit path hashes, about 1.4 KB as
@@ -2951,10 +2954,49 @@ lowercase hexadecimal digits when given):
   "ephemeral-unlinked"`). Without caller pinning, a third party proves the counterparty's pre-start commitment
   to those exact terms, while the unlinked ephemeral key does not by itself identify which device generated it.
 
-### 14.10 Open points
+### 14.10 QI-Digital metrological documents and bundle verification
 
-1. **Measurement keys beyond P-256 and EVSE meters:** station-level measurement signers, curves beyond
-   `prime256v1`, `EDL40` and manufacturer certificate chains (8.8, point 1) need explicit binding profiles.
+Metrological certificates and conformity declarations for charging stations and energy meters are exchanged as external
+signed JSON-LD documents verified against a `RoamingNetwork` or an RNO-attested `ChargingStationProof` (8.4, with
+optional `conformityAssessmentBodyIds`), as specified in the companion profile
+[concepts/QIDigital.md](concepts/QIDigital.md):
+
+- **Document kinds and JSON-LD contexts:**
+  - `DigitalCertificateOfConformity` (`"https://open.charging.cloud/contexts/wwcp/qiDigital/digitalCertificateOfConformity/v1"`,
+    kind `"certificateOfConformity"`, key usage `"certificates"`): issued by a `ConformityAssessmentBody` with matching
+    4-digit `notifiedBodyNumber` and `notifiedFor` containing `legislation.name`; modules `"B"`, `"F"`, `"F1"`, `"G"`
+    name a `model` (`ChargingStationModel` or `EnergyMeterModel`), modules `"D"`, `"D1"`, `"E"`, `"E1"`, `"H"`, `"H1"`
+    name a `manufacturer` and quality-system `scope` (e.g. `"MI-003"` for `"EnergyMeter"`), valid for `validFrom` ≤ `at`
+    ≤ `validUntil`.
+  - `DigitalDeclarationOfConformity` (`"https://open.charging.cloud/contexts/wwcp/qiDigital/digitalDeclarationOfConformity/v1"`,
+    kind `"declarationOfConformity"`, key usage `"models"`): issued by the manufacturer of `model`, naming Union
+    harmonisation `legislations` and optional `notifiedBodies` (`conformityAssessmentBodyId`, `notifiedBodyNumber`,
+    `module?`, `certificateId?`), cross-checked against each named `DigitalCertificateOfConformity`.
+  - `DigitalCalibrationCertificate` (`"https://open.charging.cloud/contexts/wwcp/qiDigital/digitalCalibrationCertificate/v1"`,
+    kind `"calibrationCertificate"`, key usage `"certificates"`): issued by `calibrationLaboratoryId` (a
+    `ConformityAssessmentBody` of the network, with or without `notifiedBodyNumber`) for a single `item`
+    (`ChargingStation` or `EnergyMeter`), whose `manufacturerId`, `modelId`, exact `serialNumber`, `hardwareRevision`
+    and `firmwareVersion` MUST match the effective runtime entity in the network or station proof.
+- **Signature input and digest:** every QI-Digital document signs the canonical JSON of `{ "@context", ...content,
+  "signature": { "signedAt", "algorithm", "keyId" } }` (`signature.value` omitted), hashed with SHA-256 for `digest`;
+  the issuer's signing key MUST be valid at `signature.signedAt` and at `at` (and not revoked at either instant when a
+  revocation policy is supplied).
+- **Bundle verification** (`verifyQIDigitalBundle` / `VerifiedQIDigitalBundle.TryVerify`): parses a non-empty set of
+  distinct `(kind, @id)` QI-Digital documents, verifies each against the `RoamingNetwork` (`trustSource:
+  "roaming-network"`) or attested `ChargingStationProof` (`trustSource: "station-proof"`), resolves the optional target
+  equipment (`evseId`, `chargingStationId`, `meterSource` as in 14.1, `meterId`; or the single `item` shared by present
+  `DCC`s), cross-checks every `DDoC` against its named `D-CoC`s (requiring all named `certificateId`s in the bundle when
+  `requireCompleteDeclarationCertificates` is `true`, the default), checks `D-CoC` and `DDoC` coverage of `targetItem`,
+  enforces `passes` (`requirePassingCalibration`, default `true`), `!isDueAt(at)` (`requireNotDueForRecalibration`,
+  default `true`) and optional required-document flags (`requireTypeExamination`, `requireQualitySystemApproval`,
+  `requireDeclarationOfConformity`, `requireCalibrationCertificate`), and returns `complianceLevel`
+  (`"full-metrological-chain"`, `"conformity-assessed"`, `"calibrated"` or `"partial"`) and conservative `validUntil`.
+
+### 14.11 Open points
+
+1. **Measurement keys beyond P-256 and EVSE meters (resolved in section 14.1):** deterministic `meterSource` selection
+   (`"evse-meter"`, `"station-meter"`, `"charging-station"`), `signatureMethod` matching, COSE `EC2`/`OKP`/`AKP` and
+   metrology prime curves, and X.509 `certificateChain` / `trustedCertificates` anchoring are specified in 14.1 and 14.2.
 2. **Early offer exhaustion statements:** runtime statements proving when an offer became `exhausted` before
    `notAfter` (9.5, point 2; deterministic tariff and offer cost calculation is specified in 14.8).
 3. **Witness discovery and actual time:** signed witness directories (10.7, point 2) and independently

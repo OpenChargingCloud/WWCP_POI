@@ -309,8 +309,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public Boolean TryGetChargingStationProof(ChargingStation_Id                             ChargingStationId,
                                                   [NotNullWhen(true)]  out RoamingNetworkProof?  Proof,
                                                   [NotNullWhen(false)] out String?               ErrorResponse,
-                                                  ETagHashAlgorithm?                             HashAlgorithm   = null,
-                                                  DateTimeOffset?                                At              = null)
+                                                  ETagHashAlgorithm?                             HashAlgorithm                 = null,
+                                                  DateTimeOffset?                                At                            = null,
+                                                  IEnumerable<ConformityAssessmentBody_Id>?      ConformityAssessmentBodyIds   = null)
         {
 
             Proof = null;
@@ -325,7 +326,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                    out ErrorResponse,
                                                    head.Commit.Id,
                                                    head.Commit.Revision,
-                                                   attestations);
+                                                   attestations,
+                                                   ConformityAssessmentBodyIds);
 
         }
 
@@ -344,8 +346,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public Boolean TryGetChargingStationProof(EVSE_Id                                        EVSEId,
                                                   [NotNullWhen(true)]  out RoamingNetworkProof?  Proof,
                                                   [NotNullWhen(false)] out String?               ErrorResponse,
-                                                  ETagHashAlgorithm?                             HashAlgorithm   = null,
-                                                  DateTimeOffset?                                At              = null)
+                                                  ETagHashAlgorithm?                             HashAlgorithm                 = null,
+                                                  DateTimeOffset?                                At                            = null,
+                                                  IEnumerable<ConformityAssessmentBody_Id>?      ConformityAssessmentBodyIds   = null)
         {
 
             Proof = null;
@@ -360,7 +363,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                    out ErrorResponse,
                                                    head.Commit.Id,
                                                    head.Commit.Revision,
-                                                   attestations);
+                                                   attestations,
+                                                   ConformityAssessmentBodyIds);
 
         }
 

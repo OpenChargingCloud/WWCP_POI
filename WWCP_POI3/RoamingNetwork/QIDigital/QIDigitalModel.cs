@@ -319,6 +319,57 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region TryVerify(Station, out ErrorResponse)
+
+        /// <summary>
+        /// Whether its manufacturer and model, in all its hardware revisions and firmware versions, are attested by the
+        /// given verified charging station proof.
+        /// </summary>
+        public Boolean TryVerify(VerifiedChargingStation           Station,
+                                 [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            var isStation          = Type == ChargingStationModelType;
+            var kind               = isStation ? "charging station" : "energy meter";
+            var manufacturersArray = isStation ? RoamingNetwork.PropertyKeys.ChargingStationManufacturers : RoamingNetwork.PropertyKeys.EnergyMeterManufacturers;
+            var modelsArray        = isStation ? ChargingStationManufacturer.PropertyKeys.Models          : EnergyMeterManufacturer.PropertyKeys.Models;
+
+            if (Station.Proof.Given(manufacturersArray).FirstOrDefault(item => SameId(VerifiedChargingStation.IdOf(item), ManufacturerId)) is not JObject manufacturer)
+            {
+                ErrorResponse = $"The {kind} manufacturer '{ManufacturerId}' is none of the roaming network '{Station.RoamingNetworkId}'!";
+                return false;
+            }
+
+            if (Station.Proof.GivenBelow(manufacturer, modelsArray).FirstOrDefault(item => SameId(VerifiedChargingStation.IdOf(item), ModelId)) is not JObject model)
+            {
+                ErrorResponse = $"The {kind} model '{ModelId}' is none of '{ManufacturerId}'!";
+                return false;
+            }
+
+            var modelHardware = (model["hardwareRevisions"] as JArray ?? []).Where(t => t.Type == JTokenType.String).Select(t => t.Value<String>()!).ToHashSet(StringComparer.Ordinal);
+            var modelFirmware = (model["firmwareVersions"]  as JArray ?? []).Where(t => t.Type == JTokenType.String).Select(t => t.Value<String>()!).ToHashSet(StringComparer.Ordinal);
+
+            foreach (var hardwareRevision in HardwareRevisions)
+                if (!modelHardware.Contains(hardwareRevision.ToString()))
+                {
+                    ErrorResponse = $"The hardware revision '{hardwareRevision}' is none of the model '{ModelId}' of '{ManufacturerId}'!";
+                    return false;
+                }
+
+            foreach (var firmwareVersion in FirmwareVersions)
+                if (!modelFirmware.Contains(firmwareVersion.ToString()))
+                {
+                    ErrorResponse = $"The firmware version '{firmwareVersion}' is none of the model '{ModelId}' of '{ManufacturerId}'!";
+                    return false;
+                }
+
+            ErrorResponse = null;
+            return true;
+
+        }
+
+        #endregion
+
 
         #region (static) TryParse(JSON, out Model, out ErrorResponse)
 

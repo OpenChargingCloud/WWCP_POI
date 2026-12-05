@@ -401,6 +401,30 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region TryVerify(Station, out ErrorResponse, At = null)
+
+        /// <summary>
+        /// Verify this calibration certificate against the attested calibration laboratory and runtime station or meter of a
+        /// verified charging station proof.
+        /// </summary>
+        public Boolean TryVerify(VerifiedChargingStation           Station,
+                                 [NotNullWhen(false)] out String?  ErrorResponse,
+                                 DateTimeOffset?                   At   = null)
+        {
+
+            if (!VerifiedQIDigitalBundle.TryGetBody(Station, CalibrationLaboratoryId, out var calibrationLaboratory, out var keysError))
+            {
+                ErrorResponse = keysError ?? $"The calibration laboratory '{CalibrationLaboratoryId}' of {DocumentText} is no conformity assessment body of the roaming network '{Station.RoamingNetworkId}'!";
+                return false;
+            }
+
+            return TryVerify(calibrationLaboratory.SigningKeys, out ErrorResponse, At) &&
+                   Item.TryVerify(Station, out ErrorResponse);
+
+        }
+
+        #endregion
+
 
         #region (static) TryParse(Text, out Certificate, out ErrorResponse)
 

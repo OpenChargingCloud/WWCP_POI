@@ -426,6 +426,49 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region TryVerify(Station, out ErrorResponse, At = null)
+
+        /// <summary>
+        /// Verify this declaration against the attested manufacturers, models and notified bodies of a verified charging station proof.
+        /// </summary>
+        public Boolean TryVerify(VerifiedChargingStation           Station,
+                                 [NotNullWhen(false)] out String?  ErrorResponse,
+                                 DateTimeOffset?                   At   = null)
+        {
+
+            if (!Model.TryVerify(Station, out ErrorResponse))
+                return false;
+
+            if (!VerifiedQIDigitalBundle.TryGetManufacturerSigningKeys(Station, Model.Type == QIDigitalModel.ChargingStationModelType, Model.ManufacturerId, out var signingKeys, out ErrorResponse))
+                return false;
+
+            if (!TryVerify(signingKeys, out ErrorResponse, At))
+                return false;
+
+            foreach (var notifiedBody in NotifiedBodies)
+            {
+
+                if (!VerifiedQIDigitalBundle.TryGetBody(Station, notifiedBody.ConformityAssessmentBodyId, out var body, out var keysError))
+                {
+                    ErrorResponse = keysError ?? $"The notified body '{notifiedBody.ConformityAssessmentBodyId}' of {DocumentText} is no conformity assessment body of the roaming network '{Station.RoamingNetworkId}'!";
+                    return false;
+                }
+
+                if (body.NotifiedBodyNumber != notifiedBody.NotifiedBodyNumber)
+                {
+                    ErrorResponse = $"The conformity assessment body '{body.Id}' is the notified body '{body.NotifiedBodyNumber ?? "none"}', not '{notifiedBody.NotifiedBodyNumber}' as {DocumentText} says!";
+                    return false;
+                }
+
+            }
+
+            ErrorResponse = null;
+            return true;
+
+        }
+
+        #endregion
+
         #region TryVerify(Certificate, out ErrorResponse)
 
         /// <summary>
