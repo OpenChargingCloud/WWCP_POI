@@ -151,22 +151,25 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 var createdAt = DateTimeOffset.FromUnixTimeMilliseconds((CreatedAt ?? Timestamp.Now).ToUnixTimeMilliseconds());
 
                 lock (priceStatementLock)
+                lock (statusStatementLock)
                 {
 
-                    var priceStatementsOfCheckpoint  = PriceStatementsForCheckpoint(createdAt);
+                    var priceStatementsOfCheckpoint   = PriceStatementsForCheckpoint (createdAt);
+                    var statusStatementsOfCheckpoint  = StatusStatementsForCheckpoint(createdAt);
 
-                    var checkpoint                   = RoamingNetworkCheckpoint.Create(RoamingNetworkId,
-                                                                                       epoch.Number,
-                                                                                       latest is null ? 0 : latest.Sequence + 1,
-                                                                                       latest?.Id,
-                                                                                       commit,
-                                                                                       commitsOfCheckpoint,
-                                                                                       createdAt,
-                                                                                       priceStatementsOfCheckpoint,
-                                                                                       epoch.Next(NextProfiles),
-                                                                                       latest is null ? previousEpoch : null);
+                    var checkpoint                    = RoamingNetworkCheckpoint.Create(RoamingNetworkId,
+                                                                                        epoch.Number,
+                                                                                        latest is null ? 0 : latest.Sequence + 1,
+                                                                                        latest?.Id,
+                                                                                        commit,
+                                                                                        commitsOfCheckpoint,
+                                                                                        createdAt,
+                                                                                        priceStatementsOfCheckpoint,
+                                                                                        epoch.Next(NextProfiles),
+                                                                                        latest is null ? previousEpoch : null,
+                                                                                        statusStatementsOfCheckpoint);
 
-                    var signers                      = CheckpointSigners;
+                    var signers                       = CheckpointSigners;
 
                     foreach (var signer in signers.IsDefault ? [] : signers.AsEnumerable())
                         if (CheckpointSignatureAlgorithmError(latest is null && epoch.Number > 1, signer.Algorithm.Name, $"the checkpoint signer {signer}") is String signerError)
@@ -178,7 +181,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     if (!signers.IsDefaultOrEmpty)
                         checkpoint = checkpoint.WithSignatures(signers.Select(signer => signer.Sign(checkpoint)));
 
-                    TakeCheckpoint(checkpoint, priceStatementsOfCheckpoint);
+                    TakeCheckpoint(checkpoint, priceStatementsOfCheckpoint, statusStatementsOfCheckpoint);
 
                     FinalCheckpoint = checkpoint;
 
@@ -288,6 +291,20 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     foreach (var priceStatement in priceStatements.Values.Where(priceStatement => !nextEpoch.Profiles.AllowsSignatureAlgorithm(priceStatement.Algorithm)).
                                                                    Concat(previousEpochPriceStatements.Values))
                         nextHistory.TakePreviousEpochPriceStatement(priceStatement);
+
+                }
+
+                lock (statusStatementLock)
+                lock (nextHistory.statusStatementLock)
+                {
+
+                    foreach (var statusStatement in statusStatements.Values)
+                        if (nextEpoch.Profiles.AllowsSignatureAlgorithm(statusStatement.Algorithm))
+                            nextHistory.statusStatements[ChainOf(statusStatement)] = statusStatement;
+
+                    foreach (var statusStatement in statusStatements.Values.Where(statusStatement => !nextEpoch.Profiles.AllowsSignatureAlgorithm(statusStatement.Algorithm)).
+                                                                     Concat(previousEpochStatusStatements.Values))
+                        nextHistory.TakePreviousEpochStatusStatement(statusStatement);
 
                 }
 

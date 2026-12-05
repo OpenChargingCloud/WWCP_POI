@@ -100,7 +100,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         if (currentHistory.LatestCheckpoint is null && !currentHistory.Contains(checkpoint.CommitId))
                             continue;
 
-                        if (!TakeCheckpoint(checkpoint, await TryGetCheckpointPriceStatementsAsync(Connection, checkpoint, CancellationToken)))
+                        if (!TakeCheckpoint(checkpoint,
+                                            await TryGetCheckpointPriceStatementsAsync (Connection, checkpoint, CancellationToken),
+                                            await TryGetCheckpointStatusStatementsAsync(Connection, checkpoint, CancellationToken)))
                             return;
 
                     }
@@ -201,7 +203,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     continue;
                 }
 
-                var priceStatements = await TryGetCheckpointPriceStatementsAsync(Connection, checkpoint, CancellationToken);
+                var priceStatements  = await TryGetCheckpointPriceStatementsAsync (Connection, checkpoint, CancellationToken);
+                var statusStatements = await TryGetCheckpointStatusStatementsAsync(Connection, checkpoint, CancellationToken);
 
                 // Signed by the roaming network operator as the trust anchor requires, with the keys its version gives.
                 if (!RoamingNetworkHistory.TryFromAnchoredCheckpointSnapshot(snapshotJSON,
@@ -211,7 +214,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                              verify,
                                                                              options.RequiredCheckpointSignatureRoles,
                                                                              priceStatements,
-                                                                             Limits: options.ChangeSetLimits))
+                                                                             Limits:           options.ChangeSetLimits,
+                                                                             StatusStatements: statusStatements))
                 {
                     RaiseError($"The checkpoint '{checkpoint.Id}' of the other server is not anchored in the trust anchor of the roaming network '{TrustAnchor.Id}': {errorResponse}", null);
                     continue;
@@ -392,12 +396,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            return TakeCheckpoint(checkpoint, await TryGetCheckpointPriceStatementsAsync(Connection, checkpoint, CancellationToken));
+            return TakeCheckpoint(checkpoint,
+                                  await TryGetCheckpointPriceStatementsAsync (Connection, checkpoint, CancellationToken),
+                                  await TryGetCheckpointStatusStatementsAsync(Connection, checkpoint, CancellationToken));
 
         }
 
-        private Boolean TakeCheckpoint(RoamingNetworkCheckpoint                      Checkpoint,
-                                       IReadOnlyList<RoamingNetworkPriceStatement>?  PriceStatements)
+        private Boolean TakeCheckpoint(RoamingNetworkCheckpoint                       Checkpoint,
+                                       IReadOnlyList<RoamingNetworkPriceStatement>?   PriceStatements,
+                                       IReadOnlyList<RoamingNetworkStatusStatement>?  StatusStatements   = null)
         {
 
             var checkpoint = Checkpoint;
@@ -407,7 +414,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             foreach (var signature in checkpoint.Signatures)
                 receivedCheckpointSignatures.TryAdd((checkpoint.Id, signature), 0);
 
-            if (!History!.TryAddCheckpoint(checkpoint, out var errorResponse, options.VerifyCheckpointSignature, options.RequiredCheckpointSignatureRoles, PriceStatements))
+            if (!History!.TryAddCheckpoint(checkpoint, out var errorResponse, options.VerifyCheckpointSignature, options.RequiredCheckpointSignatureRoles, PriceStatements, StatusStatements))
             {
                 RaiseError("The checkpoint of the other server can not be taken: " + errorResponse, null);
                 return false;
@@ -516,9 +523,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             var payload          = new JObject(new JProperty(POI_API.PropertyKeys.Checkpoints, new JArray(Checkpoints.Select(checkpoint => checkpoint.ToJSON(Embedded: true)))));
 
-            // With the price statements they name, so that the other server checks them as well.
+            // With the price and status statements they name, so that the other server checks them as well.
             if (priceStatements.Count > 0)
                 payload.Add(POI_API.PropertyKeys.PriceStatements, priceStatements);
+
+            var statusStatements = new JArray(Checkpoints.Select(checkpoint => (checkpoint.Id, StatusStatements: currentHistory.StatusStatementsOf(checkpoint.Id))).
+                                                          Where (ofCheckpoint => ofCheckpoint.StatusStatements is not null).
+                                                          Select(ofCheckpoint => new JObject(
+                                                                                     new JProperty(POI_API.PropertyKeys.CheckpointId,      ofCheckpoint.Id.ToString()),
+                                                                                     new JProperty(POI_API.PropertyKeys.StatusStatements,  new JArray(ofCheckpoint.StatusStatements!.Select(statement => statement.ToJSON(Embedded: true))))
+                                                                                 )));
+
+            if (statusStatements.Count > 0)
+                payload.Add(POI_API.PropertyKeys.StatusStatements, statusStatements);
 
             var answer = await Connection.RequestAsync("pushCheckpoints",
                                                        payload,

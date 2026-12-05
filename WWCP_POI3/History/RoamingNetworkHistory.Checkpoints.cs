@@ -187,29 +187,32 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         return false;
                     }
 
-                // The price statements stay locked until the checkpoint is kept: it names those taken before it.
+                // The price and status statements stay locked until the checkpoint is kept: it names those taken before it.
                 lock (priceStatementLock)
+                lock (statusStatementLock)
                 {
 
-                    var priceStatementsOfCheckpoint  = PriceStatementsForCheckpoint(createdAt);
+                    var priceStatementsOfCheckpoint   = PriceStatementsForCheckpoint (createdAt);
+                    var statusStatementsOfCheckpoint  = StatusStatementsForCheckpoint(createdAt);
 
-                    var checkpoint                   = RoamingNetworkCheckpoint.Create(RoamingNetworkId,
-                                                                                       epoch.Number,
-                                                                                       latest is null ? 0 : latest.Sequence + 1,
-                                                                                       latest?.Id,
-                                                                                       commit,
-                                                                                       commitsOfCheckpoint,
-                                                                                       createdAt,
-                                                                                       priceStatementsOfCheckpoint,
-                                                                                       null,
-                                                                                       latest is null ? previousEpoch : null);
+                    var checkpoint                    = RoamingNetworkCheckpoint.Create(RoamingNetworkId,
+                                                                                        epoch.Number,
+                                                                                        latest is null ? 0 : latest.Sequence + 1,
+                                                                                        latest?.Id,
+                                                                                        commit,
+                                                                                        commitsOfCheckpoint,
+                                                                                        createdAt,
+                                                                                        priceStatementsOfCheckpoint,
+                                                                                        null,
+                                                                                        latest is null ? previousEpoch : null,
+                                                                                        statusStatementsOfCheckpoint);
 
                     if (!signers.IsDefaultOrEmpty)
                         checkpoint = checkpoint.WithSignatures(signers.Select(signer => signer.Sign(checkpoint)));
 
-                    TakeCheckpoint(checkpoint, priceStatementsOfCheckpoint);
+                    TakeCheckpoint(checkpoint, priceStatementsOfCheckpoint, statusStatementsOfCheckpoint);
 
-                    Checkpoint                       = checkpoint;
+                    Checkpoint                        = checkpoint;
 
                 }
 
@@ -241,11 +244,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="VerifyCheckpointSignature">A verifier of checkpoint signatures using trusted keys, required for signed checkpoints.</param>
         /// <param name="RequiredSignatureRoles">The roles a checkpoint must be signed in, e.g. roamingNetworkOperator.</param>
         /// <param name="PriceStatements">The price statements it names, if they are given.</param>
-        public Boolean TryAddCheckpoint(RoamingNetworkCheckpoint                    Checkpoint,
-                                        [NotNullWhen(false)] out String?            ErrorResponse,
-                                        VerifyCheckpointSignatureDelegate?          VerifyCheckpointSignature   = null,
-                                        IReadOnlyCollection<String>?                RequiredSignatureRoles      = null,
-                                        IEnumerable<RoamingNetworkPriceStatement>?  PriceStatements             = null)
+        public Boolean TryAddCheckpoint(RoamingNetworkCheckpoint                     Checkpoint,
+                                        [NotNullWhen(false)] out String?             ErrorResponse,
+                                        VerifyCheckpointSignatureDelegate?           VerifyCheckpointSignature   = null,
+                                        IReadOnlyCollection<String>?                 RequiredSignatureRoles      = null,
+                                        IEnumerable<RoamingNetworkPriceStatement>?   PriceStatements             = null,
+                                        IEnumerable<RoamingNetworkStatusStatement>?  StatusStatements            = null)
         {
 
             lock (historyLock)
@@ -264,8 +268,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     if (!TryAddCheckpointSignatures(Checkpoint.Id, Checkpoint.Signatures, VerifyCheckpointSignature, NoneVerifiedRefuses: false, out _, out _, out ErrorResponse))
                         return false;
 
-                    return PriceStatements is null || Checkpoint.PriceStatementsSize == 0 ||
-                           TryAddCheckpointPriceStatements(Checkpoint.Id, PriceStatements, out ErrorResponse);
+                    if (PriceStatements is not null && Checkpoint.PriceStatementsSize > 0 &&
+                        !TryAddCheckpointPriceStatements(Checkpoint.Id, PriceStatements, out ErrorResponse))
+                    {
+                        return false;
+                    }
+
+                    return StatusStatements is null || Checkpoint.StatusStatementsSize == 0 ||
+                           TryAddCheckpointStatusStatements(Checkpoint.Id, StatusStatements, out ErrorResponse);
 
                 }
 
@@ -293,7 +303,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 // Held, kept and passed on with the signatures verified here only.
                 var checkpoint = Checkpoint.WithSignaturesOnly(verified);
 
-                IReadOnlyList<RoamingNetworkPriceStatement>? priceStatementsOfCheckpoint = null;
+                IReadOnlyList<RoamingNetworkPriceStatement>?  priceStatementsOfCheckpoint  = null;
+                IReadOnlyList<RoamingNetworkStatusStatement>? statusStatementsOfCheckpoint = null;
 
                 if (PriceStatements is not null && checkpoint.PriceStatementsSize > 0 &&
                     !CheckCheckpointPriceStatements(checkpoint, PriceStatements, out priceStatementsOfCheckpoint, out ErrorResponse))
@@ -301,9 +312,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                lock (priceStatementLock)
+                if (StatusStatements is not null && checkpoint.StatusStatementsSize > 0 &&
+                    !CheckCheckpointStatusStatements(checkpoint, StatusStatements, out statusStatementsOfCheckpoint, out ErrorResponse))
                 {
-                    TakeCheckpoint(checkpoint, priceStatementsOfCheckpoint);
+                    return false;
+                }
+
+                lock (priceStatementLock)
+                lock (statusStatementLock)
+                {
+                    TakeCheckpoint(checkpoint, priceStatementsOfCheckpoint, statusStatementsOfCheckpoint);
                 }
 
                 ErrorResponse = null;
@@ -497,6 +515,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (checkpoints[index].PriceStatementsSize > 0 && PriceStatementsOf(CheckpointId) is null)
                 {
                     ErrorResponse = $"The price statements of the checkpoint '{CheckpointId}' are not checked here; a witness signs only checkpoints it checked!";
+                    return false;
+                }
+
+                if (checkpoints[index].StatusStatementsSize > 0 && StatusStatementsOf(CheckpointId) is null)
+                {
+                    ErrorResponse = $"The status statements of the checkpoint '{CheckpointId}' are not checked here; a witness signs only checkpoints it checked!";
                     return false;
                 }
 
@@ -888,7 +912,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                         VerifyCheckpointSignatureDelegate?               VerifyCheckpointSignature   = null,
                                                         IReadOnlyCollection<String>?                     RequiredSignatureRoles      = null,
                                                         IEnumerable<RoamingNetworkPriceStatement>?       PriceStatements             = null,
-                                                        RoamingNetworkChangeSetLimits?                   Limits                      = null)
+                                                        RoamingNetworkChangeSetLimits?                   Limits                      = null,
+                                                        IEnumerable<RoamingNetworkStatusStatement>?      StatusStatements            = null)
         {
 
             History = null;
@@ -931,7 +956,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (!history.TryAddCheckpoint(checkpoint, out var addError, VerifyCheckpointSignature, RequiredSignatureRoles, PriceStatements))
+            if (!history.TryAddCheckpoint(checkpoint, out var addError, VerifyCheckpointSignature, RequiredSignatureRoles, PriceStatements, StatusStatements))
             {
                 ErrorResponse = "The checkpoint of the snapshot can not be taken: " + addError;
                 return false;
@@ -965,7 +990,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                         VerifyCheckpointSignatureDelegate?               VerifyCheckpointSignature   = null,
                                                         IReadOnlyCollection<String>?                     RequiredSignatureRoles      = null,
                                                         IEnumerable<RoamingNetworkPriceStatement>?       PriceStatements             = null,
-                                                        RoamingNetworkChangeSetLimits?                   Limits                      = null)
+                                                        RoamingNetworkChangeSetLimits?                   Limits                      = null,
+                                                        IEnumerable<RoamingNetworkStatusStatement>?      StatusStatements            = null)
         {
 
             History = null;
@@ -985,7 +1011,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                  VerifyCheckpointSignature,
                                                  RequiredSignatureRoles,
                                                  PriceStatements,
-                                                 Limits);
+                                                 Limits,
+                                                 StatusStatements);
 
             }
             catch (Exception e)
@@ -1170,8 +1197,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// price statements it names when they are given, hold it, and announce it. The price statements signed before it
         /// are no longer those for the next checkpoint.
         /// </summary>
-        private void TakeCheckpoint(RoamingNetworkCheckpoint                      Checkpoint,
-                                    IReadOnlyList<RoamingNetworkPriceStatement>?  PriceStatements   = null)
+        private void TakeCheckpoint(RoamingNetworkCheckpoint                       Checkpoint,
+                                    IReadOnlyList<RoamingNetworkPriceStatement>?   PriceStatements    = null,
+                                    IReadOnlyList<RoamingNetworkStatusStatement>?  StatusStatements   = null)
         {
 
             // Kept before it is shown: a store failing keeps it from the history.
@@ -1179,6 +1207,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (PriceStatements is not null && Checkpoint.PriceStatementsSize > 0)
                 StoreAppend(RoamingNetworkHistoryLogEntry.ForCheckpointPriceStatements(Checkpoint.Id, PriceStatements));
+
+            if (StatusStatements is not null && Checkpoint.StatusStatementsSize > 0)
+                StoreAppend(RoamingNetworkHistoryLogEntry.ForCheckpointStatusStatements(Checkpoint.Id, StatusStatements));
 
             if (TakenUnchecked(Checkpoint))
                 uncheckedCheckpoints.Add(Checkpoint.Id);
@@ -1190,7 +1221,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (PriceStatements is not null && Checkpoint.PriceStatementsSize > 0)
                 TakeCheckpointPriceStatements(Checkpoint.Id, PriceStatements);
 
-            PrunePendingPriceStatements(Checkpoint);
+            if (StatusStatements is not null && Checkpoint.StatusStatementsSize > 0)
+                TakeCheckpointStatusStatements(Checkpoint.Id, StatusStatements);
+
+            PrunePendingPriceStatements (Checkpoint);
+            PrunePendingStatusStatements(Checkpoint);
 
             previousEpoch ??= Checkpoint.PreviousEpoch;
 
@@ -1234,6 +1269,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             lock (priceStatementLock)
             {
                 PrunePendingPriceStatements(Checkpoint);
+            }
+
+            lock (statusStatementLock)
+            {
+                PrunePendingStatusStatements(Checkpoint);
             }
 
             previousEpoch ??= Checkpoint.PreviousEpoch;
@@ -1283,8 +1323,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private IEnumerable<RoamingNetworkHistoryLogEntry> CheckpointLogEntries()
         {
 
-            var (before, after)  = PriceStatementLogEntries();
-            var entries          = new List<RoamingNetworkHistoryLogEntry>(before);
+            var (beforePrice,  afterPrice)   = PriceStatementLogEntries();
+            var (beforeStatus, afterStatus)  = StatusStatementLogEntries();
+            var entries                      = new List<RoamingNetworkHistoryLogEntry>(beforePrice.Count + beforeStatus.Count);
+            entries.AddRange(beforePrice);
+            entries.AddRange(beforeStatus);
 
             foreach (var checkpoint in checkpoints)
             {
@@ -1294,9 +1337,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (PriceStatementsOf(checkpoint.Id) is IReadOnlyList<RoamingNetworkPriceStatement> priceStatementsOfCheckpoint)
                     entries.Add(RoamingNetworkHistoryLogEntry.ForCheckpointPriceStatements(checkpoint.Id, priceStatementsOfCheckpoint));
 
+                if (StatusStatementsOf(checkpoint.Id) is IReadOnlyList<RoamingNetworkStatusStatement> statusStatementsOfCheckpoint)
+                    entries.Add(RoamingNetworkHistoryLogEntry.ForCheckpointStatusStatements(checkpoint.Id, statusStatementsOfCheckpoint));
+
             }
 
-            entries.AddRange(after);
+            entries.AddRange(afterPrice);
+            entries.AddRange(afterStatus);
 
             return entries;
 

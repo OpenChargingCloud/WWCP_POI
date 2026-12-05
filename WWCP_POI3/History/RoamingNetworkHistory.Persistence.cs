@@ -274,6 +274,27 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                 }
                                 break;
 
+                            case RoamingNetworkHistoryLogEntryType.StatusStatement:
+                                lock (history.statusStatementLock)
+                                {
+                                    history.TakeStoredStatusStatement(entry.StatusStatement!);
+                                }
+                                break;
+
+                            case RoamingNetworkHistoryLogEntryType.PreviousEpochStatusStatement:
+                                lock (history.statusStatementLock)
+                                {
+                                    history.TakePreviousEpochStatusStatement(entry.StatusStatement!);
+                                }
+                                break;
+
+                            case RoamingNetworkHistoryLogEntryType.CheckpointStatusStatements:
+                                lock (history.statusStatementLock)
+                                {
+                                    history.TakeCheckpointStatusStatements(entry.CheckpointId!.Value, entry.StatusStatements);
+                                }
+                                break;
+
                             case RoamingNetworkHistoryLogEntryType.PendingChangeSet:
                             case RoamingNetworkHistoryLogEntryType.PendingChangeSetDropped:
                             case RoamingNetworkHistoryLogEntryType.PendingChangeSetWithdrawn:

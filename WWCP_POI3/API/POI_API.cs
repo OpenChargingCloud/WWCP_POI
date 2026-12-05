@@ -70,6 +70,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             public const String  PriceStatements          = "priceStatements";
 
             /// <summary>
+            /// The property of a list of operational status statements.
+            /// </summary>
+            public const String  StatusStatements         = "statusStatements";
+
+            /// <summary>
             /// The property of a list of commits.
             /// </summary>
             public const String  Commits                  = "commits";
@@ -379,6 +384,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             RegisterCoSigningURLTemplates();
             RegisterProofURLTemplates();
             RegisterPriceStatementURLTemplates();
+            RegisterStatusStatementURLTemplates();
             RegisterEVTalerURLTemplates();
             RegisterWitnessURLTemplates();
             RegisterPeerURLTemplates();

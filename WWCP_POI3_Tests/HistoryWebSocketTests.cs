@@ -666,9 +666,10 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.WebSockets
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(topics.Payload!["topics"]!.Select(topic => topic["name"]!.Value<String>()),
-                            Is.EqualTo(new[] { "adminStatusUpdates", "attestations", "checkpointSignatures", "checkpoints", "commitAnnouncements", "commitSignatures", "commits", "energyStatusUpdates", "pendingChangeSets", "pendingKeyStatements", "priceStatements", "priceStatusUpdates", "statusUpdates" }));
-                Assert.That(topics.Payload["topics"]![4]!["action"]!.Value<String>(),  Is.EqualTo("commitAnnouncement"));
-                Assert.That(topics.Payload["topics"]![9]!["action"]!.Value<String>(),  Is.EqualTo("pendingKeyStatement"));
+                            Is.EqualTo(new[] { "adminStatusUpdates", "attestations", "checkpointSignatures", "checkpoints", "commitAnnouncements", "commitSignatures", "commits", "energyStatusUpdates", "pendingChangeSets", "pendingKeyStatements", "priceStatements", "priceStatusUpdates", "statusStatements", "statusUpdates" }));
+                Assert.That(topics.Payload["topics"]![4]! ["action"]!.Value<String>(),  Is.EqualTo("commitAnnouncement"));
+                Assert.That(topics.Payload["topics"]![9]! ["action"]!.Value<String>(),  Is.EqualTo("pendingKeyStatement"));
+                Assert.That(topics.Payload["topics"]![12]!["action"]!.Value<String>(),  Is.EqualTo("statusStatement"));
             }
 
         }

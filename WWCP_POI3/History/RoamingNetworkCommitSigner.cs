@@ -226,6 +226,43 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region StateStatus(RoamingNetworkId, EntityType, EntityId, Status, Sequence, Previous, AdminStatus = null, Reservation = null, SignedAt = null, ValidFrom = null, ValidUntil = null, After = null)
+
+        /// <summary>
+        /// Sign an operational status statement of the given charging pool, charging station or EVSE
+        /// (SPECIFICATION.md, section 12.6): a signing key of its charging station operator.
+        /// </summary>
+        public RoamingNetworkStatusStatement StateStatus(RoamingNetwork_Id             RoamingNetworkId,
+                                                         String                        EntityType,
+                                                         String                        EntityId,
+                                                         String                        Status,
+                                                         UInt64                        Sequence,
+                                                         String?                       Previous,
+                                                         String?                       AdminStatus   = null,
+                                                         POIStatusReservation?         Reservation   = null,
+                                                         DateTimeOffset?               SignedAt      = null,
+                                                         DateTimeOffset?               ValidFrom     = null,
+                                                         DateTimeOffset?               ValidUntil    = null,
+                                                         RoamingNetworkCheckpoint_Id?  After         = null)
+
+            => RoamingNetworkStatusStatement.Create(privateKey,
+                                                    KeyId,
+                                                    Algorithm,
+                                                    RoamingNetworkId,
+                                                    EntityType,
+                                                    EntityId,
+                                                    Status,
+                                                    Sequence,
+                                                    Previous,
+                                                    AdminStatus,
+                                                    Reservation,
+                                                    SignedAt,
+                                                    ValidFrom,
+                                                    ValidUntil,
+                                                    After);
+
+        #endregion
+
 
         #region (override) ToString()
 

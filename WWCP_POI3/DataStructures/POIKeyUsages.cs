@@ -51,6 +51,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public const String PriceStatements  = "priceStatements";
 
         /// <summary>
+        /// Optional CPO-signed operational status and reservation statements at runtime (SPECIFICATION.md, section 12.6).
+        /// </summary>
+        public const String StatusStatements = "statusStatements";
+
+        /// <summary>
         /// The charge transparency records of a charging station operator, e.g. the signed documents of its charging sessions:
         /// signed outside the history, apart from its price statements, with a key a verifier takes from a verified proof of
         /// the station, as WWCP_POI.TS verifyChargingDocumentKeys does.
@@ -98,6 +103,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                                        Infrastructure,
                                                                                        Tariffs,
                                                                                        PriceStatements,
+                                                                                       StatusStatements,
                                                                                        ChargeTransparencyRecords,
                                                                                        WitnessPublications,
                                                                                        Models,

@@ -354,6 +354,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             RuntimeStatus.Attach(RoamingNetwork);
             RuntimeStatus.OnStatusUpdate += AppendStatusUpdate;
             RuntimeStatus.OnStatusUpdate += PriceStatusChanged;
+            RuntimeStatus.OnStatusUpdate += OperationalStatusChanged;
 
             Remember(Root, RoamingNetwork);
             tips.Add(Root.Id);

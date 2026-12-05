@@ -151,7 +151,22 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// A candidate key statement no longer waiting: superseded by a new head or expired.
         /// </summary>
-        PendingKeyStatementDropped
+        PendingKeyStatementDropped,
+
+        /// <summary>
+        /// An operational status statement the history took (SPECIFICATION.md, section 12.6).
+        /// </summary>
+        StatusStatement,
+
+        /// <summary>
+        /// The last operational status statement of an entity in an epoch before, not taken along.
+        /// </summary>
+        PreviousEpochStatusStatement,
+
+        /// <summary>
+        /// The operational status statements a checkpoint names, held since.
+        /// </summary>
+        CheckpointStatusStatements
 
     }
 
@@ -237,6 +252,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
             public const String  PriceStatements  = "priceStatements";
 
             /// <summary>
+            /// The property of the status statement of a status statement or previous epoch status statement entry.
+            /// </summary>
+            public const String  StatusStatement   = "statusStatement";
+
+            /// <summary>
+            /// The property of the status statements of a checkpoint status statements entry.
+            /// </summary>
+            public const String  StatusStatements  = "statusStatements";
+
+            /// <summary>
             /// The property of the change set of a pending change set entry.
             /// </summary>
             public const String  ChangeSet        = "changeSet";
@@ -317,6 +342,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public IReadOnlyList<RoamingNetworkPriceStatement>      PriceStatements { get; }
 
         /// <summary>
+        /// The status statement of a StatusStatement or a PreviousEpochStatusStatement entry.
+        /// </summary>
+        public RoamingNetworkStatusStatement?                   StatusStatement  { get; }
+
+        /// <summary>
+        /// The status statements of a CheckpointStatusStatements entry, in the order of the tree of the checkpoint.
+        /// </summary>
+        public IReadOnlyList<RoamingNetworkStatusStatement>     StatusStatements { get; }
+
+        /// <summary>
         /// The change set of a PendingChangeSet entry, with the signatures it has.
         /// </summary>
         public RoamingNetworkChangeSet?                         ChangeSet       { get; }
@@ -365,23 +400,27 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                               DateTimeOffset?                               Since            = null,
                                               RoamingNetworkChangeSetWithdrawal?            Withdrawal       = null,
                                               RoamingNetworkKeyStatement?                   KeyStatement     = null,
-                                              String?                                       StatementId      = null)
+                                              String?                                       StatementId      = null,
+                                              RoamingNetworkStatusStatement?                StatusStatement  = null,
+                                              IReadOnlyList<RoamingNetworkStatusStatement>? StatusStatements = null)
         {
-            this.Type             = Type;
-            this.Commit           = Commit;
-            this.CommitId         = CommitId;
-            this.Signatures       = Signatures ?? [];
-            this.StatusUpdate     = StatusUpdate;
-            this.Checkpoint       = Checkpoint;
-            this.CheckpointId     = CheckpointId;
-            this.PriceStatement   = PriceStatement;
-            this.PriceStatements  = PriceStatements ?? [];
-            this.ChangeSet        = ChangeSet;
-            this.ChangeSetId      = ChangeSetId;
-            this.Since            = Since;
-            this.Withdrawal       = Withdrawal;
-            this.KeyStatement     = KeyStatement;
-            this.StatementId      = StatementId;
+            this.Type              = Type;
+            this.Commit            = Commit;
+            this.CommitId          = CommitId;
+            this.Signatures        = Signatures ?? [];
+            this.StatusUpdate      = StatusUpdate;
+            this.Checkpoint        = Checkpoint;
+            this.CheckpointId      = CheckpointId;
+            this.PriceStatement    = PriceStatement;
+            this.PriceStatements   = PriceStatements  ?? [];
+            this.StatusStatement   = StatusStatement;
+            this.StatusStatements  = StatusStatements ?? [];
+            this.ChangeSet         = ChangeSet;
+            this.ChangeSetId       = ChangeSetId;
+            this.Since             = Since;
+            this.Withdrawal        = Withdrawal;
+            this.KeyStatement      = KeyStatement;
+            this.StatementId       = StatementId;
         }
 
         /// <summary>
@@ -434,6 +473,25 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public static RoamingNetworkHistoryLogEntry ForCheckpointPriceStatements(RoamingNetworkCheckpoint_Id                  CheckpointId,
                                                                                  IReadOnlyList<RoamingNetworkPriceStatement>  PriceStatements)
             => new (RoamingNetworkHistoryLogEntryType.CheckpointPriceStatements, CheckpointId: CheckpointId, PriceStatements: PriceStatements);
+
+        /// <summary>
+        /// The entry of the given operational status statement.
+        /// </summary>
+        public static RoamingNetworkHistoryLogEntry ForStatusStatement(RoamingNetworkStatusStatement StatusStatement)
+            => new (RoamingNetworkHistoryLogEntryType.StatusStatement, StatusStatement: StatusStatement);
+
+        /// <summary>
+        /// The entry of the given last operational status statement of its entity in an epoch before, not taken along.
+        /// </summary>
+        public static RoamingNetworkHistoryLogEntry ForPreviousEpochStatusStatement(RoamingNetworkStatusStatement StatusStatement)
+            => new (RoamingNetworkHistoryLogEntryType.PreviousEpochStatusStatement, StatusStatement: StatusStatement);
+
+        /// <summary>
+        /// The entry of the given operational status statements of the given checkpoint, in the order of its tree.
+        /// </summary>
+        public static RoamingNetworkHistoryLogEntry ForCheckpointStatusStatements(RoamingNetworkCheckpoint_Id                   CheckpointId,
+                                                                                  IReadOnlyList<RoamingNetworkStatusStatement>  StatusStatements)
+            => new (RoamingNetworkHistoryLogEntryType.CheckpointStatusStatements, CheckpointId: CheckpointId, StatusStatements: StatusStatements);
 
         /// <summary>
         /// The entry of the given change set waiting for signatures, with those it has, and since when it waits.
@@ -531,6 +589,25 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                                 new JProperty(PropertyKeys.Type,             "checkpointPriceStatements"),
                                                                                 new JProperty(PropertyKeys.CheckpointId,     CheckpointId!.Value.ToString()),
                                                                                 new JProperty(PropertyKeys.PriceStatements,  new JArray(PriceStatements.Select(priceStatement => priceStatement.ToJSON(Embedded: true))))
+                                                                            ),
+
+                           RoamingNetworkHistoryLogEntryType.StatusStatement
+                                                                         => new JObject(
+                                                                                new JProperty(PropertyKeys.Type,             "statusStatement"),
+                                                                                new JProperty(PropertyKeys.StatusStatement,  StatusStatement!.ToJSON(Embedded: true))
+                                                                            ),
+
+                           RoamingNetworkHistoryLogEntryType.PreviousEpochStatusStatement
+                                                                         => new JObject(
+                                                                                new JProperty(PropertyKeys.Type,             "previousEpochStatusStatement"),
+                                                                                new JProperty(PropertyKeys.StatusStatement,  StatusStatement!.ToJSON(Embedded: true))
+                                                                            ),
+
+                           RoamingNetworkHistoryLogEntryType.CheckpointStatusStatements
+                                                                         => new JObject(
+                                                                                new JProperty(PropertyKeys.Type,              "checkpointStatusStatements"),
+                                                                                new JProperty(PropertyKeys.CheckpointId,      CheckpointId!.Value.ToString()),
+                                                                                new JProperty(PropertyKeys.StatusStatements,  new JArray(StatusStatements.Select(statusStatement => statusStatement.ToJSON(Embedded: true))))
                                                                             ),
 
                            RoamingNetworkHistoryLogEntryType.PendingChangeSet
@@ -850,6 +927,59 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     }
 
                     Entry          = ForPendingKeyStatementDropped(JSON[PropertyKeys.StatementId]!.Value<String>()!);
+                    ErrorResponse  = null;
+                    return true;
+
+                case "statusStatement":
+
+                    if (JSON[PropertyKeys.StatusStatement] is not JObject statusStatementJSON ||
+                        !RoamingNetworkStatusStatement.TryParse(statusStatementJSON, out var statusStatement, out ErrorResponse))
+                    {
+                        ErrorResponse = "Invalid status statement entry!";
+                        return false;
+                    }
+
+                    Entry = ForStatusStatement(statusStatement);
+                    return true;
+
+                case "previousEpochStatusStatement":
+
+                    if (JSON[PropertyKeys.StatusStatement] is not JObject previousEpochStatusStatementJSON ||
+                        !RoamingNetworkStatusStatement.TryParse(previousEpochStatusStatementJSON, out var previousEpochStatusStatement, out ErrorResponse))
+                    {
+                        ErrorResponse = "Invalid previous epoch status statement entry!";
+                        return false;
+                    }
+
+                    Entry = ForPreviousEpochStatusStatement(previousEpochStatusStatement);
+                    return true;
+
+                case "checkpointStatusStatements":
+
+                    if (!RoamingNetworkCheckpoint_Id.TryParse(JSON[PropertyKeys.CheckpointId]?.Value<String>() ?? "", out var statusStatementsCheckpointId) ||
+                        JSON[PropertyKeys.StatusStatements] is not JArray statusStatementsJSON)
+                    {
+                        ErrorResponse = "Invalid checkpoint status statements entry!";
+                        return false;
+                    }
+
+                    var statusStatements = new List<RoamingNetworkStatusStatement>();
+
+                    foreach (var checkpointStatusStatementJSON in statusStatementsJSON)
+                    {
+
+                        if (checkpointStatusStatementJSON is not JObject checkpointStatusStatementObject ||
+                            !RoamingNetworkStatusStatement.TryParse(checkpointStatusStatementObject, out var checkpointStatusStatement, out ErrorResponse))
+                        {
+                            ErrorResponse = "Invalid checkpoint status statements entry!";
+                            return false;
+                        }
+
+                        statusStatements.Add(checkpointStatusStatement);
+
+                    }
+
+                    Entry          = ForCheckpointStatusStatements(statusStatementsCheckpointId, statusStatements);
                     ErrorResponse  = null;
                     return true;
 

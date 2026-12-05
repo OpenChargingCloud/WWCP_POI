@@ -117,6 +117,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             RegisterArchiveURLTemplates(History);
             RegisterHistoryPriceStatementURLTemplates(History);
+            RegisterHistoryStatusStatementURLTemplates(History);
 
             #region GET ~/RNs/{roamingNetworkId}/history/checkpoints?since={sequence}&max={n}
 
@@ -268,7 +269,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!TryParseCheckpointPriceStatements(json[PropertyKeys.PriceStatements], out var priceStatements, out var priceStatementsError))
                 return ErrorResponse(Request, HTTPStatusCode.BadRequest, priceStatementsError);
 
-            var result = PushCheckpoints(Request, history, checkpoints, priceStatements);
+            if (!TryParseCheckpointStatusStatements(json[PropertyKeys.StatusStatements], out var statusStatements, out var statusStatementsError))
+                return ErrorResponse(Request, HTTPStatusCode.BadRequest, statusStatementsError);
+
+            var result = PushCheckpoints(Request, history, checkpoints, priceStatements, statusStatements);
 
             return result.Error is null
                        ? JSONResponse (Request, HTTPStatusCode.OK, result.Answer)
@@ -364,10 +368,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// given.
         /// </summary>
         /// <returns>The answer { checkpoints: [ ids ] }, whether it was forbidden, and why it failed.</returns>
-        public (JObject Answer, Boolean Forbidden, String? Error) PushCheckpoints(HTTPRequest                                                                                Request,
-                                                                                  RoamingNetworkHistory                                                                      History,
-                                                                                  IReadOnlyList<RoamingNetworkCheckpoint>                                                    Checkpoints,
-                                                                                  IReadOnlyDictionary<RoamingNetworkCheckpoint_Id, IReadOnlyList<RoamingNetworkPriceStatement>>?  PriceStatements   = null)
+        public (JObject Answer, Boolean Forbidden, String? Error) PushCheckpoints(HTTPRequest                                                                                 Request,
+                                                                                  RoamingNetworkHistory                                                                       History,
+                                                                                  IReadOnlyList<RoamingNetworkCheckpoint>                                                     Checkpoints,
+                                                                                  IReadOnlyDictionary<RoamingNetworkCheckpoint_Id, IReadOnlyList<RoamingNetworkPriceStatement>>?   PriceStatements    = null,
+                                                                                  IReadOnlyDictionary<RoamingNetworkCheckpoint_Id, IReadOnlyList<RoamingNetworkStatusStatement>>?  StatusStatements   = null)
         {
 
             if (AuthorizeCheckpointPush is null)
@@ -385,7 +390,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                               out var errorResponse,
                                               VerifyCheckpointSignature,
                                               RequiredCheckpointSignatureRoles,
-                                              PriceStatements?.GetValueOrDefault(checkpoint.Id)))
+                                              PriceStatements?. GetValueOrDefault(checkpoint.Id),
+                                              StatusStatements?.GetValueOrDefault(checkpoint.Id)))
                     return ([], false, $"Checkpoint {taken.Count}: {errorResponse}");
 
                 taken.Add(checkpoint.Id.ToString());
@@ -408,9 +414,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                            RoamingNetworkHistory  History)
         {
 
-            AddArchiveCommands(WebSocketServer, History);
-            AddProofCommands  (WebSocketServer, History);
-            AddPriceStatementCommands(WebSocketServer, History);
+            AddArchiveCommands        (WebSocketServer, History);
+            AddProofCommands          (WebSocketServer, History);
+            AddPriceStatementCommands (WebSocketServer, History);
+            AddStatusStatementCommands(WebSocketServer, History);
             AddCoSigningCommands     (WebSocketServer, History);
             AddEpochCommands         (WebSocketServer, History);
 
@@ -524,7 +531,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (!TryParseCheckpointPriceStatements(request.Payload[PropertyKeys.PriceStatements], out var priceStatements, out var priceStatementsError))
                     return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, priceStatementsError));
 
-                var result = PushCheckpoints(upgradeRequest, History, checkpoints, priceStatements);
+                if (!TryParseCheckpointStatusStatements(request.Payload[PropertyKeys.StatusStatements], out var statusStatements, out var statusStatementsError))
+                    return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, statusStatementsError));
+
+                var result = PushCheckpoints(upgradeRequest, History, checkpoints, priceStatements, statusStatements);
 
                 return Task.FromResult(result.Error is null
                                            ? request.Respond(result.Answer)
@@ -566,15 +576,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
             History.OnCheckpoint            += onCheckpoint;
             History.OnCheckpointSignatures  += onCheckpointSignatures;
 
-            var disconnectAttestations     = ConnectAttestations   (History, WebSocketServer);
-            var disconnectPriceStatements  = ConnectPriceStatements(History, WebSocketServer);
-            var disconnectPending          = ConnectPendingChangeSets(History, WebSocketServer);
+            var disconnectAttestations      = ConnectAttestations     (History, WebSocketServer);
+            var disconnectPriceStatements   = ConnectPriceStatements  (History, WebSocketServer);
+            var disconnectStatusStatements  = ConnectStatusStatements (History, WebSocketServer);
+            var disconnectPending           = ConnectPendingChangeSets(History, WebSocketServer);
 
             return () => {
                 History.OnCheckpoint            -= onCheckpoint;
                 History.OnCheckpointSignatures  -= onCheckpointSignatures;
                 disconnectAttestations();
                 disconnectPriceStatements();
+                disconnectStatusStatements();
                 disconnectPending();
             };
 

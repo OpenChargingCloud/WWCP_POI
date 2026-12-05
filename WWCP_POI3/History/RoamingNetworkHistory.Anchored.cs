@@ -102,12 +102,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                 IReadOnlyCollection<String>?                     RequiredSignatureRoles      = null,
                                                                 IEnumerable<RoamingNetworkPriceStatement>?       PriceStatements             = null,
                                                                 DateTimeOffset?                                  At                          = null,
-                                                                RoamingNetworkChangeSetLimits?                   Limits                      = null)
+                                                                RoamingNetworkChangeSetLimits?                   Limits                      = null,
+                                                                IEnumerable<RoamingNetworkStatusStatement>?      StatusStatements            = null)
         {
 
             History = null;
 
-            if (!TryFromCheckpointSnapshot(Snapshot, out var history, out ErrorResponse, VerifyCheckpointSignature, RequiredSignatureRoles, PriceStatements, Limits))
+            if (!TryFromCheckpointSnapshot(Snapshot, out var history, out ErrorResponse, VerifyCheckpointSignature, RequiredSignatureRoles, PriceStatements, Limits, StatusStatements))
                 return false;
 
             // Signed by the roaming network operator as the trust anchor requires, with the keys its version gives.

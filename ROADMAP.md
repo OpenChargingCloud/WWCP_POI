@@ -35,8 +35,8 @@ flowchart TD
 | Priority | Work Package | Repositories | Core Outcome | Status |
 |---|---|---|---|---|
 | **P1** | **WP 1:** Tariff, Pre-Session Publication & Roaming Proofs | `WWCP_POI`, `WWCP_POI.TS`, `WWCPPOIConformanceTests`, `ChargyWebApp` | Proves that tariffs and commercial offers are authentic, unwithheld, pre-published, deterministically priced, and bilaterally consented to | ✅ Done (`1.1`–`1.4` ✅) |
-| **P2** | **WP 2:** Multi-Hub Quorum & Witness Operations | `WWCP_POI`, `RoamingHubCLI` | Eliminates single-hub operational bottlenecks in quorum co-signing, checkpointing, and witnessing | Open |
-| **P3** | **WP 3:** Metrology, Meter Keys, QI-Digital & Status Proofs | `WWCP_POI`, `WWCP_POI.TS`, `ChargyCore`, `ChargyWebApp` | Expands meter verification beyond the P-256 pilot and elevates QI-Digital & signed status statements | Open |
+| **P2** | **WP 2:** Multi-Hub Quorum & Witness Operations | `WWCP_POI`, `RoamingHubCLI` | Eliminates single-hub operational bottlenecks in quorum co-signing, checkpointing, and witnessing | ✅ Done (`2.1`–`2.3` ✅) |
+| **P3** | **WP 3:** Metrology, Meter Keys, QI-Digital & Status Proofs | `WWCP_POI`, `WWCP_POI.TS`, `ChargyCore`, `ChargyWebApp` | Expands meter verification beyond the P-256 pilot and elevates QI-Digital & signed status statements | ✅ Done (`3.1`–`3.3` ✅) |
 | **P4** | **WP 4:** Discovery, Key Lifecycle & Long-Term Evidence | `WWCP_POI`, `WWCP_POI.TS`, `ChargyWebApp` | Solves trust-anchor/witness discovery and preserves verifiability across compaction and epochs | Open |
 | **P5** | **WP 5:** TypeScript Parity (Merges) & EV Taler Phase 3 | `WWCP_POI.TS`, `WWCPPOIConformanceTests`, `CSMSCLI` | Closes remaining TypeScript port gaps and connects EV Taler Phase 3 to live OCPP 2.1 CSMS sessions | Open |
 
@@ -187,10 +187,23 @@ Specified and implemented the formal QI-Digital metrological companion profile a
   conformity, `recalibrationDue`, caller-supplied key revocations), pinned by 16 new `bundles` golden vectors in
   `poi-qidigital.json` (64 total QI-Digital vectors).
 
-### 3.3 Optional Signed Operational Status Statements (`8.8` point 4, `12.6` point 3)
-* **To-do:** Design optional CPO-signed `StatusStatements` (analogous to `PriceStatements`) for auditable availability
-  reporting (e.g. AFIR compliance audits or disputed reservations), keeping unsigned low-latency WebSocket status pushes
-  unchanged for live map views.
+### 3.3 ✅ Optional Signed Operational Status Statements (Done)
+Specified and implemented optional CPO-signed operational status statements, privacy-preserving reservation commitments,
+checkpoint Merkle inclusion proofs, and deterministic AFIR/SLA availability verification in
+[SPECIFICATION.md](SPECIFICATION.md) sections `4.1`, `8.8` (resolving open point 4), `10.1`, `11.6`, `12.6`, `12.7`
+(resolving open point 3), and `14.11`, `WWCP_POI3`, `WWCP_POI.TS`, and `WWCPPOIConformanceTests`:
+* **Zero-overhead optional signing & privacy-preserving reservations (`statusStatement/v1`, `statusReservation/v1`):**
+  Keeps unsigned low-latency WebSocket runtime status pushes completely unchanged when no `StatusStatementSigners` are
+  configured, while allowing CPO keys (`statusStatements` usage) to sign hash-chained per-entity (`ChargingPool`,
+  `ChargingStation`, `EVSE`) status transitions and opaque `holderCommitment` reservation proofs without exposing driver
+  PII.
+* **Checkpoint Merkle anchoring, peer sync & exact integer AFIR availability (`statusStatementProof/v1`, `14.11`):**
+  Rolls up pending status statements into optional `Checkpoint.statusStatements` RFC 9162 Merkle trees (omitted when
+  `@size == 0` for 100 % backward compatibility), verifies witness co-signatures and store/HTTP/WebSocket/`RoamingNetworkPeer`
+  sync, and computes exact integer-millisecond point-in-time status (`TryVerifyStatusStatements` / `verifyStatusStatements`)
+  plus windowed availability (`VerifiedStatusAvailability` / `verifyStatusAvailability` / `POIClient.statusStatements` —
+  `upMs`, `downMs`, `unknownMs`, `availabilityBasisPoints`, signing-key `notAfter` clamping, `requireCompleteCoverage`),
+  pinned by 38 golden vectors in `poi-status.json`.
 
 ---
 

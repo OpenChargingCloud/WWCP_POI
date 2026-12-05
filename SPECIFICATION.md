@@ -327,6 +327,7 @@ and an identity key naming any:
 | `infrastructure` | charging pools, stations, EVSEs, their templates and groups, energy meter templates and groups, grid connection points, parking garages, spaces, sensors, products and their templates and groups |
 | `tariffs` | charging tariffs, their templates and groups, charging tariff offers |
 | `priceStatements` | price statements (section 12), session price assignments (14.4) and customer consent receipt countersignatures (14.9) |
+| `statusStatements` | operational status statements (section 12.6) |
 | `chargeTransparencyRecords` | the charge transparency records of a charging station operator, e.g. the signed documents of its charging sessions: signed outside the history, a verifier takes the key from a verified proof of the station (14.3) |
 | `witnessPublications` | the receipts of an independent witness that it retrieved a price publicly, signed outside the history: a verifier takes the key from a witness publication policy it accepted (14.6) |
 | `models` | the models of a charging station or energy meter manufacturer |
@@ -1500,9 +1501,11 @@ Section 6 has an example.
    as a whole, a merge with both parents. How they are found is not specified here yet; until it is,
    the tree takes the effective `lastChange` without them (8.1), and the tree and POI_API may tell
    different values.
-4. **Runtime:** admin status, status, energy status and price status are not content. A station
-   proof tells neither whether a station is available nor its prices at runtime: price statements
-   (section 12) give the prices, signed by the operator; signed statements of the status are open.
+4. **Runtime (resolved for prices and operational status in sections 12 and 12.6):** admin status, status, energy status
+   and price status are not content. Unsigned runtime status pushes stay unchanged for low-latency live map views; where
+   third-party evidence is required, `priceStatements` (section 12) prove runtime prices and optional CPO-signed
+   `statusStatements` (sections 12.6 and 14.11) prove operational availability and reservations. Signed `energyStatus`
+   statements remain open.
 5. **Proofs of absence:** e.g. that an EVSE was removed. Two neighbouring leaves in the ordinal order
    of identifications prove it; their form is open.
 6. **Stored content:** a tree over the content as given (section 2) would prove stored entities, e.g.
@@ -1782,6 +1785,8 @@ identifications are as without it.
   its ETags as well. `@size` is their number.
 - **priceStatements:** optional, the tree of the price statements the server took since the previous
   checkpoint (section 12.3); absent when it names none.
+- **statusStatements:** optional, the tree of the operational status statements the server took since the previous
+  checkpoint (section 12.6); absent when it names none.
 - **final, next:** the final checkpoint of an epoch is `"final": true` and names the next epoch (11.2).
 - **previous:** the first checkpoint of an epoch after the first one names the final checkpoint of the
   one before (11.3).
@@ -2061,7 +2066,8 @@ GET ~/RNs/{RN_Id}/history/epochs/{epoch}/commits/{commitId}[/proof]    a commit,
    that what they prove stays provable.
 2. **Lost keys:** an RNO that lost control of its keys can not sign the final checkpoint of its epoch;
    who starts the next one then, e.g. the witnesses, is open.
-3. **Price statement digests** stay SHA-256 (`https://open.charging.cloud/contexts/wwcp/roamingNetwork/priceStatement/v1`); a later context changes them.
+3. **Price and status statement digests** stay SHA-256 (`https://open.charging.cloud/contexts/wwcp/roamingNetwork/priceStatement/v1`
+   and `https://open.charging.cloud/contexts/wwcp/roamingNetwork/statusStatement/v1`); later contexts change them.
 4. **Archived epochs:** when a server drops an old epoch, and where it is kept then.
 
 ## 12. Prices at runtime
@@ -2208,14 +2214,80 @@ The WebSocket of a history has the actions `priceStatements` (`{chargingStationI
 operator of its entity. A peer takes the statements of the other server and pushes those taken here, and
 gets the statements of a checkpoint along with it.
 
-### 12.6 Open points
+### 12.6 Operational status statements
+
+Live WebSocket status pushes (`statusUpdates` of `statusUpdate/v1`) stay unsigned and low-latency for map views and
+routing. Where auditable evidence of availability or reservations is required (e.g. AFIR uptime compliance audits,
+SLA reporting, or disputed EVSE reservations), a charging station operator MAY sign optional **status statements**
+analogous to price statements:
+
+```json
+{ "roamingNetworkId": "rn1", "entityType": "EVSE", "entityId": "DE*GEF*E1*1",
+  "status": "reserved", "adminStatus": "operational",
+  "reservation": { "reservationId": "RES-2026-0042", "expiresAt": "2026-10-19T12:30:00.000Z",
+                   "eMobilityProviderId": "DE-EMP", "holderCommitment": "<64 lowercase hex digits>" },
+  "validFrom": "2026-10-19T12:00:00.000Z", "validUntil": "2026-10-19T12:30:00.000Z",
+  "sequence": 42, "previous": "<digest of statement 41 of this entity>",
+  "after": "<id of the latest checkpoint the operator knew>",
+  "role": "chargingStationOperator", "signer": "DE*GEF", "signedAt": "2026-10-19T11:59:58.000Z",
+  "algorithm": "ES256", "keyId": "<key @id>", "value": "<Base64>" }
+```
+
+- **Representation, canonical values and privacy:**
+  - `entityType` (`ChargingPool`, `ChargingStation` or `EVSE`), `entityId` (in the exact spelling of the roaming
+    network; equivalent spellings share one chain via `ChainOf(entityType, entityId)`), `validFrom` (≥ `signedAt`),
+    optional `validUntil` (> `validFrom`), `sequence` (`0`..`2^53 − 1`), `previous` (absent iff `sequence == 0`, else 64
+    lowercase hex digits), optional `after`, `role` (`"chargingStationOperator"`), `signer`, `signedAt`, `algorithm`,
+    `keyId` and `value` follow the exact rules of section 12.1.
+  - `status` is mandatory and MUST be one of the canonical camelCase operational statuses of `entityType`:
+    - `EVSE`: `"available"`, `"blocked"`, `"charging"`, `"doorNotClosed"`, `"error"`, `"inDeployment"`, `"inoperative"`,
+      `"occupied"`, `"offline"`, `"outOfOrder"`, `"outOfService"`, `"pluggedIn"`, `"removed"`, `"reserved"`,
+      `"unavailable"`, `"unknown"`, `"unspecified"`, `"waitingForPlugin"`;
+    - `ChargingStation` and `ChargingPool`: `"available"`, `"charging"`, `"error"`, `"inDeployment"`, `"offline"`,
+      `"outOfService"`, `"partialAvailable"`, `"planned"`, `"removed"`, `"reserved"`, `"unknown"`, `"unspecified"`.
+  - `adminStatus`, optional, MUST be one of the canonical administrative statuses of `entityType`: `"inDeployment"`,
+    `"internalUse"`, `"operational"`, `"outOfService"`, `"planned"`, `"unknown"`, `"unspecified"` (and `"blocked"` for
+    `EVSE`).
+  - `reservation`, optional, is permitted ONLY when `status == "reserved"` (and MUST be refused for any other `status`)
+    and holds exact properties `{ "@context"?, "reservationId", "expiresAt"?, "eMobilityProviderId"?,
+    "holderCommitment"? }` (embedded `@context` omitted; when standalone,
+    `"https://open.charging.cloud/contexts/wwcp/roamingNetwork/statusReservation/v1"`): `reservationId` is a non-empty
+    text without leading or trailing whitespace, `expiresAt` is a timestamp ≥ `validFrom` (and ≤ `validUntil` when
+    `validUntil` is given), `eMobilityProviderId` is a valid `EMobilityProvider_Id` written in canonical form (`DE-EMP`),
+    and `holderCommitment` is 64 lowercase hexadecimal digits (e.g. `SHA-256(salt || contractOrToken)` so a driver or
+    EMSP proves reservation ownership in a dispute without publishing personal data in checkpoints).
+- **Signature input and digest:** the signature input is the canonical JSON of the statement without `value`, with its
+  `"@context": "https://open.charging.cloud/contexts/wwcp/roamingNetwork/statusStatement/v1"`. Its **digest** is the
+  SHA-256 of that signature input, as 64 lowercase hexadecimal digits. The signing key MUST be a signing key of `signer`
+  valid at `signedAt` that may sign `statusStatements` (section 4.1; a key naming no `usages` signs everything of its
+  party).
+- **Taking, checkpoints and transport:**
+  - Taking a status statement follows section 12.2 (`Taken`, `Known`, `Outdated`, `Refused`, split-view refusal on same
+    `sequence` with another digest, gap at most `1,000,000`) and updates the entity's runtime `status` (and
+    `adminStatus` when present) as of `validFrom`. When no `StatusStatementSigners` are configured on a server, runtime
+    status updates incur zero signing or storage overhead.
+  - A checkpoint (10.1) MAY carry `"statusStatements": { "@merkleRoot": "<hex>", "@size": … }` over the 32-byte digests
+    of status statements taken since the previous checkpoint (`signedAt` ≤ `createdAt`), ordered by `(entityType,
+    entityId, sequence, digest)`, omitted when `@size == 0` so checkpoints without status statements keep identical
+    identifications. Witnesses naming checkpointed status statements check them before signing (10.2). Inclusion of one
+    statement is proved by `"https://open.charging.cloud/contexts/wwcp/roamingNetwork/statusStatementProof/v1"`
+    (`{ checkpointId, statusStatement, @index, @size, @auditPath }`), analogous to 12.3.
+  - `POI_API` serves status statements symmetrically to 12.5 under `…/CSs/{CS_Id}/statusStatements`,
+    `…/EVSEs/{EVSE_Id}/statusStatements`, `GET`/`POST ~/RNs/{RN_Id}/history/statusStatements`,
+    `GET ~/RNs/{RN_Id}/history/checkpoints/{checkpointId}/statusStatements` and `…/{digest}/proof`, and over the
+    WebSocket via `statusStatements`, `addStatusStatements`, `checkpointStatusStatements`, `statusStatementProof` and
+    topic `statusStatements` (push action `statusStatement`).
+
+### 12.7 Open points
 
 1. **Retention:** a server keeps the statements of its checkpoints as long as the checkpoints, in its store
    and in memory; how long, and whether the archive (10.6) takes them, is open.
 2. **A server without a store** starts the chains of its operators at 0 again after a restart, unless it
    takes the current statements of another server first, as a peer does when it connects; the others
    refuse what it states before as out of date.
-3. **Status:** the availability of a station is not stated yet (8.8, point 4).
+3. **Status (resolved in sections 12.6 and 14.11):** optional CPO-signed `statusStatements`, checkpoint inclusion proofs
+   and auditable availability / reservation verification are specified in 12.6 and 14.11, while unsigned WebSocket
+   status pushes remain unchanged for live views.
 
 
 ## 13. Local trust contexts and trust transitions
@@ -2992,7 +3064,48 @@ optional `conformityAssessmentBodyIds`), as specified in the companion profile
   `requireDeclarationOfConformity`, `requireCalibrationCertificate`), and returns `complianceLevel`
   (`"full-metrological-chain"`, `"conformity-assessed"`, `"calibrated"` or `"partial"`) and conservative `validUntil`.
 
-### 14.11 Open points
+### 14.11 Operational status and availability verification
+
+Verifiers check CPO-signed operational status statements (`statusStatement/v1`, section 12.6) offline against an
+RNO-attested `ChargingStationProof` (`VerifiedChargingStation`) in two modes:
+
+- **Point-in-time status & reservation verification** (`verifyStatusStatements` /
+  `VerifiedChargingStation.TryVerifyStatusStatements`):
+  - Every supplied statement MUST belong to `station.roamingNetworkId` and name the proof's charging pool, charging
+    station or one of its EVSEs in the exact spelling of the proof, MUST verify with a signing key of
+    `station.operatorSigningKeys` valid at `signedAt` that allows `statusStatements` (4.1), and multiple statements of
+    one entity MUST form a contiguous `follows` chain (`sequence + 1` and `previous == digest`) with non-decreasing
+    `validFrom`.
+  - At evaluation instant `at` (`station.verification.at` / now by default), the active statement of an entity is the
+    latest statement in its chain with `validFrom` ≤ `at`, `at` ≤ `validUntil` (when given), `at` ≤ `signingKey.notAfter`
+    (when given), and `at` < `nextStatement.validFrom` (when a successor statement in the chain has `next.validFrom` ≤
+    `at`, the successor supersedes the earlier statement). When active and `status == "reserved"`, its verified
+    `reservation` (`reservationId`, `expiresAt`, `eMobilityProviderId`, `holderCommitment`) proves the operator's signed
+    reservation commitment at `at`.
+- **Windowed availability / AFIR compliance audit** (`verifyStatusAvailability` / `VerifiedStatusAvailability.TryVerify`):
+  - Given a `VerifiedChargingStation`, target `(entityType, entityId)` in that proof, an audit window `[windowStart,
+    windowEnd]` (`windowEnd` > `windowStart`), a non-empty contiguous chain of `StatusStatement`s for that entity
+    (`s[i].follows(s[i-1])` and `s[i].validFrom` ≥ `s[i-1].validFrom`), and optional `{ checkpoints, proofs, policy }`:
+  - Every statement's CPO signature is verified against `station.operatorSigningKeys` (valid at `s[i].signedAt`, allowing
+    `statusStatements`, and not revoked at `s[i].signedAt` under `policy.revocations`). When `policy.requireCheckpoints`
+    is `true` (or `proofs` are supplied for statements), each required `StatusStatementProof` MUST verify against a
+    supplied `Checkpoint` of `station.roamingNetworkId` carrying at least `policy.requiredWitnesses` distinct trusted
+    witness signatures (`policy.witnesses`).
+  - Each statement `s[i]` signed with `key[i]` covers the half-open effective interval `[s[i].validFrom, effEnd_i)` where
+    `effEnd_i = min(s[i+1]?.validFrom ?? +∞, s[i].validUntil ?? +∞, key[i].notAfter ?? +∞)` (clamped to `≥ s[i].validFrom`),
+    intersected with `[windowStart, windowEnd)`.
+  - A covered interval is classified as **usable (`upMs`)** iff `(s[i].adminStatus is absent or "operational")` AND
+    `s[i].status` is one of `"available"`, `"partialAvailable"`, `"charging"`, `"reserved"`, `"waitingForPlugin"`,
+    `"pluggedIn"` or `"occupied"`; otherwise it is classified as **unavailable (`downMs`)**. Any sub-interval of
+    `[windowStart, windowEnd)` not covered by any statement is classified as **unstated (`unknownMs`)**, so
+    `totalMs == windowEnd − windowStart == upMs + downMs + unknownMs`.
+  - Availability is reported deterministically in integer milliseconds and integer basis points
+    `availabilityBasisPoints = floor((upMs × 10000) / totalMs)` (`0`..`10000`, e.g. `9900` = `99.00 %`); when
+    `policy.minimumAvailabilityBasisPoints` (`0`..`10000`) is set, `meetsTarget` holds iff
+    `upMs × 10000 ≥ minimumAvailabilityBasisPoints × totalMs` (and `unknownMs == 0` when `policy.requireCompleteCoverage`
+    is `true`).
+
+### 14.12 Open points
 
 1. **Measurement keys beyond P-256 and EVSE meters (resolved in section 14.1):** deterministic `meterSource` selection
    (`"evse-meter"`, `"station-meter"`, `"charging-station"`), `signatureMethod` matching, COSE `EC2`/`OKP`/`AKP` and

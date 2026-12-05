@@ -213,6 +213,18 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public Boolean                             PushPriceStatements         { get; init; } = true;
 
         /// <summary>
+        /// Whether to take the operational status statements of the other server, checked against this history, and those of
+        /// its checkpoints (SPECIFICATION.md, section 12.6). Default: yes.
+        /// </summary>
+        public Boolean                             FollowStatusStatements      { get; init; } = true;
+
+        /// <summary>
+        /// Whether to push the operational status statements taken here, made here or taken from elsewhere, but not from the
+        /// other server. Default: yes.
+        /// </summary>
+        public Boolean                             PushStatusStatements        { get; init; } = true;
+
+        /// <summary>
         /// Whether to take the change sets waiting for signatures and their withdrawals from the other server, checked
         /// against this history (SPECIFICATION.md, section 4.2). Default: yes.
         /// </summary>

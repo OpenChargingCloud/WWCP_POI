@@ -37,6 +37,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
     public sealed record VerifiedPrice(RoamingNetworkPriceStatement  Statement,
                                        String                        Digest);
 
+    /// <summary>
+    /// The verified operational status (and optional reservation) of an entity at an evaluation instant
+    /// (SPECIFICATION.md, sections 12.6 and 14.11).
+    /// </summary>
+    /// <param name="Statement">The verified status statement.</param>
+    /// <param name="Digest">Its digest, which a checkpoint names and its proof proves.</param>
+    public sealed record VerifiedStatus(RoamingNetworkStatusStatement  Statement,
+                                        String                         Digest);
+
 
     /// <summary>
     /// A charging station as a verified proof gives it, as WWCP_POI.TS verifyChargingStation gives it: everything here is
@@ -113,6 +122,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public ImmutableArray<String>                                     Warnings               { get; }
 
+        internal RoamingNetworkTrustAnchor?                               AuthorizedTrustAnchor  { get; }
+        internal RoamingNetworkTrustContext?                              VerifiedTrustContext   { get; }
+
         #endregion
 
         #region (private) Constructor(s)
@@ -129,22 +141,26 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                         RoamingNetworkCommit_Id?                              CommitId,
                                         UInt64?                                               Revision,
                                         RoamingNetworkProofVerification                       Verification,
-                                        IEnumerable<String>                                   Warnings)
+                                        IEnumerable<String>                                   Warnings,
+                                        RoamingNetworkTrustAnchor?                            AuthorizedTrustAnchor = null,
+                                        RoamingNetworkTrustContext?                           VerifiedTrustContext  = null)
         {
 
-            this.RoamingNetworkId     = RoamingNetworkId;
-            this.Proof                = Proof;
-            this.Operator             = Operator;
-            this.ChargingPool         = ChargingPool;
-            this.ChargingStation      = ChargingStation;
-            this.EVSEs                = [.. EVSEs];
-            this.Tariffs              = Tariffs;
-            this.OperatorSigningKeys  = [.. OperatorSigningKeys];
-            this.EnergyMeters         = [.. EnergyMeters];
-            this.CommitId             = CommitId;
-            this.Revision             = Revision;
-            this.Verification         = Verification;
-            this.Warnings             = [.. Warnings];
+            this.RoamingNetworkId       = RoamingNetworkId;
+            this.Proof                  = Proof;
+            this.Operator               = Operator;
+            this.ChargingPool           = ChargingPool;
+            this.ChargingStation        = ChargingStation;
+            this.EVSEs                  = [.. EVSEs];
+            this.Tariffs                = Tariffs;
+            this.OperatorSigningKeys    = [.. OperatorSigningKeys];
+            this.EnergyMeters           = [.. EnergyMeters];
+            this.CommitId               = CommitId;
+            this.Revision               = Revision;
+            this.Verification           = Verification;
+            this.Warnings               = [.. Warnings];
+            this.AuthorizedTrustAnchor  = AuthorizedTrustAnchor;
+            this.VerifiedTrustContext   = VerifiedTrustContext;
 
         }
 
@@ -178,7 +194,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!Proof.TryVerify(TrustContext, out var verification, out ErrorResponse))
                 return false;
 
-            return TryGive(Proof, verification, Proof.TrustAnchorTextMismatch(TrustContext.TrustAnchor), ChargingStationId, EVSEId, out Station, out ErrorResponse);
+            return TryGive(Proof, verification, Proof.TrustAnchorTextMismatch(TrustContext.TrustAnchor), ChargingStationId, EVSEId, out Station, out ErrorResponse, TrustContext.AuthorizedTrustAnchor, TrustContext);
 
         }
 
@@ -211,7 +227,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!Proof.TryVerify(TrustAnchor, out var verification, out ErrorResponse, At))
                 return false;
 
-            return TryGive(Proof, verification, Proof.TrustAnchorTextMismatch(TrustAnchor), ChargingStationId, EVSEId, out Station, out ErrorResponse);
+            return TryGive(Proof, verification, Proof.TrustAnchorTextMismatch(TrustAnchor), ChargingStationId, EVSEId, out Station, out ErrorResponse, TrustAnchor, null);
 
         }
 
@@ -348,6 +364,123 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region TryVerifyStatusStatements(StatusStatements, out Statuses, out ErrorResponse, At = null)
+
+        /// <summary>
+        /// Verify the given operational status statements (SPECIFICATION.md, sections 12.6 and 14.11) against this station:
+        /// each one of its pool, the station or one of its EVSEs in exact spelling, signed by a signing key of the operator
+        /// that may sign statusStatements and was valid when it signed, forming a contiguous follows chain with non-decreasing
+        /// validFrom per entity. Returns the active statement of each entity at <paramref name="At"/> (Verification.At by default).
+        /// </summary>
+        public Boolean TryVerifyStatusStatements(IEnumerable<RoamingNetworkStatusStatement>                         StatusStatements,
+                                                 [NotNullWhen(true)]  out IReadOnlyDictionary<String, VerifiedStatus>?  Statuses,
+                                                 [NotNullWhen(false)] out String?                                   ErrorResponse,
+                                                 DateTimeOffset?                                                    At   = null)
+        {
+
+            Statuses = null;
+
+            var at          = At ?? Verification.VerifiedAt;
+            var operatorId  = IdOf(Operator);
+
+            var entities    = new Dictionary<String, (String Type, String Id)>(StringComparer.Ordinal) {
+                                  [ ChainOf(nameof(POI.ChargingPool),    IdOf(ChargingPool))    ] = (nameof(POI.ChargingPool),    IdOf(ChargingPool)),
+                                  [ ChainOf(nameof(POI.ChargingStation), IdOf(ChargingStation)) ] = (nameof(POI.ChargingStation), IdOf(ChargingStation))
+                              };
+
+            foreach (var evse in EVSEs)
+                entities[ChainOf(nameof(EVSE), IdOf(evse))] = (nameof(EVSE), IdOf(evse));
+
+            var byEntity    = new Dictionary<String, List<RoamingNetworkStatusStatement>>(StringComparer.Ordinal);
+            var signedWith  = new Dictionary<String, POIPublicKey>(StringComparer.Ordinal);
+
+            foreach (var statement in StatusStatements)
+            {
+
+                var chain = ChainOf(statement.EntityType, statement.EntityId);
+
+                if (!entities.TryGetValue(chain, out var entity))
+                {
+                    ErrorResponse = $"The status statement of the {statement.EntityType} '{statement.EntityId}' is none of the station, its pool or its EVSEs!";
+                    return false;
+                }
+
+                if (entity.Id != statement.EntityId)
+                {
+                    ErrorResponse = $"The status statement names the {statement.EntityType} '{entity.Id}' as '{statement.EntityId}': it has to name it as the roaming network does!";
+                    return false;
+                }
+
+                if (statement.RoamingNetworkId != RoamingNetworkId)
+                {
+                    ErrorResponse = $"The status statement is one of the roaming network '{statement.RoamingNetworkId}', not of '{RoamingNetworkId}'!";
+                    return false;
+                }
+
+                if (statement.Signer.ToString() != operatorId || !statement.EntityId.StartsWith(operatorId + "*", StringComparison.Ordinal))
+                {
+                    ErrorResponse = $"The status statement of the {statement.EntityType} '{statement.EntityId}' is not signed by its operator '{operatorId}'!";
+                    return false;
+                }
+
+                if (!statement.TryVerify(OperatorSigningKeys, out ErrorResponse))
+                    return false;
+
+                signedWith[statement.Digest] = OperatorSigningKeys.First(key => key.Id == statement.KeyId);
+
+                if (!byEntity.TryGetValue(chain, out var known))
+                    byEntity[chain] = known = [];
+
+                if (!known.Any(other => other.Digest == statement.Digest))
+                    known.Add(statement);
+
+            }
+
+            var current = new Dictionary<String, VerifiedStatus>(StringComparer.Ordinal);
+
+            foreach (var (chain, statements) in byEntity)
+            {
+
+                var ordered = statements.OrderBy(statement => statement.Sequence).ToArray();
+
+                if (ordered.Select(statement => statement.Sequence).Distinct().Count() != ordered.Length)
+                {
+                    ErrorResponse = $"Two status statements of one sequence of '{chain}': a split view!";
+                    return false;
+                }
+
+                for (var i = 1; i < ordered.Length; i++)
+                {
+                    if (!ordered[i].Follows(ordered[i - 1]))
+                    {
+                        ErrorResponse = $"The status statement {ordered[i].Sequence} of the {ordered[i].EntityType} '{ordered[i].EntityId}' does not follow statement {ordered[i - 1].Sequence}!";
+                        return false;
+                    }
+
+                    if (ordered[i].ValidFrom < ordered[i - 1].ValidFrom)
+                    {
+                        ErrorResponse = $"The status statement {ordered[i].Sequence} of the {ordered[i].EntityType} '{ordered[i].EntityId}' has validFrom before statement {ordered[i - 1].Sequence}!";
+                        return false;
+                    }
+                }
+
+                if (ordered.Reverse().FirstOrDefault(statement => statement.ValidFrom <= at) is RoamingNetworkStatusStatement valid &&
+                    valid.IsValidAt(at) &&
+                    signedWith[valid.Digest].IsValidAt(at))
+                {
+                    current[$"{valid.EntityType}:{valid.EntityId}"] = new VerifiedStatus(valid, valid.Digest);
+                }
+
+            }
+
+            Statuses       = current;
+            ErrorResponse  = null;
+            return true;
+
+        }
+
+        #endregion
+
 
         #region (private static) TryGive(Proof, Verification, TextMismatch, ChargingStationId, EVSEId, out Station, out ErrorResponse)
 
@@ -357,7 +490,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                        String?                                            ChargingStationId,
                                        String?                                            EVSEId,
                                        [NotNullWhen(true)]  out VerifiedChargingStation?  Station,
-                                       [NotNullWhen(false)] out String?                   ErrorResponse)
+                                       [NotNullWhen(false)] out String?                   ErrorResponse,
+                                       RoamingNetworkTrustAnchor?                         AuthorizedTrustAnchor = null,
+                                       RoamingNetworkTrustContext?                        VerifiedTrustContext  = null)
         {
 
             Station = null;
@@ -432,7 +567,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                          Proof.CommitId,
                                                          Proof.Revision,
                                                          Verification,
-                                                         warnings);
+                                                         warnings,
+                                                         AuthorizedTrustAnchor,
+                                                         VerifiedTrustContext);
             ErrorResponse  = null;
             return true;
 

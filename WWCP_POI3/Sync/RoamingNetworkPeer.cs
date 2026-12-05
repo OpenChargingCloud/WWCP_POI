@@ -164,7 +164,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         // connecting is seen by its event and by the look at all of them after the watching began.
         private readonly Lock                                                                                          queueLock              = new ();
         private readonly Dictionary<(POIRuntimeStatusKind Kind, String EntityType, String EntityId), (Int64 Timestamp, String Value)>  queuedStatus  = [];
-        private readonly HashSet<String>                                                                               queuedPriceStatements  = [];
+        private readonly HashSet<String>                                                                               queuedPriceStatements   = [];
+        private readonly HashSet<String>                                                                               queuedStatusStatements  = [];
 
         // While connected: the commits and status updates of the watched history to push, in their order.
         private readonly Lock                                                 watchLock        = new ();
@@ -555,6 +556,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         {
                             queuedStatus.Clear();
                             queuedPriceStatements.Clear();
+                            queuedStatusStatements.Clear();
                         }
 
                         lock (watchLock)
@@ -572,6 +574,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         if (options.PushPriceStatements)
                             PushMissingPriceStatements(pushes.Writer);
 
+                        // The operational status statements taken here while not connected, or not known there.
+                        if (options.PushStatusStatements)
+                            PushMissingStatusStatements(pushes.Writer);
+
                         // The pending change sets, withdrawals and candidate key statements waiting here that the other server misses.
                         if (options.PushPendingChangeSets)
                             PushMissingPendingChangeSets(pushes.Writer);
@@ -584,7 +590,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                             PushMissingAttestations(pushes.Writer);
 
                         var pushing = options.PushCommits || options.PushStatus || options.PushCheckpoints || options.PushPriceStatements ||
-                                      options.PushPendingChangeSets || options.PushPendingKeyStatements || options.PushAttestations
+                                      options.PushStatusStatements || options.PushPendingChangeSets || options.PushPendingKeyStatements || options.PushAttestations
                                           ? PushAsync(currentConnection, pushes.Reader, following.Token)
                                           : Task.CompletedTask;
 
@@ -707,6 +713,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                               new JObject(new JProperty(POIWebSocketServer.PropertyKeys.Topics, new JArray(POI_API.PendingKeyStatementsTopic))),
                                               CancellationToken);
 
+            if (options.FollowStatusStatements)
+                await Connection.RequestAsync("subscribe",
+                                              new JObject(new JProperty(POIWebSocketServer.PropertyKeys.Topics, new JArray(POI_API.StatusStatementsTopic))),
+                                              CancellationToken);
+
             // Each alone: the other server may not know one of them, which is no reason not to follow it.
             foreach (var furtherTopic in options.FurtherTopics ?? [])
             {
@@ -760,6 +771,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
             // After the commits as well: a price statement names an entity.
             if (options.FollowPriceStatements || options.PushPriceStatements)
                 await SynchronizePriceStatementsAsync(Connection, CancellationToken);
+
+            if (options.FollowStatusStatements || options.PushStatusStatements)
+                await SynchronizeStatusStatementsAsync(Connection, CancellationToken);
 
             // A snapshot brought the runtime status of its moment; what changed since was pushed.
             // Without following it, the status there is still asked for: to push only what differs.
@@ -826,6 +840,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                         case "priceStatement":
                             TakePriceStatement(payload);
+                            break;
+
+                        case "statusStatement":
+                            TakeStatusStatement(payload);
                             break;
 
                         case "pendingChangeSet" when options.FollowPendingChangeSets:
@@ -993,6 +1011,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 watched.OnCommitAnnouncement          -= Announced;
                 watched.RuntimeStatus.OnStatusUpdate  -= StatusUpdated;
                 watched.OnPriceStatement              -= PriceStatementTaken;
+                watched.OnStatusStatement             -= StatusStatementTaken;
                 watched.OnAttestation                 -= AttestationTaken;
                 WatchCheckpoints(watched, false);
                 WatchCoSigning  (watched, false);
@@ -1011,6 +1030,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 if (options.PushPriceStatements)
                     watched.OnPriceStatement              += PriceStatementTaken;
+
+                if (options.PushStatusStatements)
+                    watched.OnStatusStatement             += StatusStatementTaken;
 
                 if (options.PushAttestations)
                     watched.OnAttestation                 += AttestationTaken;
@@ -1371,12 +1393,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var pushStatus                = options.PushStatus;
             var pushCheckpoints           = options.PushCheckpoints;
             var pushPriceStatements       = options.PushPriceStatements;
+            var pushStatusStatements      = options.PushStatusStatements;
             var pushPendingChangeSets     = options.PushPendingChangeSets;
             var pushPendingKeyStatements  = options.PushPendingKeyStatements;
             var pushAttestations          = options.PushAttestations;
             Object? next                  = null;
 
-            while (pushCommits || pushStatus || pushCheckpoints || pushPriceStatements || pushPendingChangeSets || pushPendingKeyStatements || pushAttestations)
+            while (pushCommits || pushStatus || pushCheckpoints || pushPriceStatements || pushStatusStatements || pushPendingChangeSets || pushPendingKeyStatements || pushAttestations)
             {
 
                 if (next is null)
@@ -1438,6 +1461,23 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                     if (pushPriceStatements && !await TryPushPriceStatementsAsync(Connection, priceStatements, CancellationToken))
                         pushPriceStatements = false;
+
+                }
+
+                else if (next is RoamingNetworkStatusStatement firstStatusStatement)
+                {
+
+                    var statusStatements = new List<RoamingNetworkStatusStatement> { firstStatusStatement };
+                    next = null;
+
+                    while (statusStatements.Count < options.MaxStatusUpdatesPerRequest && Pushes.TryRead(out next) && next is RoamingNetworkStatusStatement statusStatement)
+                    {
+                        statusStatements.Add(statusStatement);
+                        next = null;
+                    }
+
+                    if (pushStatusStatements && !await TryPushStatusStatementsAsync(Connection, statusStatements, CancellationToken))
+                        pushStatusStatements = false;
 
                 }
 

@@ -145,6 +145,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             public const String  PriceStatements   = "priceStatements";
 
             /// <summary>
+            /// The property of the tree of the operational status statements it names: { @merkleRoot, @size }.
+            /// </summary>
+            public const String  StatusStatements  = "statusStatements";
+
+            /// <summary>
             /// The property of the Merkle tree hash of a tree.
             /// </summary>
             public const String  MerkleRoot        = "@merkleRoot";
@@ -251,6 +256,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public UInt64                                         PriceStatementsSize { get; }
 
         /// <summary>
+        /// The Merkle tree hash of the operational status statements this checkpoint names, those its server took since the
+        /// checkpoint before (SPECIFICATION.md, section 12.6), in lowercase hexadecimal digits; null when it names none.
+        /// </summary>
+        public String?                                        StatusStatementsRoot { get; }
+
+        /// <summary>
+        /// The number of operational status statements this checkpoint names: 0 when it names none.
+        /// </summary>
+        public UInt64                                         StatusStatementsSize { get; }
+
+        /// <summary>
         /// When this checkpoint was made, to the millisecond.
         /// </summary>
         public DateTimeOffset                                 CreatedAt           { get; }
@@ -301,7 +317,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                          ETagHashAlgorithm                              IdentificationHash,
                                          RoamingNetworkEpoch?                           Next,
                                          RoamingNetworkEpochLink?                       PreviousEpoch,
-                                         ImmutableArray<RoamingNetworkCommitSignature>  Signatures   = default)
+                                         ImmutableArray<RoamingNetworkCommitSignature>  Signatures             = default,
+                                         String?                                        StatusStatementsRoot   = null,
+                                         UInt64                                         StatusStatementsSize   = 0)
         {
 
             if (Epoch == 0)
@@ -327,6 +345,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (PriceStatementsRoot is not null && (PriceStatementsRoot.Length != digestLength || PriceStatementsRoot.AsSpan().IndexOfAnyExcept("0123456789abcdef") >= 0))
                 throw new ArgumentException($"The root of the price statements must be {digestLength} lowercase hexadecimal digits, a digest of the identification hash.", nameof(PriceStatementsRoot));
 
+            if ((StatusStatementsRoot is null) != (StatusStatementsSize == 0))
+                throw new ArgumentException("A checkpoint names status statements by their root and their number, or none.", nameof(StatusStatementsRoot));
+
+            if (StatusStatementsRoot is not null && (StatusStatementsRoot.Length != digestLength || StatusStatementsRoot.AsSpan().IndexOfAnyExcept("0123456789abcdef") >= 0))
+                throw new ArgumentException($"The root of the status statements must be {digestLength} lowercase hexadecimal digits, a digest of the identification hash.", nameof(StatusStatementsRoot));
+
             if (Epoch == 1 && IdentificationHash != ETagHashAlgorithm.SHA256)
                 throw new ArgumentException("The checkpoints of the first epoch are identified with SHA-256.", nameof(IdentificationHash));
 
@@ -351,9 +375,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             this.ETags                = ETags;
             this.CommitsRoot          = CommitsRoot;
             this.CommitsSize          = CommitsSize;
-            this.PriceStatementsRoot  = PriceStatementsRoot;
-            this.PriceStatementsSize  = PriceStatementsSize;
-            this.IdentificationHash   = IdentificationHash;
+            this.PriceStatementsRoot   = PriceStatementsRoot;
+            this.PriceStatementsSize   = PriceStatementsSize;
+            this.StatusStatementsRoot  = StatusStatementsRoot;
+            this.StatusStatementsSize  = StatusStatementsSize;
+            this.IdentificationHash    = IdentificationHash;
             this.Next                 = Next;
             this.PreviousEpoch        = PreviousEpoch;
             this.CreatedAt            = DateTimeOffset.FromUnixTimeMilliseconds(CreatedAt.ToUnixTimeMilliseconds());
@@ -387,9 +413,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                       RoamingNetworkCommit                        Commit,
                                                       IEnumerable<RoamingNetworkCommit>           Commits,
                                                       DateTimeOffset                              CreatedAt,
-                                                      IEnumerable<RoamingNetworkPriceStatement>?  PriceStatements   = null,
-                                                      RoamingNetworkEpoch?                        Next              = null,
-                                                      RoamingNetworkEpochLink?                    PreviousEpoch     = null)
+                                                      IEnumerable<RoamingNetworkPriceStatement>?   PriceStatements    = null,
+                                                      RoamingNetworkEpoch?                         Next               = null,
+                                                      RoamingNetworkEpochLink?                     PreviousEpoch      = null,
+                                                      IEnumerable<RoamingNetworkStatusStatement>?  StatusStatements   = null)
         {
 
             var ordered = InOrder(Commits);
@@ -397,7 +424,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!ordered.Any(commit => commit.Id == Commit.Id))
                 throw new ArgumentException("The commits of a checkpoint include its own commit.", nameof(Commits));
 
-            var priceStatements = RoamingNetworkPriceStatement.InOrder(PriceStatements ?? []);
+            var priceStatements  = RoamingNetworkPriceStatement. InOrder(PriceStatements  ?? []);
+            var statusStatements = RoamingNetworkStatusStatement.InOrder(StatusStatements ?? []);
 
             return new (RoamingNetworkId,
                         Epoch,
@@ -413,7 +441,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         (UInt64) priceStatements.Count,
                         Commit.IdentificationHash,
                         Next,
-                        PreviousEpoch);
+                        PreviousEpoch,
+                        default,
+                        statusStatements.Count > 0 ? RoamingNetworkStatusStatement.RootOf(statusStatements, Commit.IdentificationHash) : null,
+                        (UInt64) statusStatements.Count);
 
         }
 
@@ -517,7 +548,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                       IdentificationHash,
                                                       Next,
                                                       PreviousEpoch,
-                                                      this.Signatures.AddRange(newSignatures));
+                                                      this.Signatures.AddRange(newSignatures),
+                                                      StatusStatementsRoot,
+                                                      StatusStatementsSize);
 
         }
 
@@ -553,7 +586,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                       IdentificationHash,
                                                       Next,
                                                       PreviousEpoch,
-                                                      kept);
+                                                      kept,
+                                                      StatusStatementsRoot,
+                                                      StatusStatementsSize);
 
         }
 
@@ -898,6 +933,25 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 }
 
+                String? statusStatementsRoot = null;
+                UInt64  statusStatementsSize = 0;
+
+                if (JSON[PropertyKeys.StatusStatements] is JToken statusStatementsJSON)
+                {
+
+                    if (statusStatementsJSON is not JObject statusStatementsObject ||
+                        Text(statusStatementsObject, PropertyKeys.MerkleRoot) is not String statusRoot ||
+                        !TryParseUInt(statusStatementsObject, PropertyKeys.Size, out statusStatementsSize, out _) ||
+                        statusStatementsSize == 0)
+                    {
+                        ErrorResponse = "The status statements must be { @merkleRoot, @size }, at least one!";
+                        return false;
+                    }
+
+                    statusStatementsRoot = statusRoot;
+
+                }
+
                 RoamingNetworkEpoch? next = null;
 
                 if (JSON[PropertyKeys.Final] is JToken finalJSON)
@@ -987,7 +1041,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                               previousEpoch,
                                                               // As given, none dropped unseen: they are checked where it is
                                                               // verified; only a server adding takes one of each (NotYetIn).
-                                                              [ .. signatures.Distinct() ]);
+                                                              [ .. signatures.Distinct() ],
+                                                              statusStatementsRoot,
+                                                              statusStatementsSize);
 
                 if (checkpoint.Id != id)
                 {
@@ -1118,6 +1174,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                                  { CBORValue.FromText(PropertyKeys.Size),        CBORValue.FromUInt64(PriceStatementsSize) }
                                                                              });
 
+            if (StatusStatementsRoot is not null)
+                cbor.Add(CBORValue.FromText(PropertyKeys.StatusStatements),  new CBORMap {
+                                                                                 { CBORValue.FromText(PropertyKeys.MerkleRoot),  CBORValue.FromText(StatusStatementsRoot) },
+                                                                                 { CBORValue.FromText(PropertyKeys.Size),        CBORValue.FromUInt64(StatusStatementsSize) }
+                                                                             });
+
             cbor.Add(CBORValue.FromText(PropertyKeys.CreatedAt),             CBORValue.FromText(CreatedAt.ToISO8601()));
 
             // The next epoch, the epoch before and the signatures have no CBOR representation of their own: theirs are the
@@ -1174,6 +1236,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                            new JProperty(PropertyKeys.MerkleRoot,  PriceStatementsRoot),
                                                            new JProperty(PropertyKeys.Size,        PriceStatementsSize)
                                                        ));
+
+            if (StatusStatementsRoot is not null)
+                json.Add(PropertyKeys.StatusStatements, new JObject(
+                                                            new JProperty(PropertyKeys.MerkleRoot,  StatusStatementsRoot),
+                                                            new JProperty(PropertyKeys.Size,        StatusStatementsSize)
+                                                        ));
 
             json.Add(PropertyKeys.CreatedAt,       CreatedAt.ToISO8601());
 
@@ -1251,7 +1319,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public override String ToString()
 
-            => $"{(IsFinal ? "Final checkpoint" : "Checkpoint")} {Sequence} of epoch {Epoch} ({Id}) of commit {CommitId}, {CommitsSize} commits, {PriceStatementsSize} price statements, {Signatures.Length} signatures";
+            => $"{(IsFinal ? "Final checkpoint" : "Checkpoint")} {Sequence} of epoch {Epoch} ({Id}) of commit {CommitId}, {CommitsSize} commits, {PriceStatementsSize} price statements{(StatusStatementsSize > 0 ? $", {StatusStatementsSize} status statements" : "")}, {Signatures.Length} signatures";
 
         #endregion
 
