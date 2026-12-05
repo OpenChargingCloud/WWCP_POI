@@ -366,6 +366,46 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region TryGetOfferProof(EVSEId, out Proof, out ErrorResponse, EMobilityProviderId = null, HashAlgorithm = null, At = null)
+
+        /// <summary>
+        /// Try to make the offer proof of the given EVSE of the head (SPECIFICATION.md, sections 8.4 and 14.7), optionally
+        /// including the offers of an e-mobility provider, with the tree of the given hash algorithm, the first one of the
+        /// roaming network by default, for the attestations of the head valid at the given time.
+        /// </summary>
+        /// <param name="EVSEId">The identification of an EVSE.</param>
+        /// <param name="Proof">The offer proof.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        /// <param name="EMobilityProviderId">An optional e-mobility provider whose offers at the EVSE are proved as well.</param>
+        /// <param name="HashAlgorithm">One of the tree hash algorithms of the roaming network, its first one by default.</param>
+        /// <param name="At">When the attestations must be valid, now by default.</param>
+        public Boolean TryGetOfferProof(EVSE_Id                                        EVSEId,
+                                        [NotNullWhen(true)]  out RoamingNetworkProof?  Proof,
+                                        [NotNullWhen(false)] out String?               ErrorResponse,
+                                        EMobilityProvider_Id?                          EMobilityProviderId   = null,
+                                        ETagHashAlgorithm?                             HashAlgorithm         = null,
+                                        DateTimeOffset?                                At                    = null)
+        {
+
+            Proof = null;
+
+            var (head, attestations) = AttestedHead(At);
+
+            if (!TryGetEffectiveTree(head.RoamingNetwork, HashAlgorithm, out var tree, out ErrorResponse))
+                return false;
+
+            return tree.TryGetOfferProof(EVSEId,
+                                         out Proof,
+                                         out ErrorResponse,
+                                         EMobilityProviderId,
+                                         head.Commit.Id,
+                                         head.Commit.Revision,
+                                         attestations);
+
+        }
+
+        #endregion
+
         #region TryGetRootProof(out Proof, out ErrorResponse, HashAlgorithm = null, Attestations = null, At = null)
 
         /// <summary>

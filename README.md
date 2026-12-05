@@ -633,7 +633,10 @@ received.Given("chargingStationOperators", "chargingPools", "chargingStations");
   attestations and the keys certifying them; in an epoch a verified trust transition opened, a proof must name its
   commit as the epoch identifies it, and only attestations of its algorithms, signed once it began, count.
   `VerifiedChargingStation` gives what a proof attests of a station, its tariffs and the signing keys of its CPO, and
-  its current prices (`TryGetCurrentPrices`). `VerifiedMeterKeyBinding` binds the one P-256 key of the meter of an EVSE
+  its current prices (`TryGetCurrentPrices`); `VerifiedChargingTariffOffers` (`SPECIFICATION.md`, section 14.7) verifies an
+  offer proof (`history.TryGetOfferProof(…)`, `GET ~/RNs/{id}/EVSEs/{EVSE_Id}/offerProof?eMobilityProviderId=…`), proving
+  all covering and applicable offers of the operator and of an optional e-mobility provider, their precedence and the
+  absence of withheld offers (`exhaustionStatus` and `sessionEligibility` remaining `"not-proven"`). `VerifiedMeterKeyBinding` binds the one P-256 key of the meter of an EVSE
   of a given serial number, as SubjectPublicKeyInfo or COSE key with one canonical identity, never searching other
   meters or keys. `HistoricalMeterEvidence` (`historicalMeterEvidence/v1`) verifies the keys of a meter at the signed
   times of measurements with the operator of that time, under the current local authorization or a
@@ -798,6 +801,7 @@ var history = RoamingNetworkHistory.TryLoad(store, out var loaded, out _, Archiv
 | `GET ~/RNs/{id}/CSOs/{CSO_Id}/CPs/{CP_Id}/CSs/{CS_Id}/proof` | the proof of a charging station of the head, `?hashAlgorithm=` one of the network's |
 | `GET ~/RNs/{id}/CSOs/{CSO_Id}/CPs/{CP_Id}/CSs/{CS_Id}/EVSEs/{EVSE_Id}/proof` | the proof of the charging station of an EVSE |
 | `GET ~/RNs/{id}/CSs/{CS_Id}/proof`, `GET ~/RNs/{id}/EVSEs/{EVSE_Id}/proof` | the same, found by the identification alone |
+| `GET ~/RNs/{id}/EVSEs/{EVSE_Id}/offerProof?eMobilityProviderId=` | the offer proof of the EVSE (`proof/v1`, [SPECIFICATION.md](SPECIFICATION.md) 8.4 and 14.7), optionally including an e-mobility provider; also below the full path of the EVSE |
 | `GET ~/RNs/{id}/CSs/{CS_Id}/priceStatements`, `GET ~/RNs/{id}/EVSEs/{EVSE_Id}/priceStatements` | the price statements of the pool, the station and its EVSEs, or the EVSE; also below the full path of the station |
 | `GET ~/RNs/{id}/history/priceStatements` | the current price statement of every entity |
 | `GET ~/RNs/{id}/EVSEs/{EVSE_Id}/evTaler`, `GET ~/RNs/{id}/CSOs/{CSO_Id}/CPs/{CP_Id}/evTaler` | how charging there is paid with EV Taler ([concepts/EVTaler.md](concepts/EVTaler.md)): the EV Taler tariff of the EVSE, the merchant of its operator and the exchanges in the tariff's currency, each with its `paymentOptionName`; of a pool its EVSEs with an EV Taler tariff and the exchanges of all of them; 404 where none. The EVSE also below the full path of its station |
@@ -933,7 +937,7 @@ JSON in text frames, CBOR in binary frames; every request is answered in its own
   `signCommit {commitId, signatures}` → `{commitId, signatures, added}`; checkpoints: `checkpoints {since?, max?}`
   or `{latest: true}`, `checkpoint {checkpointId}`, `checkpointSnapshot {checkpointId}`, `commitProof {commitId,
   checkpointId?}`, `signCheckpoint {checkpointId, signatures}`, `pushCheckpoints {checkpoints}`; archive: `archive`, `archiveSegment {number}`;
-  proofs: `attestations`, `keyStatements`, `chargingStationProof {chargingStationId | EVSEId, hashAlgorithm?}`; price statements:
+  proofs: `attestations`, `keyStatements`, `chargingStationProof {chargingStationId | EVSEId, hashAlgorithm?}`, `offerProof {EVSEId, eMobilityProviderId?, hashAlgorithm?}`; price statements:
   `priceStatements {chargingStationId | EVSEId}?`, `addPriceStatements {priceStatements}`, `checkpointPriceStatements
   {checkpointId}`, `priceStatementProof {checkpointId, digest}`; `pushCheckpoints` takes `priceStatements` as well;
   epochs: `epoch`; co-signing: `pendingChangeSets`, `pendingChangeSet {changeSetId}`, `coSignChangeSet {changeSet}`,

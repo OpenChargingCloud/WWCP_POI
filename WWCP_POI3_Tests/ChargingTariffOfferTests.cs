@@ -890,6 +890,118 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region Offer_proofs_prove_covering_applicable_preceding_and_absent_offers()
+
+        [Test]
+        public void Offer_proofs_prove_covering_applicable_preceding_and_absent_offers()
+        {
+
+            var evening   = DateTimeOffset.Parse("2026-10-12T20:00:00Z");
+            var noon      = DateTimeOffset.Parse("2026-10-12T12:00:00Z");
+            var abc       = EMobilityProvider_Id.Parse("DE-ABC");
+            var tnm       = EMobilityProvider_Id.Parse("NL-TNM");
+            var ffe       = EMobilityProvider_Id.Parse("DE-FFE");
+            var single    = EVSEGroup_Id.        Parse("DE-GDF*EGSINGLE");
+            var goneGEF   = ChargingPoolGroup_Id.Parse("DE*GEF*PGGONE");
+            var goneGDF   = ChargingPoolGroup_Id.Parse("DE-GDF*PGGONE");
+            var goneFFE   = ChargingPoolGroup_Id.Parse("DE-FFE*PGGONE");
+            var tariffId  = ChargingTariff_Id.   Parse("DE*GEF*T1");
+
+            var baseNet = new RoamingNetwork(RoamingNetwork_Id.Parse("rn1"),
+                              Created:                  Created,
+                              ChargingStationOperators: [ new ChargingStationOperator(GEF,
+                                                                                      Created:                Created,
+                                                                                      ChargingTariffs:        [ new ChargingTariff(tariffId, Currency: Currency.EUR, Elements: [ new ChargingTariffElement([ new ChargingPriceComponent(ChargingDimensionTypes.ENERGY, 0.59m, StepSize: 1) ]) ], Created: Created) ],
+                                                                                      ChargingPools:          [ new ChargingPool(P1, TimeZone: Time_Zone.Parse("Europe/Berlin"), Created: Created, ChargingStations: [ new ChargingStation(S1, Created: Created, EVSEs: [ new EVSE(E1, ChargingTariffIds: [ tariffId ], Created: Created), new EVSE(E2, Created: Created) ]) ]),
+                                                                                                                new ChargingPool(P2, Created: Created, ChargingStations: [ new ChargingStation(S2, Created: Created, EVSEs: [ new EVSE(E3, ChargingTariffIds: [ tariffId ], Created: Created) ]) ]) ],
+                                                                                      ChargingPoolGroups:     [ new ChargingPoolGroup   (A9,      ChargingPoolIds:     [ P1 ], Created: Created) ],
+                                                                                      ChargingStationGroups:  [ new ChargingStationGroup(Markets, ChargingStationIds:  [ S1 ], Created: Created) ],
+                                                                                      ChargingTariffOffers:   [ SummerOffer(), NightOffer() ]),
+                                                          new ChargingStationOperator(ION,
+                                                                                      Created:                Created,
+                                                                                      ChargingPools:          [ new ChargingPool(ChargingPool_Id.Parse("DE*ION*P1"), Created: Created, ChargingStations: [ new ChargingStation(ChargingStation_Id.Parse("DE*ION*S1"), Created: Created, EVSEs: [ new EVSE(I1, Created: Created) ]) ]) ],
+                                                                                      ChargingPoolGroups:     [ new ChargingPoolGroup(ChargingPoolGroup_Id.Parse("DE*ION*PG1"), ChargingPoolIds: [ ChargingPool_Id.Parse("DE*ION*P1") ], Created: Created) ]) ],
+                              EMobilityProviders:       [ new EMobilityProvider(abc, Created: Created),
+                                                          new EMobilityProvider(GDF,
+                                                                                Created:               Created,
+                                                                                ChargingPoolGroups:    [ new ChargingPoolGroup(Partner, ChargingPoolIds: [ P1 ], Created: Created) ],
+                                                                                EVSEGroups:            [ new EVSEGroup(single, EVSEIds: [ E3 ], Created: Created) ],
+                                                                                ChargingTariffOffers:  [ HPCOffer(),
+                                                                                                         new ChargingTariffOffer(ChargingTariffOffer_Id.Parse("gdf-single"),
+                                                                                                                                 ChargingTariff:        new ChargingTariffOfferPrice(Currency.EUR, [ new ChargingTariffElement([ new ChargingPriceComponent(ChargingDimensionTypes.ENERGY, 0.35m, StepSize: 1) ]) ]),
+                                                                                                                                 EVSEGroupIds:          [ single ],
+                                                                                                                                 ChargingPoolGroupIds:  [ ChargingPoolGroup_Id.Parse("DE*ION*PG1"), goneGEF, goneGDF, goneFFE ],
+                                                                                                                                 NotBefore:             DateTimeOffset.Parse("2026-09-01T00:00:00Z"),
+                                                                                                                                 Created:               Created) ]),
+                                                          new EMobilityProvider(tnm, Created: Created) ]).WithKeys();
+
+            // Move S2 (E3) into P1 so both GDF offers cover E3 (came to overlap by operator's change -> Precedes picks gdf-hpc-39 in October).
+            var moved     = Apply(baseNet,
+                                  RoamingNetworkChange.Remove(nameof(ChargingStation), S2.ToString()),
+                                  RoamingNetworkChange.Add   (nameof(ChargingStation), S2.ToString(), new ChargingStation(S2, Created: Created, EVSEs: [ new EVSE(E3, ChargingTariffIds: [ tariffId ], Created: Created) ]).ToJSON(), nameof(ChargingPool), P1.ToString()));
+
+            var history   = RoamingNetworkHistory.Start(moved);
+            var network   = history.Head.RoamingNetwork;
+            var signing   = TestParties.Key(TestParties.Party(network), POIKeyKind.Signing);
+            var identity  = TestParties.Key(TestParties.Party(network), POIKeyKind.Identity);
+
+            var statement    = RoamingNetworkKeyStatement.Create(identity.Private, COSEAlgorithm.ES512, 1, network.Id, network.Operator!.Id, [ identity.Public ], noon.AddHours(-2), noon.AddDays(30));
+            var certificate  = RoamingNetworkSigningKeyCertificate.Create(identity.Private, COSEAlgorithm.ES512, network.Operator!.Id, signing.Public, noon.AddHours(-2));
+
+            Assert.That(history.Commit(network.CreateSignedChangeSet([ RoamingNetworkChange.UpdateProperty(network.Operator!, RoamingNetworkKeyStatement.JSONProperty,          null, statement.ToJSON()),
+                                                                       RoamingNetworkChange.UpdateProperty(network.Operator!, RoamingNetworkSigningKeyCertificate.JSONProperty, null, new JArray(certificate.ToJSON(Embedded: true))) ],
+                                                                     CreatedAt: noon.AddHours(-2))).IsCommitted, Is.True);
+
+            history.AttestationSigners = [ new RoamingNetworkCommitSigner(signing.Private, signing.Public.Id, COSEAlgorithm.ES256, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator) ];
+            Assert.That(history.TryAttest(out _, out var attestError, evening), Is.True, attestError);
+
+            var anchor  = new RoamingNetworkTrustAnchor(network.Id, [ URL.Parse("https://hub.example/poi/RNs/rn1") ], [ identity.Public.Id ]);
+            var eval    = RoamingNetworkTrustContext.Evaluate(anchor, history.Head.RoamingNetwork.Operator!.KeyStatement!, [ identity.Public.Id ], At: evening);
+            Assert.That(eval.Context, Is.Not.Null, eval.VerificationError);
+
+            Assert.That(history.TryGetOfferProof(E1, out var e1GdfProof, out var e1Err, GDF, At: evening), Is.True, e1Err);
+            Assert.That(history.TryGetOfferProof(E3, out var e3GdfProof, out var e3Err, GDF, At: evening), Is.True, e3Err);
+            Assert.That(history.TryGetOfferProof(E1, out var e1FfeProof, out var ffeErr, ffe, At: evening), Is.True, ffeErr);
+
+            Assert.That(VerifiedChargingTariffOffers.TryVerify(eval.Context!, e1GdfProof!, E1.ToString(), out var verifiedE1, out var vErr1, GDF.ToString()),         Is.True, vErr1);
+            Assert.That(VerifiedChargingTariffOffers.TryVerify(anchor,        e3GdfProof!, E3.ToString(), out var verifiedE3, out var vErr3, GDF.ToString(), evening), Is.True, vErr3);
+            Assert.That(VerifiedChargingTariffOffers.TryVerify(anchor,        e1FfeProof!, E1.ToString(), out var verifiedFFE, out var vErrF, ffe.ToString(), evening), Is.True, vErrF);
+
+            // Station proof alone does not give operator.chargingTariffOffers completely -> refused as an offer proof.
+            Assert.That(history.TryGetChargingStationProof(E1, out var stationProof, out _, At: evening), Is.True);
+            Assert.That(VerifiedChargingTariffOffers.TryVerify(anchor, stationProof!, E1.ToString(), out _, out var stationRefusal, At: evening), Is.False);
+
+            // Requesting GDF against a proof built without GDF -> refused (neither given nor proven absent).
+            Assert.That(history.TryGetOfferProof(E1, out var operatorOnlyProof, out _, At: evening), Is.True);
+            Assert.That(VerifiedChargingTariffOffers.TryVerify(anchor, operatorOnlyProof!, E1.ToString(), out _, out var missingProviderRefusal, GDF.ToString(), evening), Is.False);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(verifiedE1!.TimeZone,                                                       Is.EqualTo("Europe/Berlin"));
+                Assert.That(verifiedE1.RegularTariffs.Select(t => t["@id"]!.Value<String>()),           Is.EqualTo(new[] { "DE*GEF*T1" }));
+                Assert.That(verifiedE1.OperatorCoveringOffers.Select(o => o["@id"]!.Value<String>()),   Is.EqualTo(new[] { "gef-night", "gef-summer-2026" }));
+                Assert.That(verifiedE1.OperatorApplicableOffers.Select(o => o["@id"]!.Value<String>()), Is.EqualTo(new[] { "gef-night" }));
+                Assert.That(verifiedE1.ProviderCoveringOffers.Select(o => o["@id"]!.Value<String>()),   Is.EqualTo(new[] { "gdf-hpc-39" }));
+                Assert.That(verifiedE1.ProviderApplicableOffer!["@id"]!.Value<String>(),                Is.EqualTo("gdf-hpc-39"));
+                Assert.That(verifiedE1.ApplicableOffers.Select(o => o["@id"]!.Value<String>()),         Is.EqualTo(new[] { "gef-night", "gdf-hpc-39" }));
+
+                // Precedes at E3: both gdf-hpc-39 (2026-10-01) and gdf-single (2026-09-01) cover E3; gdf-hpc-39 wins at evening.
+                Assert.That(verifiedE3!.ProviderCoveringOffers.Select(o => o["@id"]!.Value<String>()),  Is.EqualTo(new[] { "gdf-hpc-39", "gdf-single" }));
+                Assert.That(verifiedE3.ProviderApplicableOffer!["@id"]!.Value<String>(),                Is.EqualTo("gdf-hpc-39"));
+
+                // DE-FFE is proven absent via bounding leaves DE-ABC, DE-GDF, NL-TNM.
+                Assert.That(verifiedFFE!.Provider,                                                      Is.Null);
+                Assert.That(verifiedFFE.ProviderCoveringOffers,                                         Is.Empty);
+                Assert.That(verifiedFFE.ProviderApplicableOffer,                                        Is.Null);
+
+                Assert.That(stationRefusal,         Does.Contain("does not give the charging tariff offers of the operator 'DE*GEF' completely"));
+                Assert.That(missingProviderRefusal, Does.Contain("neither gives the e-mobility provider 'DE-GDF' nor proves its absence"));
+            }
+
+        }
+
+        #endregion
+
     }
 
     /// <summary>
@@ -1063,6 +1175,63 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                 Assert.That(atAlone.StatusCode,       Is.EqualTo(HttpStatusCode.BadRequest));
                 Assert.That(notTrue.StatusCode,       Is.EqualTo(HttpStatusCode.BadRequest));
                 Assert.That(noTime.StatusCode,        Is.EqualTo(HttpStatusCode.BadRequest));
+            }
+
+        }
+
+        #endregion
+
+        #region Offer_proofs_are_served_below_the_EVSEs()
+
+        [Test]
+        public async Task Offer_proofs_are_served_below_the_EVSEs()
+        {
+
+            var now          = Timestamp.Now;
+            var network      = history!.Head.RoamingNetwork;
+            var signing      = TestParties.Key(TestParties.Party(network), POIKeyKind.Signing);
+            var identity     = TestParties.Key(TestParties.Party(network), POIKeyKind.Identity);
+            var statement    = RoamingNetworkKeyStatement.Create(identity.Private, COSEAlgorithm.ES512, 1, network.Id, network.Operator!.Id, [ identity.Public ], now.AddHours(-1), now.AddDays(30));
+            var certificate  = RoamingNetworkSigningKeyCertificate.Create(identity.Private, COSEAlgorithm.ES512, network.Operator!.Id, signing.Public, now.AddHours(-1));
+
+            Assert.That(history.Commit(network.CreateSignedChangeSet([ RoamingNetworkChange.UpdateProperty(network.Operator!, RoamingNetworkKeyStatement.JSONProperty,          null, statement.ToJSON()),
+                                                                       RoamingNetworkChange.UpdateProperty(network.Operator!, RoamingNetworkSigningKeyCertificate.JSONProperty, null, new JArray(certificate.ToJSON(Embedded: true))) ],
+                                                                     CreatedAt: now.AddHours(-1))).IsCommitted, Is.True);
+
+            history.AttestationSigners = [ new RoamingNetworkCommitSigner(signing.Private, signing.Public.Id, COSEAlgorithm.ES256, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator) ];
+            Assert.That(history.TryAttest(out _, out var attestError, now), Is.True, attestError);
+
+            var anchor = new RoamingNetworkTrustAnchor(network.Id, [ URL.Parse("https://hub.example/poi/RNs/rn1") ], [ identity.Public.Id ]);
+
+            var (shortResp,    shortJSON)    = await Get("RNs/rn1/EVSEs/DE*GEF*E1*1/offerProof?eMobilityProviderId=DE-GDF");
+            var (nestedResp,   nestedJSON)   = await Get(EVSE + "/offerProof");
+            var (absentResp,   absentJSON)   = await Get("RNs/rn1/EVSEs/DE*GEF*E1*1/offerProof?eMobilityProviderId=DE-XYZ");
+            var (badProvider,  _)            = await Get("RNs/rn1/EVSEs/DE*GEF*E1*1/offerProof?eMobilityProviderId=not-a-provider");
+            var (badHash,      _)            = await Get("RNs/rn1/EVSEs/DE*GEF*E1*1/offerProof?hashAlgorithm=sha512");
+            var (unknownEVSE,  _)            = await Get("RNs/rn1/EVSEs/DE*GEF*E9*9/offerProof");
+
+            Assert.That(RoamingNetworkProof.TryParse((JObject) shortJSON!,  out var shortProof,  out var pErr1), Is.True, pErr1);
+            Assert.That(RoamingNetworkProof.TryParse((JObject) nestedJSON!, out var nestedProof, out var pErr2), Is.True, pErr2);
+            Assert.That(RoamingNetworkProof.TryParse((JObject) absentJSON!, out var absentProof, out var pErr3), Is.True, pErr3);
+
+            Assert.That(VerifiedChargingTariffOffers.TryVerify(anchor, shortProof!,  "DE*GEF*E1*1", out var verifiedShort,  out var vErr1, "DE-GDF", now), Is.True, vErr1);
+            Assert.That(VerifiedChargingTariffOffers.TryVerify(anchor, nestedProof!, "DE*GEF*E1*1", out var verifiedNested, out var vErr2, null,     now), Is.True, vErr2);
+            Assert.That(VerifiedChargingTariffOffers.TryVerify(anchor, absentProof!, "DE*GEF*E1*1", out var verifiedAbsent, out var vErr3, "DE-XYZ", now), Is.True, vErr3);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(shortResp.StatusCode,                                                       Is.EqualTo(HttpStatusCode.OK));
+                Assert.That(nestedResp.StatusCode,                                                      Is.EqualTo(HttpStatusCode.OK));
+                Assert.That(absentResp.StatusCode,                                                      Is.EqualTo(HttpStatusCode.OK));
+                Assert.That(badProvider.StatusCode,                                                     Is.EqualTo(HttpStatusCode.BadRequest));
+                Assert.That(badHash.StatusCode,                                                         Is.EqualTo(HttpStatusCode.BadRequest));
+                Assert.That(unknownEVSE.StatusCode,                                                     Is.EqualTo(HttpStatusCode.NotFound));
+
+                Assert.That(verifiedShort!.OperatorCoveringOffers.Select(o => o["@id"]!.Value<String>()), Is.EqualTo(new[] { "gef-night", "gef-summer-2026" }));
+                Assert.That(verifiedShort.ProviderCoveringOffers.Select(o => o["@id"]!.Value<String>()),  Is.EqualTo(new[] { "gdf-hpc-39" }));
+                Assert.That(verifiedNested!.ProviderCoveringOffers,                                       Is.Empty);
+                Assert.That(verifiedAbsent!.Provider,                                                     Is.Null);
+                Assert.That(verifiedAbsent.ProviderCoveringOffers,                                        Is.Empty);
             }
 
         }

@@ -504,6 +504,350 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region TryGetOfferProof(EVSEId, out Proof, out ErrorResponse, EMobilityProviderId = null, CommitId = null, Revision = null, Attestations = null)
+
+        /// <summary>
+        /// Try to make the offer proof of the given EVSE, optionally including the offers of an e-mobility provider
+        /// (SPECIFICATION.md, sections 8.4 and 14.7): the roaming network pruned, giving completely its own properties with its
+        /// operator and keys, the EVSE's operator and pool skeletons, the station with its EVSEs and their charging tariffs, all
+        /// charging tariff offers of the operator (and of the requested provider, when in the network), the groups those offers
+        /// name where they exist, complete group arrays where weak references name missing groups of present parties, and
+        /// bounding provider leaves where the requested provider or a missing group's provider prefix is not in the network.
+        /// </summary>
+        /// <param name="EVSEId">The identification of an EVSE.</param>
+        /// <param name="Proof">The offer proof.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        /// <param name="EMobilityProviderId">An optional e-mobility provider whose offers at the EVSE are proved as well.</param>
+        /// <param name="CommitId">The commit of the version, if known.</param>
+        /// <param name="Revision">The revision of the commit, if known.</param>
+        /// <param name="Attestations">The attestations of the version to embed.</param>
+        public Boolean TryGetOfferProof(EVSE_Id                                           EVSEId,
+                                        [NotNullWhen(true)]  out RoamingNetworkProof?     Proof,
+                                        [NotNullWhen(false)] out String?                  ErrorResponse,
+                                        EMobilityProvider_Id?                             EMobilityProviderId   = null,
+                                        RoamingNetworkCommit_Id?                          CommitId              = null,
+                                        UInt64?                                           Revision              = null,
+                                        IEnumerable<RoamingNetworkAttestation>?           Attestations          = null)
+        {
+
+            Proof = null;
+
+            #region The EVSE, its charging station, charging pool and operator
+
+            if (!RoamingNetwork.TryGetChargingStationOperatorById(EVSEId.OperatorId, out var chargingStationOperator) ||
+                !chargingStationOperator.TryGetEVSE(EVSEId, out _))
+            {
+                ErrorResponse = $"The EVSE '{EVSEId}' is unknown in the roaming network '{RoamingNetwork.Id}'!";
+                return false;
+            }
+
+            var chargingPool   = chargingStationOperator.ChargingPools.First(pool => pool.ChargingStations.Any(station => station.EVSEs.Contains(EVSEId)));
+            var effectivePool  = members.ChargingPools.TryGetValue(chargingStationOperator.Id, out var effectivePools) &&
+                                 effectivePools.TryGetValue(chargingPool.Id, out var effective)
+                                     ? effective
+                                     : chargingPool;
+
+            var operatorIndex    = RoamingNetwork.ChargingStationOperators.Ids.IndexOf(chargingStationOperator.Id);
+            var poolIndex        = chargingStationOperator.ChargingPools.Ids.IndexOf(chargingPool.Id);
+            var stationIndex     = effectivePool.ChargingStations.Select((station, index) => (station, index)).First(item => item.station.EVSEs.Contains(EVSEId)).index;
+            var chargingStation  = effectivePool.ChargingStations[stationIndex];
+            var operatorNode     = Root.Arrays[POI.RoamingNetwork.PropertyKeys.ChargingStationOperators].Children![operatorIndex];
+
+            #endregion
+
+            #region The charging pool and charging station
+
+            var poolJSON = effectivePool.ToJSON(Embedded: true);
+
+            if (!POIEffectiveTree.TryDigest(poolJSON, ChargingStationOperator.PropertyKeys.ChargingPools, HashAlgorithm, 1, ChargingStationOperator.PropertyKeys.ChargingPools, out var poolDigest, out var poolNode, out ErrorResponse))
+                return false;
+
+            if (!poolDigest.AsSpan().SequenceEqual(operatorNode.Arrays[ChargingStationOperator.PropertyKeys.ChargingPools].LeafHashes[poolIndex]))
+            {
+                ErrorResponse = $"The charging pool '{chargingPool.Id}' is not the one of the tree!";
+                return false;
+            }
+
+            poolJSON[ChargingPool.PropertyKeys.ChargingStations] = Partial(poolNode!.Arrays[ChargingPool.PropertyKeys.ChargingStations],
+                                                                           [ (stationIndex, chargingStation.ToJSON(Embedded: true)) ]);
+
+            #endregion
+
+            #region The operator: its skeleton, pool, regular tariffs and complete chargingTariffOffers
+
+            var operatorJSON = (JObject) operatorNode.Skeleton.DeepClone();
+
+            operatorJSON[ChargingStationOperator.PropertyKeys.ChargingPools] = Partial(operatorNode.Arrays[ChargingStationOperator.PropertyKeys.ChargingPools],
+                                                                                       [ (poolIndex, poolJSON) ]);
+
+            var effectiveTariffs = members.ChargingTariffs.TryGetValue(chargingStationOperator.Id, out var tariffs) ? tariffs : null;
+
+            SetPartial(operatorJSON,
+                       operatorNode,
+                       ChargingStationOperator.PropertyKeys.ChargingTariffs,
+                       chargingStation.EVSEs.SelectMany(evse => evse.ChargingTariffIds).Distinct().
+                           Select(tariffId => chargingStationOperator.ChargingTariffs.Ids.IndexOf(tariffId)).
+                           Where (index    => index >= 0).
+                           Select(index    => (index, (effectiveTariffs is not null && effectiveTariffs.TryGetValue(chargingStationOperator.ChargingTariffs[index].Id, out var effectiveTariff)
+                                                            ? effectiveTariff
+                                                            : chargingStationOperator.ChargingTariffs[index]).ToJSON(Embedded: true))));
+
+            if (chargingStationOperator.ChargingTariffOffers.Count > 0)
+                operatorJSON[ChargingStationOperator.PropertyKeys.ChargingTariffOffers] = new JArray(chargingStationOperator.ChargingTariffOffers.Select(offer => offer.ToJSON(Embedded: true)));
+
+            #endregion
+
+            #region Groups named by the operator's and requested provider's offers, and provider absence bounds
+
+            var requestedProvider        = EMobilityProviderId.HasValue && RoamingNetwork.TryGetEMobilityProviderById(EMobilityProviderId.Value, out var foundProvider)
+                                               ? foundProvider
+                                               : null;
+
+            var csoGroupLeaves           = new Dictionary<ChargingStationOperator_Id, Dictionary<String, List<(Int32 Index, JObject Entity)>>>();
+            var empGroupLeaves           = new Dictionary<EMobilityProvider_Id,       Dictionary<String, List<(Int32 Index, JObject Entity)>>>();
+            var operatorCompleteGroups   = new HashSet<String>(StringComparer.Ordinal);
+            var empCompleteGroups        = new Dictionary<EMobilityProvider_Id,       HashSet<String>>();
+            var absentProviderPrefixes   = new HashSet<ChargingStationOperator_Id>();
+
+            void AddGroupLeaf<TPartyId>(Dictionary<TPartyId, Dictionary<String, List<(Int32 Index, JObject Entity)>>>  Target,
+                                        TPartyId                                                                        PartyId,
+                                        String                                                                          ChildArray,
+                                        Int32                                                                           Index,
+                                        JObject                                                                         Entity)
+                where TPartyId : notnull
+            {
+                if (!Target.TryGetValue(PartyId, out var byKind))
+                    Target[PartyId] = byKind = new Dictionary<String, List<(Int32, JObject)>>(StringComparer.Ordinal);
+                if (!byKind.TryGetValue(ChildArray, out var list))
+                    byKind[ChildArray] = list = [];
+                list.Add((Index, Entity));
+            }
+
+            void ResolveGroup<TGroupId, TGroup>(TGroupId                                                        GroupId,
+                                                ChargingStationOperator_Id                                      Prefix,
+                                                String                                                          ChildArray,
+                                                Func<ChargingStationOperator, POICollection<TGroupId, TGroup>>  CSOCollection,
+                                                Func<EMobilityProvider,       POICollection<TGroupId, TGroup>>  EMPCollection,
+                                                Func<TGroup, JObject>                                           ToJSON)
+                where TGroupId : notnull
+                where TGroup   : class
+            {
+
+                if (RoamingNetwork.TryGetChargingStationOperatorById(Prefix, out var groupCSO))
+                {
+                    var csoGroups = CSOCollection(groupCSO);
+                    var index     = csoGroups.Ids.IndexOf(GroupId);
+                    if (index >= 0)
+                    {
+                        AddGroupLeaf(csoGroupLeaves, groupCSO.Id, ChildArray, index, ToJSON(csoGroups[index]));
+                        return;
+                    }
+                }
+
+                if (EMobilityProvider_Id.TryParse(Prefix.ToString(), out var empId) &&
+                    RoamingNetwork.TryGetEMobilityProviderById(empId, out var groupEMP))
+                {
+                    var empGroups = EMPCollection(groupEMP);
+                    var index     = empGroups.Ids.IndexOf(GroupId);
+                    if (index >= 0)
+                    {
+                        AddGroupLeaf(empGroupLeaves, groupEMP.Id, ChildArray, index, ToJSON(empGroups[index]));
+                        return;
+                    }
+                }
+
+                // Dangling weak reference: prove absence on the EVSE's operator (if same prefix) and on any provider of this prefix.
+                if (Prefix == chargingStationOperator.Id)
+                    operatorCompleteGroups.Add(ChildArray);
+
+                if (EMobilityProvider_Id.TryParse(Prefix.ToString(), out var missingEmpId) &&
+                    RoamingNetwork.TryGetEMobilityProviderById(missingEmpId, out var existingEMP))
+                {
+                    if (!empCompleteGroups.TryGetValue(existingEMP.Id, out var kinds))
+                        empCompleteGroups[existingEMP.Id] = kinds = new HashSet<String>(StringComparer.Ordinal);
+                    kinds.Add(ChildArray);
+                }
+                else
+                {
+                    absentProviderPrefixes.Add(Prefix);
+                }
+
+            }
+
+            foreach (var offer in chargingStationOperator.ChargingTariffOffers.Concat(requestedProvider is not null ? (IEnumerable<ChargingTariffOffer>) requestedProvider.ChargingTariffOffers : []))
+            {
+
+                foreach (var groupId in offer.EVSEGroupIds)
+                    ResolveGroup(groupId, groupId.OperatorId, ChargingStationOperator.PropertyKeys.EVSEGroups,
+                                 cso => cso.EVSEGroups, emp => emp.EVSEGroups, group => group.ToJSON(Embedded: true));
+
+                foreach (var groupId in offer.ChargingStationGroupIds)
+                    ResolveGroup(groupId, groupId.OperatorId, ChargingStationOperator.PropertyKeys.ChargingStationGroups,
+                                 cso => cso.ChargingStationGroups, emp => emp.ChargingStationGroups, group => group.ToJSON(Embedded: true));
+
+                foreach (var groupId in offer.ChargingPoolGroupIds)
+                    ResolveGroup(groupId, groupId.OperatorId, ChargingStationOperator.PropertyKeys.ChargingPoolGroups,
+                                 cso => cso.ChargingPoolGroups, emp => emp.ChargingPoolGroups, group => group.ToJSON(Embedded: true));
+
+            }
+
+            if (EMobilityProviderId.HasValue && requestedProvider is null)
+                absentProviderPrefixes.Add(ChargingStationOperator_Id.Parse($"{EMobilityProviderId.Value.CountryCode.Alpha2Code.ToUpperInvariant()}*{EMobilityProviderId.Value.Suffix.ToUpperInvariant()}"));
+
+            void ApplyGroupArrays(JObject                                                          PartyJSON,
+                                  POITreeNode                                                      PartyNode,
+                                  HashSet<String>?                                                 CompleteKinds,
+                                  Dictionary<String, List<(Int32 Index, JObject Entity)>>?         PartialLeaves,
+                                  (String ChildArray, Func<IEnumerable<JObject>> AllEntities)[]    GroupKinds)
+            {
+                foreach (var (childArray, allEntities) in GroupKinds)
+                {
+                    if (CompleteKinds?.Contains(childArray) == true)
+                    {
+                        var all = allEntities().ToArray();
+                        if (all.Length > 0)
+                            PartyJSON[childArray] = new JArray(all);
+                    }
+                    else if (PartialLeaves is not null && PartialLeaves.TryGetValue(childArray, out var leaves))
+                    {
+                        SetPartial(PartyJSON, PartyNode, childArray, leaves);
+                    }
+                }
+            }
+
+            ApplyGroupArrays(operatorJSON,
+                             operatorNode,
+                             operatorCompleteGroups,
+                             csoGroupLeaves.GetValueOrDefault(chargingStationOperator.Id),
+                             [ (ChargingStationOperator.PropertyKeys.EVSEGroups,             () => chargingStationOperator.EVSEGroups.           Select(g => g.ToJSON(Embedded: true))),
+                               (ChargingStationOperator.PropertyKeys.ChargingStationGroups,  () => chargingStationOperator.ChargingStationGroups.Select(g => g.ToJSON(Embedded: true))),
+                               (ChargingStationOperator.PropertyKeys.ChargingPoolGroups,     () => chargingStationOperator.ChargingPoolGroups.   Select(g => g.ToJSON(Embedded: true))) ]);
+
+            var operatorLeaves = new List<(Int32 Index, JObject Entity)> { (operatorIndex, operatorJSON) };
+
+            foreach (var (otherCSOId, partialGroups) in csoGroupLeaves)
+            {
+                if (otherCSOId == chargingStationOperator.Id)
+                    continue;
+
+                var otherIndex = RoamingNetwork.ChargingStationOperators.Ids.IndexOf(otherCSOId);
+                var otherNode  = Root.Arrays[POI.RoamingNetwork.PropertyKeys.ChargingStationOperators].Children![otherIndex];
+                var otherJSON  = (JObject) otherNode.Skeleton.DeepClone();
+
+                foreach (var (childArray, leaves) in partialGroups)
+                    SetPartial(otherJSON, otherNode, childArray, leaves);
+
+                operatorLeaves.Add((otherIndex, otherJSON));
+            }
+
+            var networkJSON = (JObject) Root.Skeleton.DeepClone();
+
+            networkJSON[POI.RoamingNetwork.PropertyKeys.ChargingStationOperators] = Partial(Root.Arrays[POI.RoamingNetwork.PropertyKeys.ChargingStationOperators],
+                                                                                            operatorLeaves);
+
+            var includedProviderIndices = new HashSet<Int32>();
+
+            if (requestedProvider is not null)
+                includedProviderIndices.Add(RoamingNetwork.EMobilityProviders.Ids.IndexOf(requestedProvider.Id));
+
+            foreach (var empId in empGroupLeaves.Keys.Concat(empCompleteGroups.Keys))
+                includedProviderIndices.Add(RoamingNetwork.EMobilityProviders.Ids.IndexOf(empId));
+
+            if (absentProviderPrefixes.Count > 0 && RoamingNetwork.EMobilityProviders.Count > 0)
+            {
+
+                var providerIdTexts = RoamingNetwork.EMobilityProviders.Select(provider => provider.Id.ToString()).ToArray();
+
+                foreach (var prefix in absentProviderPrefixes)
+                {
+
+                    var text = prefix.ToString();
+                    var cc   = text[..2];
+                    var ppp  = text[3..];
+
+                    foreach (var spelling in new[] { $"{cc}*{ppp}", $"{cc}-{ppp}", $"{cc}{ppp}" })
+                    {
+
+                        var pos = 0;
+                        while (pos < providerIdTexts.Length && String.CompareOrdinal(providerIdTexts[pos], spelling) < 0)
+                            pos++;
+
+                        if (pos == 0)
+                            includedProviderIndices.Add(0);
+                        else if (pos == providerIdTexts.Length)
+                            includedProviderIndices.Add(providerIdTexts.Length - 1);
+                        else
+                        {
+                            includedProviderIndices.Add(pos - 1);
+                            includedProviderIndices.Add(pos);
+                        }
+
+                    }
+
+                }
+
+            }
+
+            if (includedProviderIndices.Count > 0)
+            {
+
+                var providerLeaves = new List<(Int32 Index, JObject Entity)>();
+
+                foreach (var providerIndex in includedProviderIndices.Order())
+                {
+
+                    var provider      = RoamingNetwork.EMobilityProviders[providerIndex];
+                    var providerNode  = Root.Arrays[POI.RoamingNetwork.PropertyKeys.EMobilityProviders].Children![providerIndex];
+                    var providerJSON  = (JObject) providerNode.Skeleton.DeepClone();
+
+                    if (requestedProvider is not null && provider.Id == requestedProvider.Id && provider.ChargingTariffOffers.Count > 0)
+                        providerJSON[EMobilityProvider.PropertyKeys.ChargingTariffOffers] = new JArray(provider.ChargingTariffOffers.Select(offer => offer.ToJSON(Embedded: true)));
+
+                    ApplyGroupArrays(providerJSON,
+                                     providerNode,
+                                     empCompleteGroups.GetValueOrDefault(provider.Id),
+                                     empGroupLeaves.   GetValueOrDefault(provider.Id),
+                                     [ (EMobilityProvider.PropertyKeys.EVSEGroups,             () => provider.EVSEGroups.           Select(g => g.ToJSON(Embedded: true))),
+                                       (EMobilityProvider.PropertyKeys.ChargingStationGroups,  () => provider.ChargingStationGroups.Select(g => g.ToJSON(Embedded: true))),
+                                       (EMobilityProvider.PropertyKeys.ChargingPoolGroups,     () => provider.ChargingPoolGroups.   Select(g => g.ToJSON(Embedded: true))) ]);
+
+                    providerLeaves.Add((providerIndex, providerJSON));
+
+                }
+
+                networkJSON[POI.RoamingNetwork.PropertyKeys.EMobilityProviders] = Partial(Root.Arrays[POI.RoamingNetwork.PropertyKeys.EMobilityProviders],
+                                                                                          providerLeaves);
+
+            }
+
+            #endregion
+
+            #region It leads to the root, as it must
+
+            if (!POIEffectiveTree.TryDigest((JObject) networkJSON.DeepClone(), POIEffectiveTree.RoamingNetworkKind, HashAlgorithm, out var digest, out ErrorResponse))
+                return false;
+
+            if (!digest.AsSpan().SequenceEqual(Root.Digest))
+            {
+                ErrorResponse = $"The offer proof of the EVSE '{EVSEId}' does not lead to the root of the tree!";
+                return false;
+            }
+
+            #endregion
+
+            Proof          = new RoamingNetworkProof(HashAlgorithm,
+                                                     networkJSON,
+                                                     CommitId,
+                                                     Revision,
+                                                     [ .. (Attestations ?? []).Where(attestation => attestation.ETag.Equals(ETag)) ]);
+
+            ErrorResponse  = null;
+            return true;
+
+        }
+
+        #endregion
+
 
         #region (private) Partial(Array, Leaves)
 

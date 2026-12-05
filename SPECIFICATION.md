@@ -1178,6 +1178,32 @@ each and 50 tariffs, a station proof has about 13 + 18 + 2 + 2 × 6 audit path h
 32-byte digests, plus the skeletons of the network, the operator and the pool and the complete station,
 tariffs, manufacturer and software: some 15 to 25 KB of JSON, less in CBOR.
 
+An **offer proof** of an EVSE `EVSE_Id`, optionally for an e-mobility provider `EMobilityProvider_Id`, is a
+proof (`proof/v1`) of the same tree giving:
+
+- the roaming network's own properties, with its roaming network operator and its keys;
+- the skeletons of the EVSE's operator and effective charging pool (including its runtime `timeZone`), the
+  effective charging station with its effective `EVSEs` complete, the effective `chargingTariffs` its EVSEs
+  name, `chargingTariffOffers` of the operator **complete** (or absent when none), and in `EVSEGroups`,
+  `chargingStationGroups` and `chargingPoolGroups` every group of the operator an offer in the proof names
+  (or that group array **complete** whenever a provider's offer names a group with the operator's prefix that
+  the operator does not have);
+- when `eMobilityProviderId` is requested and in `eMobilityProviders`: that provider's skeleton with its
+  `chargingTariffOffers` **complete** (or absent when none), each of its groups named by its offers in its
+  `EVSEGroups`, `chargingStationGroups` and `chargingPoolGroups` (or **complete** whenever one of its offers
+  names a group with its own prefix that it does not have), and for any group `groupId` of another prefix `X`
+  one of its offers names: the party holding `groupId` with `groupId` in its partial group array where it
+  exists, else the provider `Q` of prefix `X` with that group array **complete** where `Q` exists, else
+  bounding leaves in `eMobilityProviders` proving no provider of prefix `X` exists;
+- when `eMobilityProviderId` is requested and not in `eMobilityProviders`: `eMobilityProviders` complete
+  (absent when empty) or bounding leaves (`@index` `0`, `@size - 1`, or adjacent `i` and `i + 1`) around each
+  of the three canonical spellings `"CC*PPP"`, `"CC-PPP"` and `"CCPPP"`, proving no such provider exists.
+
+All other child arrays are pruned. POI_API serves it as `GET ~/RNs/{RN_Id}/EVSEs/{EVSE_Id}/offerProof` and
+`GET ~/RNs/{RN_Id}/CSOs/{CSO_Id}/CPs/{CP_Id}/CSs/{CS_Id}/EVSEs/{EVSE_Id}/offerProof`, with optional
+`?eMobilityProviderId=` and `?hashAlgorithm=`, and over the WebSocket as
+`offerProof {EVSEId, eMobilityProviderId?, hashAlgorithm?}` (verification in 14.7).
+
 ### 8.5 Attestations
 
 An **attestation** states that a version is the one its signer has, at a point in time, with the
@@ -1418,7 +1444,8 @@ Section 6 has an example.
    for preconditions and owners, the same way. The station proof does not need it.
 7. **CBOR skeletons:** whether the tree also hashes deterministic CBOR skeletons, for clients that read
    CBOR only.
-8. **Offers:** a station proof gives no charging tariff offers (9.5, point 2).
+8. **Offers:** a station proof gives no charging tariff offers; an offer proof (8.4, 14.7) proves the offers of
+   the EVSE's operator and of an optional e-mobility provider.
 9. **Key statements kept:** the key statements one after the other (8.6) are those of the commits a history still
    holds. Whether a history keeps all of them, also after it dropped the commits stating them (10.6) and across
    epochs (section 11), or names the archive segments holding them, is open; section 13.3 specifies compact
@@ -1616,8 +1643,8 @@ EVSEs throughout.
   `notAfter`, unless its owner sets `exhausted` before, e.g. when its budget is used up. It becomes
   `active` and `expired` without being set: a server tells of these changes at their times as of every
   other status, so that subscribers and peers learn of them; an offer new in a version is told by it.
-- **Effective content:** offers are content, child arrays of their owners (8.2), but they change no
-  effective member, and a station proof (8.4) gives none (9.5).
+- **Effective content:** offers are content, child arrays of their owners (8.2), proved by an offer proof
+  (8.4, 14.7); they change no effective member, and a station proof gives none.
 - **Publishers** (informative): OCPI knows no offers. An operator's active offer without
   `maxSessionsPerContract` can be published as tariffs taking the place of the regular ones while it is
   valid (to the providers it names, where it names some), a discount as the regular tariff with the
@@ -1630,9 +1657,9 @@ EVSEs throughout.
 1. **Templates of others:** e.g. the templates of a charging station manufacturer for its models,
    named by charging stations of many operators. A member takes them by naming them, but their owner
    would then change what the member takes, unless the member names them with their ETag.
-2. **Proofs of offers:** a station proof stays scoped to static tariffs; a dedicated offer proof endpoint
-   (e.g. `~/RNs/{RN_Id}/EVSEs/{EVSE_Id}/offerProof`) could give the offers covering an EVSE together with a
-   proof that no other higher-precedence offer does, e.g. over the offers and group memberships of the party.
+2. **Runtime exhaustion of offers:** an offer proof (8.4, 14.7) proves the offers in the content and which of
+   them cover and apply by their times at an EVSE; whether an owner set an offer `exhausted` early at runtime
+   (9.4) is status, not content (8.8, point 4).
 3. **Groups of other parties:** grid operators, parking operators or a funding authority, which is no
    party of the network yet, might collect EVSEs of operators as providers do (9.3).
 4. **Removing what a template gives:** arrays are united; a member can not drop a connector or a brand
@@ -2274,11 +2301,11 @@ equivalent endpoint spellings identify one policy.
 
 ## 14. Session, meter and price publication verification
 
-Sections 8, 10 and 12 specify how a roaming network proves a charging station, its commits and its price
-statements. This section specifies the envelopes and verification rules by which a verifier - such as
-transparency software or a driver's app - binds measurement keys (14.1, 14.2), CPO document keys (14.3),
-session prices (14.4, 14.5) and independent pre-start price publication receipts (14.6) to a concrete
-charging session.
+Sections 8, 10 and 12 specify how a roaming network proves a charging station, its commits, its offers and
+its price statements. This section specifies the envelopes and verification rules by which a verifier - such
+as transparency software or a driver's app - binds measurement keys (14.1, 14.2), CPO document keys (14.3),
+session prices (14.4, 14.5), independent pre-start price publication receipts (14.6) and charging tariff
+offers (14.7) to a concrete charging session or EVSE.
 
 ### 14.1 Meter-key binding
 
@@ -2547,12 +2574,57 @@ chargingStarted, now }` (`chargingStarted` ≤ `now`, at most `64` receipts):
   `"counted"`, else `"invalid"` when any receipt is `"invalid"`, else `"not-proven"` (`timeBasis:
   "trusted-witness-clocks-versus-signed-start"`, `actualStartTime: "not-independently-proven"`).
 
-### 14.7 Open points
+### 14.7 Charging tariff offer verification
+
+Given a `TrustAnchor` or `TrustContext` (`basis`), an offer proof (8.4) and `{ evseId, eMobilityProviderId?,
+at? }`, `verifyChargingTariffOffers` (`VerifiedChargingTariffOffers.TryVerify` of WWCP_POI3) verifies both
+which offers cover `evseId` and that no higher-precedence or additional offer of the queried party was
+withheld:
+
+- `evseId` MUST parse as an `EVSE_Id`, and `eMobilityProviderId`, if given, as an `EMobilityProvider_Id`. The
+  proof MUST verify against `basis` at `at` (`basis.evaluatedAt` for a `TrustContext`, `at ?? now` for a
+  `TrustAnchor`).
+- In `proof.roamingNetwork`, exactly one charging station with `EVSEs` complete MUST contain an EVSE matching
+  `evseId` under its operator (`operatorId == evseId.operatorId`). If its charging pool names a `timeZone`,
+  the reader MUST resolve it as a region IANA time zone (9.4; refusing unknown or invalid names rather than
+  falling back to UTC); without one, `UTC` applies. Every `chargingTariffId` of the proven EVSE MUST be given
+  in `operator.chargingTariffs`.
+- **Completeness of operator offers:** `GivesCompletely(operator, "chargingTariffOffers")` MUST hold on the
+  raw proof node, every offer in it MUST parse as an operator offer naming no other operator, no two offers
+  covering `evseId` MAY overlap in `timeZone` (9.4), and every group ID named by an offer of the operator MUST
+  be given in the operator's `EVSEGroups`, `chargingStationGroups` or `chargingPoolGroups`.
+- **Completeness of provider offers and weak group references:** every party and group given in the proof MUST
+  carry a valid identification in strictly ascending ordinal `@id` order within its array, with group prefixes
+  matching their owner (and operator group members belonging to that operator). When `eMobilityProviderId` is
+  given:
+  - if no entry in `eMobilityProviders` matches `eMobilityProviderId`, the proof MUST prove its absence:
+    either `GivesCompletely(roamingNetwork, "eMobilityProviders")` holds, or `eMobilityProviders` is partial
+    and for each of the three canonical spellings `s` in `["CC*PPP", "CC-PPP", "CCPPP"]` its `@leaves` contain
+    `@index == 0` with `s < leaf.id`, `@index == @size - 1` with `leaf.id < s`, or adjacent `@index` `i` and
+    `i + 1` with `leaf_i.id < s < leaf_{i+1}.id`;
+  - if a matching `provider` is given, `GivesCompletely(provider, "chargingTariffOffers")` MUST hold, every
+    offer in it MUST parse as a provider offer (naming neither `sessions` nor `eMobilityProviderIds`), and for
+    every group ID `g` (of kind `K` and party prefix `X`) named by any offer of `provider`: either `g` is
+    given as a group in the proof (which uniquely determines its members, 9.3), or its absence from every
+    party whose group could cover `evseId` is proven - where `X == operatorId`, `GivesCompletely(operator, K)`
+    MUST hold without `g`, and on `eMobilityProviders`, either a provider `Q` of prefix `X` is given with
+    `GivesCompletely(Q, K)` without `g`, or no provider of prefix `X` exists by the bounding-leaf rule above.
+- **Covering and applicable offers at `at`:** an offer covers `evseId` as in 9.4 (naming `operatorId`, or a
+  proven group containing `evseId`, `chargingStationId` or `chargingPoolId`; groups proven absent are left
+  out), and applies at `at` when `notBefore` ≤ `at` ≤ `notAfter` and `IsOpenAt(at, timeZone)` holds. All
+  covering offers of the operator that apply at `at` are returned in ordinal `@id` order
+  (`operatorApplicableOffers`); of the provider's covering offers that apply at `at`, the single winner under
+  `Precedes` (later `notBefore`, then ordinally lower `@id`, 9.4) is returned as `providerApplicableOffer`
+  (`applicableOffers` concatenating both, `exhaustionStatus: "not-proven"`, `sessionEligibility:
+  "not-proven"`).
+
+### 14.8 Open points
 
 1. **Measurement keys beyond P-256 and EVSE meters:** station-level measurement signers, curves beyond
    `prime256v1`, `EDL40` and manufacturer certificate chains (8.8, point 1) need explicit binding profiles.
-2. **Tariff evaluation and offers:** deterministic session-amount calculation with `restrictions`, `stepSize`
-   rounding and `vat`, and proofs for `ChargingTariffOffer` (9.5, point 2).
+2. **Tariff and offer evaluation:** deterministic session-amount calculation with `restrictions`, `stepSize`
+   rounding, `vat` and offer `discount`s, and runtime statements of early offer `exhausted` status (9.5,
+   point 2).
 3. **Customer consent receipts:** privacy-preserving evidence that the driver accepted the specific offer
    before charging started.
 4. **Witness discovery and actual time:** signed witness directories (10.7, point 2) and independently

@@ -164,6 +164,11 @@ The status is not content: a budget used up changes no version, and is sent to p
 - `?applicable=true` leaves out all but the offers that [apply](#which-offers-apply) at one of its EVSEs now;
   `&at=2026-10-12T20:00:00Z` at another time. `at` without `applicable=true`, another value of `applicable`, or a
   time that is none, is refused (`400`).
+- `GET ~/RNs/{RN_Id}/EVSEs/{EVSE_Id}/offerProof` and
+  `GET ~/RNs/{RN_Id}/CSOs/{CSO_Id}/CPs/{CP_Id}/CSs/{CS_Id}/EVSEs/{EVSE_Id}/offerProof` (with optional
+  `?eMobilityProviderId=` and `?hashAlgorithm=`; WebSocket `offerProof { EVSEId, eMobilityProviderId?, hashAlgorithm? }`)
+  serve a signed hash-tree proof (`proof/v1`) of the offers of the EVSE's operator and of the optional provider
+  ([SPECIFICATION §§8.4, 14.7](../SPECIFICATION.md#84-proofs)).
 - An EVSE, charging station or charging pool itself does not change: the offers are not part of what it is at runtime.
 
 
@@ -237,5 +242,5 @@ sites, from October:
 
 ## Open points
 
-Proofs of offers, and groups of other parties than providers: see
+Runtime exhaustion statements for offers, and groups of other parties than providers: see
 [SPECIFICATION §9.5](../SPECIFICATION.md#95-open-points).

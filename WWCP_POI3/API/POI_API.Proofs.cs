@@ -203,6 +203,24 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             #endregion
 
+            #region GET ~/RNs/{RN_Id}/CSOs/{CSO_Id}/CPs/{CP_Id}/CSs/{CS_Id}/EVSEs/{EVSE_Id}/offerProof
+
+            AddEntityHandlers(chargingStationPath + "/EVSEs/{evseId}/offerProof",
+                              request => TryGetRequestedEVSE(request, out var evse, out var errorResponse)
+                                             ? OfferProofResponse(request, evse.Id)
+                                             : errorResponse);
+
+            #endregion
+
+            #region GET ~/RNs/{RN_Id}/EVSEs/{EVSE_Id}/offerProof
+
+            AddEntityHandlers(roamingNetworkPath + "/EVSEs/{id}/offerProof",
+                              request => EVSE_Id.TryParse(request.ParsedURLParameters.ElementAtOrDefault(1) ?? "", out var evseId)
+                                             ? OfferProofResponse(request, evseId)
+                                             : EntityErrorResponse(request, HTTPStatusCode.BadRequest, "Invalid EVSE identification!"));
+
+            #endregion
+
         }
 
         #endregion
@@ -267,6 +285,75 @@ namespace cloud.charging.open.protocols.WWCP.POI
             return ChargingStationId.HasValue
                        ? tree.TryGetChargingStationProof(ChargingStationId.Value, out Proof, out ErrorResponse)
                        : tree.TryGetChargingStationProof(EVSEId!.Value,           out Proof, out ErrorResponse);
+
+        }
+
+        #endregion
+
+        #region (private) OfferProofResponse(Request, EVSEId)
+
+        /// <summary>
+        /// The offer proof of the given EVSE of the requested roaming network, optionally including the offers of an
+        /// e-mobility provider (?eMobilityProviderId=), with the tree of the hash algorithm the request names, in JSON or in
+        /// CBOR.
+        /// </summary>
+        private HTTPResponse OfferProofResponse(HTTPRequest  Request,
+                                                EVSE_Id      EVSEId)
+        {
+
+            if (!TryGetRequestedRoamingNetwork(Request, out var roamingNetwork, out var errorResponse))
+                return errorResponse;
+
+            EMobilityProvider_Id? providerId = null;
+
+            if (Request.QueryString.GetString(PropertyKeys.EMobilityProviderId) is String providerText)
+            {
+
+                if (!EMobilityProvider_Id.TryParse(providerText, out var parsedProviderId))
+                    return EntityErrorResponse(Request, HTTPStatusCode.BadRequest, $"Invalid e-mobility provider identification '{providerText}'!");
+
+                providerId = parsedProviderId;
+
+            }
+
+            ETagHashAlgorithm? hashAlgorithm = null;
+
+            if (Request.QueryString.GetString(PropertyKeys.HashAlgorithm) is String hashAlgorithmText)
+            {
+
+                if (!ETagHashAlgorithmExtensions.TryParse(hashAlgorithmText, out var parsed) || !roamingNetwork.TreeHashAlgorithms.Contains(parsed))
+                    return EntityErrorResponse(Request,
+                                               HTTPStatusCode.BadRequest,
+                                               $"The roaming network '{roamingNetwork.Id}' has no tree of '{hashAlgorithmText}', but of {String.Join(", ", roamingNetwork.TreeHashAlgorithms.Select(algorithm => algorithm.ToText()))}!");
+
+                hashAlgorithm = parsed;
+
+            }
+
+            return TryGetOfferProof(roamingNetwork, EVSEId, providerId, hashAlgorithm, out var proof, out var proofError)
+                       ? EntityResponse(Request, proof.ToJSON())
+                       : EntityErrorResponse(Request, HTTPStatusCode.NotFound, proofError);
+
+        }
+
+        #endregion
+
+        #region (private) TryGetOfferProof(RoamingNetwork, EVSEId, EMobilityProviderId, HashAlgorithm, out Proof, out ErrorResponse)
+
+        private Boolean TryGetOfferProof(RoamingNetwork                                 RoamingNetwork,
+                                         EVSE_Id                                        EVSEId,
+                                         EMobilityProvider_Id?                          EMobilityProviderId,
+                                         ETagHashAlgorithm?                             HashAlgorithm,
+                                         [NotNullWhen(true)]  out RoamingNetworkProof?  Proof,
+                                         [NotNullWhen(false)] out String?               ErrorResponse)
+        {
+
+            if (roamingNetworkHistories.TryGetValue(RoamingNetwork.Id, out var history))
+                return history.TryGetOfferProof(EVSEId, out Proof, out ErrorResponse, EMobilityProviderId, HashAlgorithm, TimeProvider.GetUtcNow());
+
+            var tree = RoamingNetwork.EffectiveTree(HashAlgorithm ?? RoamingNetwork.TreeHashAlgorithms[0]);
+
+            return tree.TryGetOfferProof(EVSEId, out Proof, out ErrorResponse, EMobilityProviderId);
 
         }
 
@@ -375,6 +462,46 @@ namespace cloud.charging.open.protocols.WWCP.POI
                            );
 
                 return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, "The request must name a chargingStationId or an EVSEId!"));
+
+            });
+
+            WebSocketServer.AddCommand("offerProof", request => {
+
+                ETagHashAlgorithm? hashAlgorithm = null;
+
+                if (request.Payload[PropertyKeys.HashAlgorithm] is JToken hashAlgorithmJSON)
+                {
+
+                    if (hashAlgorithmJSON.Type != JTokenType.String || !ETagHashAlgorithmExtensions.TryParse(hashAlgorithmJSON.Value<String>(), out var parsed))
+                        return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, "Unknown hash algorithm: sha256, sha384 or sha512!"));
+
+                    hashAlgorithm = parsed;
+
+                }
+
+                EMobilityProvider_Id? providerId = null;
+
+                if (request.Payload[PropertyKeys.EMobilityProviderId] is JToken providerIdJSON)
+                {
+
+                    if (providerIdJSON.Type != JTokenType.String || !EMobilityProvider_Id.TryParse(providerIdJSON.Value<String>() ?? "", out var parsedProviderId))
+                        return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, "Invalid e-mobility provider identification!"));
+
+                    providerId = parsedProviderId;
+
+                }
+
+                if (request.Payload[PropertyKeys.EVSEId] is not JToken evseIdJSON)
+                    return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, "The request must name an EVSEId!"));
+
+                if (evseIdJSON.Type != JTokenType.String || !EVSE_Id.TryParse(evseIdJSON.Value<String>() ?? "", out var evseId))
+                    return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, "Invalid EVSE identification!"));
+
+                return Task.FromResult(
+                           History.TryGetOfferProof(evseId, out var proof, out var proofError, providerId, hashAlgorithm, TimeProvider.GetUtcNow())
+                               ? request.Respond(proof.ToJSON())
+                               : request.Error(POIWebSocketErrorCodes.NotFound, proofError)
+                       );
 
             });
 

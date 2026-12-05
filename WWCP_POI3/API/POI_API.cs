@@ -250,6 +250,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             public const String  EVSEId                   = "EVSEId";
 
             /// <summary>
+            /// The property of the identification of an e-mobility provider.
+            /// </summary>
+            public const String  EMobilityProviderId      = "eMobilityProviderId";
+
+            /// <summary>
             /// The property of the digest of a price statement.
             /// </summary>
             public const String  Digest                   = "digest";
