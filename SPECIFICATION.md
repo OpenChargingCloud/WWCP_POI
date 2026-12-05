@@ -1493,9 +1493,9 @@ Section 6 has an example.
    [docs/EnergyMeter.md](docs/EnergyMeter.md#publickeys). A station proof carries `certificateChain` on each key under
    the RNO quorum attestation without embedding separate X.509 CA roots on manufacturer entities; callers requiring
    independent manufacturer or metrology PKI anchoring pin `trustedCertificates` locally (14.1, 14.2).
-2. **Trust lists:** an app pins the identity keys of a roaming network operator by scanning its trust
-   anchor (8.6). A signed list of operators and their identity keys, e.g. of an association or of a national
-   access point, would spare scanning one per roaming network.
+2. **Trust lists (resolved in section 13.4):** an app pins the identity keys of a roaming network operator by scanning its trust
+   anchor (8.6), or imports selected roaming-network trust anchors and independent witnesses after reviewing a curator-signed
+   trust and witness discovery list (`trustList/v1`, section 13.4), e.g. published by an association or a national access point.
 3. **Effective `lastChange`:** the floors are part of a version since POI3-ISSUES #45 and #46:
    snapshots keep them as `effectiveLastChanges`, a change set is compared with the version before it
    as a whole, a merge with both parents. How they are found is not specified here yet; until it is,
@@ -1951,7 +1951,10 @@ identifications and ETags, and a proof of what was erased is no longer possible.
 
 1. **Archives:** how long they are kept; how personal data is removed from a segment, keeping the
    identifications of its commits.
-2. **Witness discovery:** how a client learns which witnesses there are, and their keys.
+2. **Witness discovery (resolved in section 13.4):** a client learns independent checkpoint and price-publication
+   witnesses, their organizations, network scopes, keys and public HTTPS endpoints from curator-signed discovery lists
+   (`trustList/v1`, section 13.4), materializing local `TrustedWitness` sets and `WitnessPublicationPolicy` objects only
+   after explicit review and selection.
 
 
 ## 11. Epochs
@@ -2437,7 +2440,128 @@ equivalent endpoint spellings identify one policy.
     `final.next.profiles`, and MUST NOT carry any signature in an algorithm neither profile accepts (11.3).
   The resulting context is in `final.next` with `epochStartedAt = firstCheckpoint.createdAt`.
 
-### 13.4 Open points
+### 13.4 Signed trust and witness discovery lists
+
+Scanning a QR code per roaming network (8.6) and configuring witness keys manually (10.2, 14.6) does not scale across
+dozens of regional networks and independent witnesses, while a mandatory global root CA would reintroduce a single
+political point of control. A **signed trust and witness discovery list** (`trustList/v1`) lets an optional curator —
+such as a national access point, metrology authority, consumer association or enterprise fleet operator — publish a
+quorum-signed, sequenced bundle of roaming-network trust anchors and independent witnesses that applications **review
+and selectively import** into local trust.
+
+**Curator anchor** (`TrustListCuratorAnchor`, pinned locally by the verifier):
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/trustListCuratorAnchor/v1",
+  "issuerId": "DE-NAP",
+  "urls": [ "https://nap.example.de/poi/trustLists/DE-NAP" ],
+  "holders": [ [ "<@id>", "…" ], [ "<@id>" ] ],
+  "minConsensus": 2,
+  "name": { "en": "German National Access Point" } }
+```
+
+- `issuerId` is a non-empty publication identifier (`1..512` trimmed printable characters without control characters);
+  `holders` holds `1..32` holder entries of `1..8` distinct 64-digit lowercase hexadecimal identity-key `@id`s (no `@id`
+  twice across holders); `minConsensus` (`1` when omitted) is in `1..holders.length`; `urls` (optional) holds `1..8`
+  distinct public HTTPS URLs (14.6).
+- **Curator fingerprint** (`curatorFingerprint`): the SHA-256, as 64 lowercase hexadecimal digits, of the canonical JSON
+  of `{ "holders": [ … ], "issuerId": "…", "minConsensus": …, "urls": [ … ] }` (`urls` normalized without trailing `/`
+  and sorted in ordinal order, `[]` when absent).
+
+**Representation:**
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/trustList/v1",
+  "issuer": {
+    "id": "DE-NAP",
+    "name": { "en": "German National Access Point" },
+    "url": "https://nap.example.de/poi/trustLists/DE-NAP",
+    "minConsensus": 2,
+    "identityKeys": [
+      { "@id": "<64 hex>", "key": "<Base64 COSE_Key>", "holder": "AuthorityA" },
+      { "@id": "<64 hex>", "key": "<Base64 COSE_Key>", "holder": "AuthorityB" }
+    ]
+  },
+  "sequence": 0,
+  "previous": "<64 hex digits, present iff sequence > 0>",
+  "signedAt": "2026-10-17T00:00:00.000Z",
+  "validUntil": "2027-10-17T00:00:00.000Z",
+  "networks": [
+    { "trustAnchor": { "@id": "rn1", "urls": [ "https://hub.example/poi/RNs/rn1" ],
+                       "keys": [ "<@id>", "<@id>" ], "minConsensus": 2, "name": { "en": "Example" } },
+      "operatorId": "DE*RNO",
+      "jurisdictions": [ "DEU" ] }
+  ],
+  "witnesses": [
+    { "id": "WITNESS-A", "organization": "Organization A", "name": { "en": "Witness A" },
+      "networks": [ "rn1" ],
+      "checkpointKeys": [ { "@id": "<64 hex>", "key": "<Base64 COSE_Key>" } ],
+      "publicationKeys": [ { "@id": "<64 hex>", "key": "<Base64 COSE_Key>", "usages": [ "witnessPublications" ] } ],
+      "clockErrorMs": 2000,
+      "notBefore": "2026-01-01T00:00:00.000Z", "notAfter": "2030-01-01T00:00:00.000Z",
+      "journalURL": "https://witness-a.example.org/poi/witness/journal",
+      "receiptEndpoints": [ "https://witness-a.example.org/poi/witness/pricePublicationReceipts" ] }
+  ],
+  "signatures": [ { "algorithm": "Ed25519", "keyId": "<@id>", "value": "<Base64>" } ] }
+```
+
+- A reader MUST refuse any unknown property at the top level (`@context`, `issuer`, `sequence`, `previous`, `signedAt`,
+  `validUntil`, `networks`, `witnesses`, `signatures`), on `issuer` (`id`, `name`, `url`, `minConsensus`, `identityKeys`),
+  on a network entry (`trustAnchor`, `operatorId`, `jurisdictions`), on a witness entry (`id`, `organization`, `name`,
+  `networks`, `checkpointKeys`, `publicationKeys`, `clockErrorMs`, `notBefore`, `notAfter`, `journalURL`,
+  `receiptEndpoints`) or on a signature (`algorithm`, `keyId`, `value`), another `@context`, or an UTF-8 representation
+  exceeding 2 MiB (`2,097,152` bytes).
+- `issuer.id` is a publication identifier; `issuer.identityKeys` holds `1..32` distinct `POIPublicKey`s without
+  `@context` or `usages` (4.1) in strictly ascending ordinal `@id` order; `issuer.minConsensus` (`1` when omitted) is in
+  `1..holdersOf(issuer.identityKeys).size`; `issuer.url`, when present, MUST be a public HTTPS URL (14.6).
+- `sequence` is an integer in `0 .. 2^53 − 1`; `previous` MUST be absent for `sequence == 0` and 64 lowercase hexadecimal
+  digits for `sequence > 0`. `signedAt` and `validUntil` are millisecond UTC timestamps (`yyyy-MM-ddTHH:mm:ss.fffZ`) with
+  `signedAt < validUntil`.
+- At least one of `networks` (`1..256` entries) or `witnesses` (`1..256` entries) MUST be present (an empty array on
+  either property is refused):
+  - **`networks`:** strictly ascending ordinal order of `trustAnchor["@id"]`, no duplicates. Each `trustAnchor` is an
+    embedded `TrustAnchor` JSON object without `@context` (8.6); `operatorId` (optional) is a non-empty publication
+    identifier (`1..128` characters); `jurisdictions` (optional) holds `1..64` distinct uppercase ISO 3166-1 alpha-3
+    codes (`[A-Z]{3}`) in strictly ascending ordinal order.
+  - **`witnesses`:** strictly ascending ordinal order of `id`, no duplicates. `id` and `organization` are publication
+    identifiers; `networks` holds `1..64` distinct non-empty network identifications (never `"*"`, trimmed) in strictly
+    ascending ordinal order; at least one of `checkpointKeys` (`1..8` `POIPublicKey`s without `@context` in strictly
+    ascending `@id` order, each allowing `party`, 4.1) or `publicationKeys` (`1..8` `POIPublicKey`s without `@context` in
+    strictly ascending `@id` order, each allowing `witnessPublications`, 4.1) MUST be present; `clockErrorMs` is an
+    integer in `0..300000`, REQUIRED when `publicationKeys` is present; `notBefore` and `notAfter` satisfy
+    `notBefore < notAfter`; `journalURL` (optional) and `receiptEndpoints` (optional, `1..4` distinct entries) MUST be
+    public HTTPS URLs (14.6).
+- **Anti-Sybil and role separation:** across `witnesses`, one key `@id` (COSE thumbprint) MUST NOT appear under two
+  different `organization` values, and no witness key `@id` MAY equal any RNO identity key `@id` listed in `networks`.
+- **Content, digest and signature input:** `content` is the list object with `@context` and without `signatures`. Its
+  **digest** (`listDigest`, named as `previous` by the next list) is the SHA-256 of the canonical JSON of `content`, as
+  64 lowercase hexadecimal digits. `signatures` holds `1..32` signatures with distinct `keyId`s; each signature input is
+  the canonical JSON of `content` with `"algorithm"` and `"keyId"` added.
+- **Verification** against a `TrustListCuratorAnchor` and `{ at?, previous? }`:
+  - `list.issuer.id == anchor.issuerId`, and when `at` is given, `list.signedAt` ≤ `at` ≤ `list.validUntil`;
+  - every signature whose `keyId` appears in `list.issuer.identityKeys` MUST verify with that key and that key MUST be
+    valid at `list.signedAt` (signatures by unknown keys are passed over so rotated curator keys do not break older
+    pinned anchors, as in 8.6);
+  - trusted keys appearing in `list.issuer.identityKeys` MUST NOT merge two distinct holder entries of `anchor.holders`
+    under one `holder` name, and distinct trusted holder entries signing `list` MUST reach
+    `max(anchor.minConsensus, list.issuer.minConsensus)`;
+  - when `previous` (`{ issuerId, sequence, digest, signedAt }`) is supplied, `previous.issuerId == list.issuer.id`,
+    `list.sequence == previous.sequence + 1`, `list.previous == previous.digest` and `list.signedAt` ≥
+    `previous.signedAt`.
+- **Review-before-trust import and policy materialization:** parsing or verifying a `TrustList` grants **no** trust to
+  any network or witness. An application first computes a **review proposal** (`reviewTrustList` /
+  `TrustListReview.Create`) against its existing local trust, exposing `listDigest`, `curatorFingerprint`, each network's
+  `PolicyIdOf` fingerprint (13.3) with diff status (`"new"`, `"unchanged"`, `"updated"`, or `"quorum-downgrade-warning"`
+  when `minConsensus` decreases or no holder overlaps), and each witness's canonical SHA-256 `witnessFingerprint` with
+  diff status (`"new"`, `"unchanged"`, `"updated"`, or `"organization-conflict-warning"` when an existing witness ID
+  changes `organization` or shares a key thumbprint with another local organization). Only an explicit caller selection
+  (`approvedNetworkIds`, `approvedWitnessIds`; empty by default, refusing warning entries unless `allowWarnings` is
+  `true`) materializes local `TrustAnchor`s, checkpoint `TrustedWitness` sets (10.2, 14.2, 14.11) and per-network
+  `WitnessPublicationPolicy` objects (14.6).
+- `POI_API` MAY serve curator-signed discovery lists at `GET ~/trustLists` (`{ "trustLists": [ … ] }`) and
+  `GET ~/trustLists/{issuerId}`.
+
+### 13.5 Open points
 
 1. **Longer transition chains:** `sequence` is bounded to `0..31`; compacting older transitions into a
    fresh baseline anchor is the application's choice.
@@ -3112,5 +3236,5 @@ RNO-attested `ChargingStationProof` (`VerifiedChargingStation`) in two modes:
    metrology prime curves, and X.509 `certificateChain` / `trustedCertificates` anchoring are specified in 14.1 and 14.2.
 2. **Early offer exhaustion statements:** runtime statements proving when an offer became `exhausted` before
    `notAfter` (9.5, point 2; deterministic tariff and offer cost calculation is specified in 14.8).
-3. **Witness discovery and actual time:** signed witness directories (10.7, point 2) and independently
-   attested physical measurement time.
+3. **Witness discovery and actual time (witness discovery resolved in section 13.4):** curator-signed witness and trust
+   discovery lists (`trustList/v1`) are specified in 13.4; independently attested physical measurement time remains open.

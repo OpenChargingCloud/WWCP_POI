@@ -213,10 +213,22 @@ checkpoint Merkle inclusion proofs, and deterministic AFIR/SLA availability veri
 > Without durable retention of `keyStatements` and `PriceStatements` across history compaction and epoch transitions,
 > saved trust anchors and historical session receipts lose offline verifiability over time.
 
-### 4.1 Signed Trust Lists and Witness Discovery (`8.8` point 2, `10.7` point 2)
-* **To-do:** Specify a signed discovery list format for roaming-network trust anchors and independent checkpoint /
-  price-publication witnesses (publishable by National Access Points, metrology authorities, or industry associations),
-  plus a review-before-trust import flow in `ChargyWebApp`.
+### 4.1 ✅ Signed Trust Lists and Witness Discovery (Done)
+Specified and implemented curator-signed roaming-network trust-anchor and witness discovery lists plus review-before-trust
+materialization in [SPECIFICATION.md](SPECIFICATION.md) sections `8.8` (resolving open point 2), `10.7` (resolving open
+point 2), `13.4`, and `14.12` (resolving open point 3), `WWCP_POI3`, `WWCP_POI.TS`, and `WWCPPOIConformanceTests`:
+* **Curator quorum, anti-rollback & anti-Sybil invariants (`trustList/v1`, `trustListCuratorAnchor/v1`):** Curators (such
+  as National Access Points, metrology authorities, consumer associations, or fleet operators) sign monotonic `sequence` /
+  `previous`-chained discovery lists with M-of-N identity-key quorums (`max(curator.minConsensus, issuer.minConsensus)`),
+  strictly forbidding shared witness keys across distinct `organization` claims, RNO/witness key collisions, wildcard `"*"`
+  scopes, and non-public/non-HTTPS endpoints; hubs optionally serve configured lists at `GET ~/trustLists` and
+  `GET ~/trustLists/{issuerId}` (`POI_API.TrustLists.cs`) while `POIClient.trustList` fails over across `curator.urls`.
+* **Review-before-trust diffing & explicit materialization:** `TrustListReview` (`WWCP_POI3`) and
+  `reviewTrustList` + `applyTrustListSelection` (`WWCP_POI.TS`) compute deterministic SHA-256 `curatorFingerprint`,
+  `policyId`, `witnessFingerprint`, and `listDigest` values, classify entries against local trust (`"new"`, `"unchanged"`,
+  `"updated"`, `"quorum-downgrade-warning"`, `"organization-conflict-warning"`), import zero entries on an empty selection,
+  refuse warning imports unless `allowWarnings` is explicitly set, and materialize selected `TrustAnchor`s, checkpoint
+  `TrustedWitness` sets, and `WitnessPublicationPolicy` objects — pinned by 32 golden vectors in `poi-discovery.json`.
 
 ### 4.2 Retention Across Compaction, Erasure, and Epochs (`8.8` point 9, `10.7`, `11.6`, `12.6`)
 * **Durable `keyStatements` chain (`8.8` point 9):** Retain all historical `keyStatements` across history compaction and

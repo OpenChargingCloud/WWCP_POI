@@ -387,6 +387,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             RegisterStatusStatementURLTemplates();
             RegisterEVTalerURLTemplates();
             RegisterWitnessURLTemplates();
+            RegisterTrustListURLTemplates();
             RegisterPeerURLTemplates();
             RegisterWebSocketURLTemplates();
 
