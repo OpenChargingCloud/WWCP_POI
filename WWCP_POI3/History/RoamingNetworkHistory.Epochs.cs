@@ -268,6 +268,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 snapshot.Add(PropertyKeys.RuntimeStatus, new JArray(RoamingNetworkRuntimeStatus.Of(head.RoamingNetwork).Select(status => status.ToJSON(Embedded: true))));
                 snapshot.Add(EpochJSONProperty, EpochJSON(nextEpoch, RoamingNetworkEpochLink.To(finalCheckpoint), epoch.Profiles));
 
+                var priorKeyStatements = KeyStatements(MaxCount: 0);
+                if (priorKeyStatements.Count > 0)
+                    snapshot.Add(KeyStatementsJSONProperty, new JArray(priorKeyStatements.Select(s => s.ToJSON(Embedded: true))));
+
                 if (!TryFromSnapshot(snapshot, out var nextHistory, out var snapshotError))
                 {
                     ErrorResponse = $"The epoch {nextEpoch.Number} can not be started: {snapshotError}";

@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Collections.Immutable;
 using System.Text;
 
 using Newtonsoft.Json.Linq;
@@ -131,6 +132,36 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 WriteSynced(BaseFile(number),     utf8.GetBytes(POIJSON.ToText(Segment.Base)));
                 WriteSynced(CommitsFile(number),  utf8.GetBytes(String.Concat(Segment.Commits.Select(commit => POIJSON.ToText(commit.ToJSON(Embedded: true)) + "\n"))));
 
+                var pricesPath = PricesFile(number);
+                if (Segment.CheckpointPriceStatements is { Count: > 0 })
+                {
+                    var lines = Segment.CheckpointPriceStatements.OrderBy(kvp => kvp.Key.ToString(), StringComparer.Ordinal).
+                                    Select(kvp => POIJSON.ToText(new JObject(
+                                        new JProperty("checkpointId",    kvp.Key.ToString()),
+                                        new JProperty("priceStatements", new JArray(kvp.Value.Select(s => s.ToJSON(Embedded: true))))
+                                    )) + "\n");
+                    WriteSynced(pricesPath, utf8.GetBytes(String.Concat(lines)));
+                }
+                else if (File.Exists(pricesPath))
+                {
+                    File.Delete(pricesPath);
+                }
+
+                var statusesPath = StatusesFile(number);
+                if (Segment.CheckpointStatusStatements is { Count: > 0 })
+                {
+                    var lines = Segment.CheckpointStatusStatements.OrderBy(kvp => kvp.Key.ToString(), StringComparer.Ordinal).
+                                    Select(kvp => POIJSON.ToText(new JObject(
+                                        new JProperty("checkpointId",     kvp.Key.ToString()),
+                                        new JProperty("statusStatements", new JArray(kvp.Value.Select(s => s.ToJSON(Embedded: true))))
+                                    )) + "\n");
+                    WriteSynced(statusesPath, utf8.GetBytes(String.Concat(lines)));
+                }
+                else if (File.Exists(statusesPath))
+                {
+                    File.Delete(statusesPath);
+                }
+
                 using (var segmentsFile = new FileStream(Path.Combine(Directory, SegmentsFileName), FileMode.Append, FileAccess.Write, FileShare.Read))
                 {
                     segmentsFile.Write(utf8.GetBytes(POIJSON.ToText(Segment.Info.ToJSON(Embedded: true)) + "\n"));
@@ -173,7 +204,60 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 }
 
-                var segment = new RoamingNetworkArchiveSegment(info, baseJSON, commits);
+                Dictionary<RoamingNetworkCheckpoint_Id, ImmutableArray<RoamingNetworkPriceStatement>>?  archivedPrices   = null;
+                Dictionary<RoamingNetworkCheckpoint_Id, ImmutableArray<RoamingNetworkStatusStatement>>? archivedStatuses = null;
+
+                var pricesPath = PricesFile(Number);
+                if (File.Exists(pricesPath))
+                {
+                    archivedPrices = [];
+                    foreach (var line in File.ReadAllLines(pricesPath, utf8))
+                    {
+                        if (line.Trim().Length == 0)
+                            continue;
+                        var obj = RoamingNetworkHistoryFileStore.ParseLine(line);
+                        if (!RoamingNetworkCheckpoint_Id.TryParse(obj["checkpointId"]?.Value<String>() ?? "", out var cpId) ||
+                            obj["priceStatements"] is not JArray arr)
+                        {
+                            throw new InvalidOperationException($"The archive segment {Number} of '{Directory}' holds invalid checkpoint price statements!");
+                        }
+                        var list = ImmutableArray.CreateBuilder<RoamingNetworkPriceStatement>(arr.Count);
+                        foreach (var item in arr.OfType<JObject>())
+                        {
+                            if (!RoamingNetworkPriceStatement.TryParse(item, out var ps, out var psErr))
+                                throw new InvalidOperationException($"The archive segment {Number} of '{Directory}' holds an invalid price statement: {psErr}");
+                            list.Add(ps);
+                        }
+                        archivedPrices[cpId] = list.MoveToImmutable();
+                    }
+                }
+
+                var statusesPath = StatusesFile(Number);
+                if (File.Exists(statusesPath))
+                {
+                    archivedStatuses = [];
+                    foreach (var line in File.ReadAllLines(statusesPath, utf8))
+                    {
+                        if (line.Trim().Length == 0)
+                            continue;
+                        var obj = RoamingNetworkHistoryFileStore.ParseLine(line);
+                        if (!RoamingNetworkCheckpoint_Id.TryParse(obj["checkpointId"]?.Value<String>() ?? "", out var cpId) ||
+                            obj["statusStatements"] is not JArray arr)
+                        {
+                            throw new InvalidOperationException($"The archive segment {Number} of '{Directory}' holds invalid checkpoint status statements!");
+                        }
+                        var list = ImmutableArray.CreateBuilder<RoamingNetworkStatusStatement>(arr.Count);
+                        foreach (var item in arr.OfType<JObject>())
+                        {
+                            if (!RoamingNetworkStatusStatement.TryParse(item, out var ss, out var ssErr))
+                                throw new InvalidOperationException($"The archive segment {Number} of '{Directory}' holds an invalid status statement: {ssErr}");
+                            list.Add(ss);
+                        }
+                        archivedStatuses[cpId] = list.MoveToImmutable();
+                    }
+                }
+
+                var segment = new RoamingNetworkArchiveSegment(info, baseJSON, commits, archivedPrices, archivedStatuses);
 
                 if (!segment.Check(out var checkError))
                     throw new InvalidOperationException(checkError);
@@ -272,11 +356,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #region (private) BaseFile(Number), CommitsFile(Number)
 
-        private String BaseFile   (UInt32 Number)
+        private String BaseFile    (UInt32 Number)
             => Path.Combine(Directory, $"segment-{Number:D6}.base.json");
 
-        private String CommitsFile(UInt32 Number)
+        private String CommitsFile (UInt32 Number)
             => Path.Combine(Directory, $"segment-{Number:D6}.commits.jsonl");
+
+        private String PricesFile  (UInt32 Number)
+            => Path.Combine(Directory, $"segment-{Number:D6}.prices.jsonl");
+
+        private String StatusesFile(UInt32 Number)
+            => Path.Combine(Directory, $"segment-{Number:D6}.statuses.jsonl");
 
         #endregion
 

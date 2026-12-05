@@ -493,7 +493,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                        TryTakeRuntimeStatus(ref History,
                                             Snapshot[PropertyKeys.RuntimeStatus],
-                                            out ErrorResponse);
+                                            out ErrorResponse) &&
+
+                       History!.TryTakeRetainedKeyStatements(Snapshot[KeyStatementsJSONProperty],
+                                                             out ErrorResponse);
 
             }
             catch (Exception e)

@@ -230,17 +230,29 @@ point 2), `13.4`, and `14.12` (resolving open point 3), `WWCP_POI3`, `WWCP_POI.T
   refuse warning imports unless `allowWarnings` is explicitly set, and materialize selected `TrustAnchor`s, checkpoint
   `TrustedWitness` sets, and `WitnessPublicationPolicy` objects — pinned by 32 golden vectors in `poi-discovery.json`.
 
-### 4.2 Retention Across Compaction, Erasure, and Epochs (`8.8` point 9, `10.7`, `11.6`, `12.6`)
-* **Durable `keyStatements` chain (`8.8` point 9):** Retain all historical `keyStatements` across history compaction and
-  closed epochs so `GET ~/RNs/{RN_Id}/keyStatements` always bridges older pinned trust anchors to current keys.
-* **`PriceStatements` in archive segments (`12.6` point 1) & GDPR redaction (`10.7` point 1):** Persist checkpointed
-  `PriceStatements` inside compaction archive segments (`10.6`) and define redaction of personal data (`address`, free
-  text) in archived versions while keeping commit and Merkle digests verifiable.
-* **Post-quantum re-timestamping & emergency epoch recovery (`11.6` points 1 & 2):** Specify evidence records (after
-  RFC 4998) re-attesting older epoch checkpoints under newer post-quantum profiles, and a recovery ceremony when a
-  majority of RNO identity keys is lost.
-* **General proofs of absence (`8.8` point 5):** Generalize adjacent-leaf absence proofs across sorted Merkle child
-  arrays (already used for `eMobilityProviders` in `14.7`).
+### 4.2 ✅ Retention Across Compaction, Erasure, and Epochs (Done)
+Specified and implemented long-term retention across compaction, GDPR erasure, and cryptographic epoch transitions in
+[SPECIFICATION.md](SPECIFICATION.md) sections `8.4`, `8.6`, `8.8` (resolving open points 5 & 9), `10.6`, `10.7`
+(resolving open point 1), `11.6` (resolving open points 1 & 2), `12.7` (resolving open point 1), and `14.12`–`14.14`,
+`WWCP_POI3`, `WWCP_POI.TS`, and `WWCPPOIConformanceTests`:
+* **Durable `keyStatements` chain (`8.6`, `8.8` point 9, `10.6`):** Retains all historical `RoamingNetworkKeyStatement`s
+  across `Compact()` (`SnapshotJSON` `"keyStatements"`) and across closed epochs (`TryStartNextEpoch` / `startNextEpoch`)
+  so `GET ~/RNs/{RN_Id}/keyStatements?maxCount=` continuously bridges older pinned trust anchors to current keys.
+* **Archived statements & GDPR Art. 17 archive redaction (`10.6`, `10.7` point 1, `12.7` point 1):** Embeds immutable
+  `checkpointPriceStatements` and `checkpointStatusStatements` inside `archiveSegment/v1` with transparent `Archive`
+  lookup fallback, and implements `ArchiveSegmentRedactor` (`WWCP_POI3`) and `redactArchiveSegment` /
+  `verifyArchiveSegment` (`WWCP_POI.TS`) replacing `base.roamingNetwork` with `base.prunedRoamingNetwork` and affected
+  commits with `redacted` stubs while keeping base `effectiveTree` ETags and checkpoint `commits` Merkle roots
+  cryptographically verifiable.
+* **Post-quantum checkpoint evidence records & emergency epoch recovery (`11.6` points 1 & 2, `14.13`, `14.14`):**
+  Implements RFC 4998-style `CheckpointEvidenceRecord` (`checkpointEvidenceRecord/v1`, `sha384` / `sha512`, renewal
+  chaining via `previousRecordDigest`) and witness-anchored `EpochRecovery` (`epochRecovery/v1`, surviving holder +
+  independent witness organization quorums, byte-for-byte infrastructure preservation check, review-before-trust output).
+* **General proofs of absence (`8.4`, `8.8` point 5, `14.12`):** Generalizes ordinal bounding-leaf non-inclusion proofs
+  (`empty-array`, `complete-array`, `before-first`, `after-last`, `between-adjacent`, and `absentAncestor`) across all
+  `effectiveTree` child arrays via `TryGetAbsenceProof` / `VerifiedAbsenceProof`, `GET ~/RNs/{RN_Id}/absenceProof` +
+  WebSocket `absenceProof`, and `buildAbsenceProof` / `verifyAbsenceProof` / `POIClient.absenceProof` — pinned by 42
+  golden vectors in `poi-lifecycle.json`.
 
 ---
 

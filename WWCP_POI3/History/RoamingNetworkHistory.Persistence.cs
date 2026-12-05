@@ -384,8 +384,33 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                     var kept     = commits.Where(commit => keptSet.Contains(commit.Id)).ToList();
 
+                    if (dropped.Count > 0)
+                        RetainKeyStatementsBeforeCompaction(newRoot, rootVersion);
+
                     // Archived before the store forgets them: canonical ancestors from oldRoot to newRoot.
                     ArchiveDropped(newRoot, archived);
+
+                    // Once durably archived, drop checkpointed statement lists of archived commits from live memory;
+                    // PriceStatementsOf / StatusStatementsOf continue serving them transparently from Archive.
+                    if (Archive is not null && archived.Count > 0)
+                    {
+                        var archivedCheckpointIds = checkpoints.Where(cp => archived.Contains(cp.CommitId)).
+                                                                Select(cp => cp.Id).
+                                                                ToArray();
+                        if (archivedCheckpointIds.Length > 0)
+                        {
+                            lock (priceStatementLock)
+                            {
+                                foreach (var cpId in archivedCheckpointIds)
+                                    checkpointPriceStatements.Remove(cpId);
+                            }
+                            lock (statusStatementLock)
+                            {
+                                foreach (var cpId in archivedCheckpointIds)
+                                    checkpointStatusStatements.Remove(cpId);
+                            }
+                        }
+                    }
 
                     // The checkpoints are all kept, also those of the commits dropped: they are the evidence of what was.
                     // The change sets waiting for signatures are kept, too; those fitting no version afterwards are let go.
@@ -965,6 +990,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (epoch.Number > 1)
                 json.Add(EpochJSONProperty, EpochJSON(epoch, previousEpoch, PreviousEpochProfiles));
+
+            if (RetainedKeyStatementsJSON() is JArray retainedKeyStatementsJSON)
+                json.Add(KeyStatementsJSONProperty, retainedKeyStatementsJSON);
 
             return json;
 

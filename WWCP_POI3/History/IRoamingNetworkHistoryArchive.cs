@@ -260,15 +260,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
 
     /// <summary>
-    /// One segment of an archive: the snapshot of its root, without runtime status, and its commits after it,
-    /// so that every version from its root to its end can be calculated again from the segment alone.
+    /// One segment of an archive: the snapshot of its root, without runtime status, its commits after it, and any
+    /// checkpointed price or operational status statements of checkpoints in this segment (SPECIFICATION.md, section 10.6).
     /// </summary>
     /// <param name="Info">What it holds.</param>
-    /// <param name="Base">The snapshot of its root: { commit, roamingNetwork, effectiveLastChanges? }.</param>
+    /// <param name="Base">The snapshot of its root: { commit, roamingNetwork, effectiveLastChanges?, keyStatements? }.</param>
     /// <param name="Commits">Its commits after the root, in their order, the end last.</param>
-    public sealed record RoamingNetworkArchiveSegment(RoamingNetworkArchiveSegmentInfo     Info,
-                                                      JObject                              Base,
-                                                      IReadOnlyList<RoamingNetworkCommit>  Commits)
+    /// <param name="CheckpointPriceStatements">Optional checkpointed price statements of checkpoints in this segment.</param>
+    /// <param name="CheckpointStatusStatements">Optional checkpointed operational status statements of checkpoints in this segment.</param>
+    public sealed record RoamingNetworkArchiveSegment(RoamingNetworkArchiveSegmentInfo                                                            Info,
+                                                      JObject                                                                                     Base,
+                                                      IReadOnlyList<RoamingNetworkCommit>                                                         Commits,
+                                                      IReadOnlyDictionary<RoamingNetworkCheckpoint_Id, ImmutableArray<RoamingNetworkPriceStatement>>?  CheckpointPriceStatements  = null,
+                                                      IReadOnlyDictionary<RoamingNetworkCheckpoint_Id, ImmutableArray<RoamingNetworkStatusStatement>>? CheckpointStatusStatements = null)
     {
 
         #region Data
@@ -291,22 +295,32 @@ namespace cloud.charging.open.protocols.WWCP.POI
             /// <summary>
             /// The property of its JSON-LD context, written unless it is embedded.
             /// </summary>
-            public const String  Context  = "@context";
+            public const String  Context                     = "@context";
 
             /// <summary>
             /// The property of what it holds.
             /// </summary>
-            public const String  Info     = "info";
+            public const String  Info                        = "info";
 
             /// <summary>
             /// The property of the snapshot of its root.
             /// </summary>
-            public const String  Base     = "base";
+            public const String  Base                        = "base";
 
             /// <summary>
             /// The property of its commits after the root.
             /// </summary>
-            public const String  Commits  = "commits";
+            public const String  Commits                     = "commits";
+
+            /// <summary>
+            /// The property of checkpointed price statements held in this segment.
+            /// </summary>
+            public const String  CheckpointPriceStatements   = "checkpointPriceStatements";
+
+            /// <summary>
+            /// The property of checkpointed operational status statements held in this segment.
+            /// </summary>
+            public const String  CheckpointStatusStatements  = "checkpointStatusStatements";
 
         }
 
@@ -315,7 +329,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region ToJSON(Embedded = false, CustomArchiveSegmentSerializer = null)
 
         /// <summary>
-        /// Return the JSON representation of this segment: { info, base, commits }.
+        /// Return the JSON representation of this segment: { info, base, commits, checkpointPriceStatements?, checkpointStatusStatements? }.
         /// </summary>
         /// <param name="Embedded">Whether this data structure is embedded into another data structure, or stored.</param>
         /// <param name="CustomArchiveSegmentSerializer">An optional custom serializer of archive segments.</param>
@@ -334,6 +348,26 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                  new JProperty(PropertyKeys.Commits,  new JArray(Commits.Select(commit => commit.ToJSON(Embedded: true))))
 
                        );
+
+            if (CheckpointPriceStatements is { Count: > 0 })
+            {
+                json.Add(PropertyKeys.CheckpointPriceStatements,
+                         new JArray(CheckpointPriceStatements.OrderBy(kvp => kvp.Key.ToString(), StringComparer.Ordinal).
+                                                              Select (kvp => new JObject(
+                                                                                 new JProperty("checkpointId",    kvp.Key.ToString()),
+                                                                                 new JProperty("priceStatements", new JArray(kvp.Value.Select(s => s.ToJSON(Embedded: true))))
+                                                                             ))));
+            }
+
+            if (CheckpointStatusStatements is { Count: > 0 })
+            {
+                json.Add(PropertyKeys.CheckpointStatusStatements,
+                         new JArray(CheckpointStatusStatements.OrderBy(kvp => kvp.Key.ToString(), StringComparer.Ordinal).
+                                                               Select (kvp => new JObject(
+                                                                                  new JProperty("checkpointId",     kvp.Key.ToString()),
+                                                                                  new JProperty("statusStatements", new JArray(kvp.Value.Select(s => s.ToJSON(Embedded: true))))
+                                                                              ))));
+            }
 
             return CustomArchiveSegmentSerializer is not null
                        ? CustomArchiveSegmentSerializer(this, json)

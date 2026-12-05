@@ -410,6 +410,41 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region TryGetAbsenceProof(Path, ChildArray, TargetIds, out Proof, out ErrorResponse, HashAlgorithm = null, At = null)
+
+        /// <summary>
+        /// Build an attested general proof of absence for <paramref name="TargetIds"/> in <paramref name="ChildArray"/>
+        /// under <paramref name="Path"/> of the current head (SPECIFICATION.md, sections 8.4 and 14.12).
+        /// </summary>
+        public Boolean TryGetAbsenceProof(IReadOnlyList<AbsencePathStep>?                Path,
+                                          String                                         ChildArray,
+                                          IReadOnlyList<String>                          TargetIds,
+                                          [NotNullWhen(true)]  out RoamingNetworkProof?  Proof,
+                                          [NotNullWhen(false)] out String?               ErrorResponse,
+                                          ETagHashAlgorithm?                             HashAlgorithm = null,
+                                          DateTimeOffset?                                At            = null)
+        {
+
+            Proof = null;
+
+            var (head, attestations) = AttestedHead(At);
+
+            if (!TryGetEffectiveTree(head.RoamingNetwork, HashAlgorithm, out var tree, out ErrorResponse))
+                return false;
+
+            return tree.TryGetAbsenceProof(Path,
+                                           ChildArray,
+                                           TargetIds,
+                                           out Proof,
+                                           out ErrorResponse,
+                                           head.Commit.Id,
+                                           head.Commit.Revision,
+                                           attestations);
+
+        }
+
+        #endregion
+
         #region TryGetRootProof(out Proof, out ErrorResponse, HashAlgorithm = null, Attestations = null, At = null)
 
         /// <summary>

@@ -1264,6 +1264,16 @@ All other child arrays are pruned. POI_API serves it as `GET ~/RNs/{RN_Id}/EVSEs
 `?eMobilityProviderId=` and `?hashAlgorithm=`, and over the WebSocket as
 `offerProof {EVSEId, eMobilityProviderId?, hashAlgorithm?}` (verification in 14.7).
 
+An **absence proof** of one or more target `@id` spellings in a sorted child array `childArray` under an entity path
+`[(childArray_0, id_0), …]` is a standard `proof/v1` leading to the attested `effectiveTree` root (8.5) or to a
+checkpointed commit's `effectiveTree` ETag (10.4) in which either an ancestor step `(childArray_k, id_k)` along the
+path is already proven absent in its parent, or the final parent entity is present and its `childArray` is absent
+(`@size == 0`), complete without any target `@id`, or partial (`{@size, @leaves}`) containing for each target spelling
+`t` either `@index == 0` with `id_0 > t`, `@index == @size − 1` with `id_{@size−1} < t`, or adjacent leaves
+`@index == i` and `@index == i + 1` with `id_i < t < id_{i+1}` (verification in 14.12). `POI_API` serves it as
+`GET ~/RNs/{RN_Id}/absenceProof?childArray=…&targetId=…[&path=…&hashAlgorithm=…]` and over the WebSocket as
+`absenceProof {path?, childArray, targetIds, hashAlgorithm?}`.
+
 ### 8.5 Attestations
 
 An **attestation** states that a version is the one its signer has, at a point in time, with the
@@ -1417,12 +1427,17 @@ Section 6 has an example.
   quorum before decides who holds the keys after it, as it signs the change set stating them (4.1), and every holder
   a statement counts for its own quorum signed it. The last statement MUST be valid at the time the verifier checks,
   and its identity keys are trusted then, with the holders it names. A statement that does not follow the one before
-  ends the succession: the verifier MUST then trust none of the statements given, and needs a newer trust anchor. A
-  server that dropped older commits (10.6), or started from a snapshot, gives the statements from the oldest it still
-  knows of, and of many the latest. The statements say who held the keys one after the other, not that the last of
-  them is the one of today: a server leaving out the latest ones gives a succession that verifies, to keys that
-  held once, and what those keys attest counts for a verifier following it as for one that never left its old
-  trust anchor. A key that expired or was removed since still verifies the statement it signed while it held.
+  ends the succession: the verifier MUST then trust none of the statements given, and needs a newer trust anchor. Before
+  compacting away older commits (10.6) or starting a next epoch (11.4), a server folds every distinct `keyStatement`
+  along the canonical line into its durable `retainedKeyStatements` list (carried in snapshot `"keyStatements"` when
+  non-empty), and `GET ~/RNs/{RN_Id}/keyStatements` merges `keyStatements` across closed and active epochs so that a
+  verifier's pinned trust anchor stays bridgeable across compactions and epoch transitions; only a server started from a
+  snapshot that carried no prior `keyStatements` begins with the oldest one it received, and of many the latest
+  (`DefaultMaxKeyStatements = 100`) are returned unless `?maxCount=` requests more. The statements say who held the keys
+  one after the other, not that the last of them is the one of today: a server leaving out the latest ones gives a
+  succession that verifies, to keys that held once, and what those keys attest counts for a verifier following it as for
+  one that never left its old trust anchor. A key that expired or was removed since still verifies the statement it
+  signed while it held.
 - **Trust anchor:** what a verifier pins of a roaming network, e.g. from a QR code on the website or in the
   documents of the roaming network operator:
 
@@ -1506,18 +1521,21 @@ Section 6 has an example.
    third-party evidence is required, `priceStatements` (section 12) prove runtime prices and optional CPO-signed
    `statusStatements` (sections 12.6 and 14.11) prove operational availability and reservations. Signed `energyStatus`
    statements remain open.
-5. **Proofs of absence:** e.g. that an EVSE was removed. Two neighbouring leaves in the ordinal order
-   of identifications prove it; their form is open.
+5. **Proofs of absence (resolved in sections 8.4 and 14.12):** in any `proof/v1` of the ordinal-sorted `effectiveTree`,
+   an omitted child array (`@size == 0`), a complete array lacking `targetId`, or bounding leaves (`@index == 0`,
+   `@index == @size − 1`, or adjacent `i` and `i + 1`) prove that an entity or removed member is absent, either at the
+   target child array or at an absent ancestor along its path (14.12).
 6. **Stored content:** a tree over the content as given (section 2) would prove stored entities, e.g.
    for preconditions and owners, the same way. The station proof does not need it.
 7. **CBOR skeletons:** whether the tree also hashes deterministic CBOR skeletons, for clients that read
    CBOR only.
 8. **Offers:** a station proof gives no charging tariff offers; an offer proof (8.4, 14.7) proves the offers of
    the EVSE's operator and of an optional e-mobility provider.
-9. **Key statements kept:** the key statements one after the other (8.6) are those of the commits a history still
-   holds. Whether a history keeps all of them, also after it dropped the commits stating them (10.6) and across
-   epochs (section 11), or names the archive segments holding them, is open; section 13.3 specifies compact
-   delegations of trust signed by the quorums of both sides.
+9. **Key statements kept (resolved in sections 8.6, 10.6 and 11.4):** before dropping commits on compaction (10.6) and
+   when starting a next epoch (11.4), a history retains every distinct `keyStatement` of the canonical line in
+   `retainedKeyStatements` (serialized as optional `"keyStatements"` in snapshots when non-empty) and `POI_API` merges
+   `keyStatements` across closed and active epochs on `GET ~/RNs/{RN_Id}/keyStatements`; compact cross-signed
+   delegations remain available in section 13.3.
 
 
 ## 9. Templates, groups and offers
@@ -1939,18 +1957,41 @@ of the one before. What a segment holds:
   "size": 4711, "commitIds": [ "…" ], "archivedAt": "2026-10-19T12:00:00.000Z" }
 ```
 
-A server archives before it drops: an archive failing fails the compaction. It serves archived commits as
+A server archives before it drops: an archive failing fails the compaction. When checkpoints whose `commitId` lies in
+the archived range `(rootId .. endId]` (or `rootId` for the first segment) name `priceStatements` (12.3) or
+`statusStatements` (12.6), the segment (`"https://open.charging.cloud/contexts/wwcp/roamingNetwork/archiveSegment/v1"`)
+also persists them in optional `"checkpointPriceStatements": [{ "checkpointId": "…", "priceStatements": [ … ] }]` and
+`"checkpointStatusStatements": [{ "checkpointId": "…", "statusStatements": [ … ] }]` (both omitted when empty so
+segments without checkpointed statements stay byte-for-byte unchanged). Once durably archived, a history MAY drop those
+statement lists from live memory and serve `GET …/checkpoints/{checkpointId}/priceStatements[/{digest}/proof]` and
+`…/statusStatements[/{digest}/proof]` from the archive segment. It serves archived commits as
 it serves the commits it holds (`GET ~/RNs/{RN_Id}/history/commits/{commitId}`, and their proofs), the list
 of the segments as `GET ~/RNs/{RN_Id}/history/archive` and a segment as
-`GET ~/RNs/{RN_Id}/history/archive/{number}` (`{info, base, commits}`).
+`GET ~/RNs/{RN_Id}/history/archive/{number}` (`{info, base, commits, checkpointPriceStatements?, checkpointStatusStatements?}`).
 
-Personal data that must be erased (GDPR) is removed from the archive, its commits and versions keep their
-identifications and ETags, and a proof of what was erased is no longer possible.
+**GDPR archive redaction:** when personal data in an archive segment must be erased (GDPR Art. 17, e.g. a private
+charging pool's `address` or contact text), the segment is rewritten in redacted form while preserving every commit
+identification, version ETag and checkpoint Merkle proof:
+
+- **Base snapshot (`base`):** when an entity in `base.roamingNetwork` is redacted, `base.roamingNetwork` is replaced by
+  `"prunedRoamingNetwork"`, an `effectiveTree` representation (`8.2`, hashed with `hashAlgorithm`, default the first
+  `effectiveTree` ETag algorithm of `base.commit.eTags`) in which erased leaves are omitted from partial child arrays
+  (`{@size, @leaves}` carrying only the remaining siblings and their RFC 9162 `@auditPath` hashes, or `{"@merkleRoot", "@size"}` when
+  every child of an array is erased). Because `POIEffectiveTree` hashes bottom-up over skeletons and `@auditPath`
+  digests, `base.prunedRoamingNetwork` still computes the **exact `effectiveTree` ETag** in `base.commit.eTags`, every
+  non-erased entity in `base` stays provable, and a proof of what was erased is no longer possible.
+- **Commits (`commits`):** any commit whose `changeSet` touched an erased entity omits `changeSet` and `signatures` and
+  carries `"redacted": { "erasedAt": "…", "entities": [{ "entityType": "…", "entityId": "…" }], "reason"?: "…" }` while
+  keeping `"@id"` (`commitId`), `"roamingNetworkId"`, `"revision"`, `"eTags"` and `"parentIds"` unchanged. Because a
+  checkpoint's `commits` Merkle tree (10.4) hashes leaves `{ commitId, eTags, revision }` without `changeSet`, every
+  redacted commit's `@id`, `revision` and `eTags` remain cryptographically verifiable against the signed checkpoint's
+  `commits` root (`verifyArchiveSegment` / `RoamingNetworkArchiveSegment.TryVerify`).
 
 ### 10.7 Open points
 
-1. **Archives:** how long they are kept; how personal data is removed from a segment, keeping the
-   identifications of its commits.
+1. **Archives and GDPR erasure (erasure resolved in section 10.6):** `checkpointPriceStatements`,
+   `checkpointStatusStatements`, `prunedRoamingNetwork` base redaction and `redacted` commit stubs preserving checkpoint
+   Merkle verifiability are specified in 10.6; jurisdiction-specific archive retention periods remain deployment policy.
 2. **Witness discovery (resolved in section 13.4):** a client learns independent checkpoint and price-publication
    witnesses, their organizations, network scopes, keys and public HTTPS endpoints from curator-signed discovery lists
    (`trustList/v1`, section 13.4), materializing local `TrustedWitness` sets and `WitnessPublicationPolicy` objects only
@@ -2064,11 +2105,14 @@ GET ~/RNs/{RN_Id}/history/epochs/{epoch}/commits/{commitId}[/proof]    a commit,
 
 ### 11.6 Open points
 
-1. **Evidence records:** before an algorithm of an old epoch becomes weak, its checkpoints are to be
-   signed again, or their identifications hashed and signed, under the new profiles (as in RFC 4998), so
-   that what they prove stays provable.
-2. **Lost keys:** an RNO that lost control of its keys can not sign the final checkpoint of its epoch;
-   who starts the next one then, e.g. the witnesses, is open.
+1. **Evidence records (resolved in section 14.13):** before an algorithm of an old epoch becomes weak, RNO quorums
+   and/or independent witnesses issue post-quantum `checkpointEvidenceRecord/v1` records (after RFC 4998) hashing and
+   re-signing historical checkpoints under stronger hashes (`sha384` / `sha512`) and post-quantum signature algorithms
+   (`ML-DSA-65` / `ML-DSA-87`), with renewal chaining (`sequence`, `previousRecordDigest`).
+2. **Lost keys (resolved in section 14.14):** when an RNO loses a majority of its identity keys and cannot sign the
+   `final` checkpoint of `abandonedEpoch`, surviving RNO holders together with independent witnesses of the latest
+   witnessed checkpoint sign an `epochRecovery/v1` ceremony document; verifiers validate the witness quorum and
+   `recoveryGenesis` fail-closed without silent auto-trust.
 3. **Price and status statement digests** stay SHA-256 (`https://open.charging.cloud/contexts/wwcp/roamingNetwork/priceStatement/v1`
    and `https://open.charging.cloud/contexts/wwcp/roamingNetwork/statusStatement/v1`); later contexts change them.
 4. **Archived epochs:** when a server drops an old epoch, and where it is kept then.
@@ -2283,8 +2327,9 @@ analogous to price statements:
 
 ### 12.7 Open points
 
-1. **Retention:** a server keeps the statements of its checkpoints as long as the checkpoints, in its store
-   and in memory; how long, and whether the archive (10.6) takes them, is open.
+1. **Retention (resolved in section 10.6):** `RoamingNetworkArchiveSegment` (`archiveSegment/v1`) persists
+   `checkpointPriceStatements` and `checkpointStatusStatements` before compaction drops them from live memory, keeping
+   archived statement lists and Merkle inclusion proofs servable alongside archived commits.
 2. **A server without a store** starts the chains of its operators at 0 again after a restart, unless it
    takes the current statements of another server first, as a peer does when it connects; the others
    refuse what it states before as out of date.
@@ -3229,7 +3274,160 @@ RNO-attested `ChargingStationProof` (`VerifiedChargingStation`) in two modes:
     `upMs × 10000 ≥ minimumAvailabilityBasisPoints × totalMs` (and `unknownMs == 0` when `policy.requireCompleteCoverage`
     is `true`).
 
-### 14.12 Open points
+### 14.12 General proofs of absence
+
+Verifiers check general proofs of absence (`verifyAbsenceProof` / `VerifiedAbsenceProof.TryVerify`) for one or more
+target `@id` spellings (`targetIds`, 1 to 16 non-empty strings, e.g. canonical spellings of an EVSE, station, pool,
+tariff, certificate or party identification) inside a child array `childArray` under an optional ancestor path
+`path = [{ childArray, id }, …]` of a `proof/v1` document (section 8.4):
+
+- **Root authorization:** the `proof/v1` document's `effectiveTree` root MUST verify either against RNO quorum
+  attestations under a `RoamingNetworkTrustAnchor` or `IRoamingNetworkTrustAuthority` at `at` (`trustSource:
+  "attestation"`, 8.5, 8.6, 13.1), or against the `effectiveTree` ETag of a verified `Checkpoint` / `Commit`
+  (`trustSource: "checkpoint-etag"`, 10.4).
+- **Path traversal & ancestor absence:** starting at `proof.roamingNetwork` (`TreeNodeKind = "roamingNetwork"`), for
+  each step `(stepArray, stepId)` in `path`:
+  - `stepArray` MUST be a defined child array of the current `TreeNodeKind` (8.2); else the proof MUST be refused.
+  - If `stepId` is present as a leaf in `stepArray` (complete `JArray` or partial `{@size, @leaves}`), traversal
+    descends into that child entity.
+  - If `stepId` is proven absent in `stepArray` by the bounding-leaf rule below, the target entity below it cannot
+    exist either: verification succeeds with `absentAtStep = { depth, childArray: stepArray, targetId: stepId }`.
+  - Otherwise (e.g. `stepArray` is pruned `{"@merkleRoot": "…", "@size": n}` or partial without bounding leaves around `stepId`), the
+    proof is inconclusive and MUST be refused.
+- **Bounding-leaf absence rule in `childArray`:** at the target parent entity, `childArray` MUST be a defined child
+  array of that parent's `TreeNodeKind`. For **every** `t` in `targetIds` (sorted ordinally without duplicates),
+  absence of `t` holds iff:
+  1. `childArray` is absent on the parent skeleton (`@size == 0`, `"empty-array"`), OR
+  2. `childArray` is a complete `JArray` (whose children's `@id`s are in strict ordinal order) and contains no element
+     with `@id == t` (`"complete-array"`), OR
+  3. `childArray` is a partial object `{"@size": N, "@leaves": [ … ]}` (`N ≥ 1`, `@leaves` sorted by strictly
+     increasing `@index` in `0 .. N − 1` and strictly increasing `@entity.@id`), contains no leaf with `@entity.@id == t`,
+     and contains either:
+     - a leaf with `@index == 0` and `t < leaf.@entity.@id` (`"before-first"`),
+     - a leaf with `@index == N − 1` and `leaf.@entity.@id < t` (`"after-last"`), or
+     - two **adjacent** leaves with `@index == i` and `@index == i + 1` satisfying
+       `leaf_i.@entity.@id < t < leaf_{i+1}.@entity.@id` (`"between-adjacent"`).
+  If `childArray` is pruned (`{"@merkleRoot": "…", "@size": n}`), if any `t` is present in `childArray`, or if the given leaves leave
+  an uninspected index gap (`j > i + 1`) across `t`, the proof MUST be refused.
+
+### 14.13 Post-quantum checkpoint evidence records
+
+Before the hash or signature algorithms of an epoch `sourceEpoch` weaken (e.g. classical elliptic-curve signatures
+before cryptographically relevant quantum computers), the roaming network operator quorum and/or independent witnesses
+re-attest historical checkpoints in a **checkpoint evidence record** (after RFC 4998, section 11.6 point 1):
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/roamingNetwork/checkpointEvidenceRecord/v1",
+  "roamingNetworkId": "rn1",
+  "sourceEpoch": 1,
+  "targetEpoch": 2,
+  "sequence": 0,
+  "previousRecordDigest": "<optional hex digest of prior evidence record in a renewal chain>",
+  "hashAlgorithm": "sha512",
+  "signatureAlgorithms": [ "Ed25519", "ML-DSA-65" ],
+  "checkpoints": [
+    { "checkpointId": "<epoch-1 checkpoint @id>", "sequence": 0, "commitId": "<commit @id>",
+      "eTags": [ … ], "fullCheckpointDigest": "<sha512 hex of canonical checkpoint JSON with signatures>" }
+  ],
+  "archiveTree": { "@merkleRoot": "<sha512 RFC 9162 MTH>", "@size": 1 },
+  "createdAt": "2026-10-25T12:00:00.000Z",
+  "signatures": [
+    { "algorithm": "ML-DSA-65", "keyId": "<key @id>", "role": "roamingNetworkOperator",
+      "signer": "DE*RNO", "signedAt": "2026-10-25T12:00:00.000Z", "value": "<Base64>" }
+  ] }
+```
+
+- **Hash agility & deterministic Merkle binding:**
+  - `hashAlgorithm` MUST be `"sha384"` or `"sha512"` (never `"sha256"`, so every evidence record upgrades hash strength
+    to at least 384 bits). `signatureAlgorithms` (1 to 8 distinct canonical COSE algorithm names in ordinal order)
+    declares the signature algorithms accepted on this record.
+  - `checkpoints` holds 1 to 1,024 entries of `sourceEpoch` (`1 ≤ sourceEpoch ≤ targetEpoch`), strictly ordered by
+    checkpoint `sequence` without duplicates. For each actual `Checkpoint` verified against the record, its
+    `roamingNetworkId`, `epoch == sourceEpoch`, `@id == checkpointId`, `sequence`, `commitId`, `eTags`, and
+    `fullCheckpointDigest == H_{hashAlgorithm}(canonicalJSON(checkpoint))` MUST match the entry, binding both the
+    checkpoint content and its original signatures.
+  - Each entry's RFC 9162 leaf hash is `H_{hashAlgorithm}(0x00 || canonicalJSON(entry))`, and `archiveTree` MUST equal
+    `{ "@merkleRoot": MTH_{hashAlgorithm}(leaves), "@size": checkpoints.length }`.
+  - `sequence` is `0` for an initial evidence record (`previousRecordDigest` MUST be absent) and `prev.sequence + 1`
+    for a renewal record re-timestamping an earlier evidence record (`previousRecordDigest` MUST equal
+    `H_{hashAlgorithm}(canonicalJSON(without(previousRecord, "signatures")))`, `createdAt ≥ prev.createdAt`, and
+    `targetEpoch ≥ prev.targetEpoch`).
+- **Signatures & verification** (`verifyCheckpointEvidenceRecord` / `CheckpointEvidenceRecord.TryVerify`):
+  - Each signature signs the canonical JSON of
+    `{ "@context": "https://open.charging.cloud/contexts/wwcp/roamingNetwork/checkpointEvidenceRecordSignature/v1", "algorithm", "keyId", "role", "signer"?, "signedAt", "evidenceRecord": <record without signatures, with @context> }`
+    using an algorithm listed in `signatureAlgorithms`, with `signedAt ≥ createdAt` (and `≤ evaluatedAt`).
+  - RNO signatures (`role == "roamingNetworkOperator"`) are verified under a current or historical `TrustContext` /
+    `OperatorTrust` at `sig.signedAt` (`requiredConsensus` distinct RNO holders when `requireOperatorQuorum` is `true`,
+    the default); witness signatures (`role == "witness"`) are verified against locally trusted `TrustedWitness` keys
+    valid at `sig.signedAt` (`≥ requiredWitnesses`, default `0`). Invalid or unrecognized extra signatures are passed
+    over without spoiling a valid quorum (10.2).
+
+### 14.14 Emergency epoch recovery
+
+When a roaming network operator loses control of a majority of its identity keys and therefore cannot sign a `KeyStatement`
+or the `final` checkpoint of `abandonedEpoch` (section 11.6 point 2), surviving RNO identity-key holders (if any) and
+independent witnesses that co-signed the latest witnessed checkpoint of `abandonedEpoch` execute an **emergency epoch
+recovery ceremony**:
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/roamingNetwork/epochRecovery/v1",
+  "roamingNetworkId": "rn1",
+  "abandonedEpoch": 1,
+  "newEpoch": { "epoch": 2, "profiles": { … } },
+  "anchorCheckpoint": {
+    "checkpointId": "<last witnessed checkpoint @id>", "sequence": 6,
+    "commitId": "<commit @id>", "revision": 18, "eTags": [ … ]
+  },
+  "newAnchor": {
+    "@id": "rn1", "urls": [ "https://hub.example/poi/RNs/rn1" ],
+    "keys": [ "<new holder key @id>", … ], "minConsensus": 2
+  },
+  "recoveryGenesis": { "@id": "<epoch-2 genesis @id>", "roamingNetworkId": "rn1", "revision": 0, "epoch": 2,
+                       "eTags": [ … ], "profiles": { … } },
+  "newOperator": { "@id": "DE*RNO", "minConsensus": 2, "identityKeys": [ … ], "keyStatement": { … },
+                   "signingKeyCertificates": [ … ] },
+  "reason": "Loss of 2-of-3 HSM shards at Alpha and Beta facilities",
+  "signedAt": "2026-10-26T12:00:00.000Z",
+  "validUntil": "2026-11-26T12:00:00.000Z",
+  "survivingHolderSignatures": [ { "algorithm": "Ed25519", "keyId": "<old identity key @id>", "value": "<Base64>" } ],
+  "witnessSignatures": [
+    { "witness": "WITNESS-DE-1", "algorithm": "Ed25519", "keyId": "<witness key @id>",
+      "signedAt": "2026-10-26T12:00:00.000Z", "value": "<Base64>" }
+  ] }
+```
+
+- **Cryptographic anti-takeover & anti-rollback invariants** (`verifyEpochRecovery` / `EpochRecovery.TryVerify`):
+  1. `newEpoch.epoch` MUST equal `abandonedEpoch + 1` (`abandonedEpoch ≥ 1`), `validUntil > signedAt`, `newAnchor` MUST
+     be a canonical embedded `TrustAnchor` without `@context` for `roamingNetworkId` with public `https://` URLs, and
+     `newOperator` MUST carry a valid `keyStatement` signed by at least `newAnchor.minConsensus` holders of `newAnchor`.
+  2. When the full `Checkpoint` object of `anchorCheckpoint` is supplied (mandatory unless pre-verified), its `@id`,
+     `epoch == abandonedEpoch`, `sequence`, `commitId`, `revision` and `eTags` MUST match `anchorCheckpoint`, AND it
+     MUST carry valid witness signatures of at least `requiredAnchorWitnesses` (default `2`) distinct locally trusted
+     witnesses (`policy.witnesses`), proving that the pre-loss history up to `anchorCheckpoint` was independently
+     witnessed and cannot be rolled back.
+  3. `recoveryGenesis` MUST be a valid genesis `Commit` of `newEpoch` (`revision == 0`, `epoch == newEpoch.epoch`,
+     `profiles == newEpoch.profiles`). When the pre-loss `anchorVersion` (`RoamingNetwork` of `anchorCheckpoint`) and
+     post-recovery `recoveryVersion` (`RoamingNetwork` of `recoveryGenesis`) are supplied, `anchorVersion` MUST match
+     `anchorCheckpoint.eTags`, `recoveryVersion` MUST match `recoveryGenesis.eTags`, and `recoveryVersion` MUST differ
+     from `anchorVersion` **only** in `operator` (`identityKeys`, `keyStatement`, `signingKeyCertificates`,
+     `minConsensus`, `lastChange`) and root `lastChange` — every CPO, pool, station, EVSE, tariff, manufacturer and
+     certificate of the network MUST remain byte-for-byte identical, preventing a recovery ceremony from tampering with
+     network infrastructure or historical metering keys!
+  4. Let `content` be the `epochRecovery/v1` object without `survivingHolderSignatures` and `witnessSignatures` (with
+     `@context`). Each entry in `survivingHolderSignatures` signs `canonicalJSON({ ...content, "algorithm", "keyId",
+     "role": "survivingHolder" })` with a distinct identity key from the verifier's pre-loss `TrustAnchor` /
+     `TrustContext` (`oldIdentityKeys`), counting at most one vote per pre-loss holder (`signedBySurvivingHolders ≥
+     policy.requiredSurvivingHolders`, default `1`; `0` is allowed ONLY when `policy.allowZeroSurvivingHolders` is
+     explicitly `true`). Each entry in `witnessSignatures` signs `canonicalJSON({ ...content, "algorithm", "keyId",
+     "role": "witness", "signedAt", "witness" })` with a locally trusted witness key (`policy.witnesses`) valid at
+     `signedAt`, requiring at least `policy.requiredRecoveryWitnesses` (default `2`) distinct witness organizations (or
+     distinct witness IDs when no organization map is given).
+  5. **Review-before-trust output:** `verifyEpochRecovery` / `EpochRecovery.TryVerify` NEVER mutates local trust
+     automatically; it returns a `VerifiedEpochRecovery` proposal (`recoveryDigest`, `newPolicyId`, `newAnchor`,
+     `signedBySurvivingHolders`, `signedByWitnesses`, `contentPreserved`) that preserves all historical verification up
+     to `anchorCheckpoint` and requires explicit caller/user approval before pinning `newAnchor` for `newEpoch`.
+
+### 14.15 Open points
 
 1. **Measurement keys beyond P-256 and EVSE meters (resolved in section 14.1):** deterministic `meterSource` selection
    (`"evse-meter"`, `"station-meter"`, `"charging-station"`), `signatureMethod` matching, COSE `EC2`/`OKP`/`AKP` and

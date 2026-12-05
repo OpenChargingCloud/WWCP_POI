@@ -106,20 +106,35 @@ namespace cloud.charging.open.protocols.WWCP.POI
             #region GET ~/RNs/{RN_Id}/keyStatements
 
             // The key statements of its operator one after the other, the oldest this server knows of first, the one of
-            // the head last: a verifier follows them from the identity keys it pinned to those of today
-            // (RoamingNetworkKeyStatement.TryVerifyChain; SPECIFICATION.md, section 8.6).
+            // the head last: merged across closed and active epochs and retained across compactions
+            // (RoamingNetworkKeyStatement.TryVerifyChain; SPECIFICATION.md, sections 8.6, 8.8 point 9, 10.6 and 11.4).
             AddEntityHandlers(roamingNetworkPath + "/keyStatements",
-                              request => !TryGetRequestedRoamingNetwork(request, out var roamingNetwork, out var errorResponse)
-                                             ? errorResponse
-                                             : EntityResponse(request,
-                                                              new JObject(
-                                                                  new JProperty(PropertyKeys.KeyStatements,
-                                                                                new JArray((roamingNetworkHistories.TryGetValue(roamingNetwork.Id, out var history)
-                                                                                                ? history.KeyStatements()
-                                                                                                : roamingNetwork.Operator?.KeyStatement is RoamingNetworkKeyStatement keyStatement
-                                                                                                      ? [ keyStatement ]
-                                                                                                      : []).Select(statement => statement.ToJSON(Embedded: true))))
-                                                              )));
+                              request => {
+
+                                  if (!TryGetRequestedRoamingNetwork(request, out var roamingNetwork, out var errorResponse))
+                                      return errorResponse;
+
+                                  var maxCount = RoamingNetworkHistory.DefaultMaxKeyStatements;
+                                  if (request.QueryString.GetString("maxCount") is String mcText)
+                                  {
+                                      if (!Int32.TryParse(mcText, out maxCount) || maxCount < 0 || maxCount > 10_000)
+                                          return EntityErrorResponse(request, HTTPStatusCode.BadRequest, "Invalid maxCount query parameter!");
+                                  }
+
+                                  var epochs = EpochsOf(roamingNetwork.Id);
+                                  var merged = epochs.Count > 0
+                                                   ? RoamingNetworkHistory.MergeKeyStatements(epochs.Select(h => h.KeyStatements(MaxCount: 0)), maxCount)
+                                                   : roamingNetwork.Operator?.KeyStatement is RoamingNetworkKeyStatement keyStatement
+                                                         ? (IReadOnlyList<RoamingNetworkKeyStatement>) [ keyStatement ]
+                                                         : [];
+
+                                  return EntityResponse(request,
+                                                        new JObject(
+                                                            new JProperty(PropertyKeys.KeyStatements,
+                                                                          new JArray(merged.Select(statement => statement.ToJSON(Embedded: true))))
+                                                        ));
+
+                              });
 
             #endregion
 
@@ -218,6 +233,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                               request => EVSE_Id.TryParse(request.ParsedURLParameters.ElementAtOrDefault(1) ?? "", out var evseId)
                                              ? OfferProofResponse(request, evseId)
                                              : EntityErrorResponse(request, HTTPStatusCode.BadRequest, "Invalid EVSE identification!"));
+
+            #endregion
+
+            #region GET ~/RNs/{RN_Id}/absenceProof
+
+            AddEntityHandlers(roamingNetworkPath + "/absenceProof",
+                              AbsenceProofResponse);
 
             #endregion
 
@@ -351,6 +373,60 @@ namespace cloud.charging.open.protocols.WWCP.POI
             return TryGetOfferProof(roamingNetwork, EVSEId, providerId, hashAlgorithm, out var proof, out var proofError)
                        ? EntityResponse(Request, proof.ToJSON())
                        : EntityErrorResponse(Request, HTTPStatusCode.NotFound, proofError);
+
+        }
+
+        private HTTPResponse AbsenceProofResponse(HTTPRequest Request)
+        {
+
+            if (!TryGetRequestedRoamingNetwork(Request, out var roamingNetwork, out var errorResponse))
+                return errorResponse;
+
+            var childArray = Request.QueryString.GetString("childArray")?.Trim();
+            var targetRaw  = Request.QueryString.GetString("targetId");
+
+            if (String.IsNullOrEmpty(childArray) || String.IsNullOrEmpty(targetRaw))
+                return EntityErrorResponse(Request, HTTPStatusCode.BadRequest, "Query parameters 'childArray' and 'targetId' are required!");
+
+            var targetIds = targetRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            var pathSteps = new List<AbsencePathStep>();
+            if (Request.QueryString.GetString("path") is String pathRaw && pathRaw.Trim().Length > 0)
+            {
+                foreach (var seg in pathRaw.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var colon = seg.IndexOf(':');
+                    if (colon <= 0 || colon == seg.Length - 1)
+                        return EntityErrorResponse(Request, HTTPStatusCode.BadRequest, "Invalid 'path' segment; expected 'childArray:id/...'!");
+                    pathSteps.Add(new AbsencePathStep(seg[..colon], seg[(colon + 1)..]));
+                }
+            }
+
+            ETagHashAlgorithm? hashAlgorithm = null;
+            if (Request.QueryString.GetString(PropertyKeys.HashAlgorithm) is String hashAlgorithmText)
+            {
+                if (!ETagHashAlgorithmExtensions.TryParse(hashAlgorithmText, out var parsed) || !roamingNetwork.TreeHashAlgorithms.Contains(parsed))
+                    return EntityErrorResponse(Request, HTTPStatusCode.BadRequest, $"Unsupported hashAlgorithm '{hashAlgorithmText}'!");
+                hashAlgorithm = parsed;
+            }
+
+            Boolean ok;
+            RoamingNetworkProof? proof;
+            String? proofError;
+
+            if (roamingNetworkHistories.TryGetValue(roamingNetwork.Id, out var history))
+            {
+                ok = history.TryGetAbsenceProof(pathSteps, childArray, targetIds, out proof, out proofError, hashAlgorithm, TimeProvider.GetUtcNow());
+            }
+            else
+            {
+                var tree = roamingNetwork.EffectiveTree(hashAlgorithm ?? roamingNetwork.TreeHashAlgorithms[0]);
+                ok = tree.TryGetAbsenceProof(pathSteps, childArray, targetIds, out proof, out proofError);
+            }
+
+            return ok && proof is not null
+                       ? EntityResponse(Request, proof.ToJSON())
+                       : EntityErrorResponse(Request, HTTPStatusCode.BadRequest, proofError);
 
         }
 
@@ -539,6 +615,47 @@ namespace cloud.charging.open.protocols.WWCP.POI
                            History.TryGetOfferProof(evseId, out var proof, out var proofError, providerId, hashAlgorithm, TimeProvider.GetUtcNow())
                                ? request.Respond(proof.ToJSON())
                                : request.Error(POIWebSocketErrorCodes.NotFound, proofError)
+                       );
+
+            });
+
+            WebSocketServer.AddCommand("absenceProof", request => {
+
+                ETagHashAlgorithm? hashAlgorithm = null;
+
+                if (request.Payload[PropertyKeys.HashAlgorithm] is JToken hashAlgorithmJSON)
+                {
+                    if (hashAlgorithmJSON.Type != JTokenType.String ||
+                        !ETagHashAlgorithmExtensions.TryParse(hashAlgorithmJSON.Value<String>() ?? "", out var parsed))
+                    {
+                        return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, "Invalid hashAlgorithm!"));
+                    }
+                    hashAlgorithm = parsed;
+                }
+
+                var childArray = request.Payload["childArray"]?.Value<String>();
+                if (String.IsNullOrWhiteSpace(childArray) || request.Payload["targetIds"] is not JArray targetsArr)
+                    return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, "absenceProof requires 'childArray' and 'targetIds'!"));
+
+                var targetIds = targetsArr.Select(t => t.Value<String>() ?? "").ToArray();
+                var pathSteps = new List<AbsencePathStep>();
+
+                if (request.Payload["path"] is JArray pathArr)
+                {
+                    foreach (var item in pathArr.OfType<JObject>())
+                    {
+                        var ca = item["childArray"]?.Value<String>();
+                        var id = item["id"]?.        Value<String>();
+                        if (String.IsNullOrEmpty(ca) || String.IsNullOrEmpty(id))
+                            return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, "Invalid absenceProof path step!"));
+                        pathSteps.Add(new AbsencePathStep(ca, id));
+                    }
+                }
+
+                return Task.FromResult(
+                           History.TryGetAbsenceProof(pathSteps, childArray, targetIds, out var proof, out var proofError, hashAlgorithm, TimeProvider.GetUtcNow())
+                               ? request.Respond(proof.ToJSON())
+                               : request.Error(POIWebSocketErrorCodes.FormatViolation, proofError)
                        );
 
             });

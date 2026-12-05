@@ -39,7 +39,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// The most key statements given at once: whoever asks is not known, and what it is given grows with every
         /// change of the holders.
         /// </summary>
-        public const Int32 DefaultMaxKeyStatements = 100;
+        public const Int32  DefaultMaxKeyStatements  = 100;
+
+        /// <summary>
+        /// The JSON key of retained key statements in a snapshot.
+        /// </summary>
+        internal const String KeyStatementsJSONProperty = "keyStatements";
+
+        /// <summary>
+        /// Historical key statements retained before older commits were compacted away or carried across epoch handoffs
+        /// (SPECIFICATION.md, sections 8.6, 8.8 point 9, 10.6 and 11.4).
+        /// </summary>
+        private readonly List<RoamingNetworkKeyStatement> retainedKeyStatements = [];
+        private readonly Lock                             keyStatementRetentionLock = new ();
 
         #endregion
 
@@ -47,14 +59,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// The key statements of the operator of the roaming network this history knows of, the oldest first, the one of
-        /// its head last, each once: the one its first commit changing it found, where it holds such a commit, those the
-        /// commits the head follows stated since, and the one of the head. None for an operator stating no keys. A
-        /// history started from a snapshot, or one that dropped older commits (10.6), begins with the oldest it still
-        /// knows of, and of more than the given number the latest are given: a verifier trusting only older keys needs
-        /// a newer trust anchor then. They say who held the keys one after the other, not that the last of them is
-        /// the one of today: that, the attestations of the head say (8.5).
+        /// its head last, each once: retained statements from compacted commits and preceding epochs first, then those the
+        /// commits the head follows stated since, and the one of the head. Pass <c>0</c> for <paramref name="MaxCount"/> to
+        /// return every statement without truncation.
         /// </summary>
-        /// <param name="MaxCount">The maximum number of key statements to return, the latest ones.</param>
+        /// <param name="MaxCount">The maximum number of key statements to return, the latest ones (0 = all).</param>
         public IReadOnlyList<RoamingNetworkKeyStatement> KeyStatements(Int32 MaxCount = DefaultMaxKeyStatements)
         {
 
@@ -62,6 +71,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var head        = Head;
             var followed    = view.Ancestors(head.Commit.Id);
             var statements  = new List<RoamingNetworkKeyStatement>();
+
+            lock (keyStatementRetentionLock)
+            {
+                foreach (var retained in retainedKeyStatements)
+                    if (statements.Count == 0 || !Same(statements[^1], retained))
+                        statements.Add(retained);
+            }
 
             void Add(JToken? JSON)
             {
@@ -112,6 +128,132 @@ namespace cloud.charging.open.protocols.WWCP.POI
                        ? statements.GetRange(statements.Count - MaxCount, MaxCount)
                        : statements;
 
+        }
+
+        /// <summary>
+        /// Merge ordered key-statement lists across epochs or snapshots, deduplicating adjacent identical statements.
+        /// </summary>
+        public static IReadOnlyList<RoamingNetworkKeyStatement> MergeKeyStatements(IEnumerable<IEnumerable<RoamingNetworkKeyStatement>> Sources,
+                                                                                   Int32                                                MaxCount = DefaultMaxKeyStatements)
+        {
+            var merged = new List<RoamingNetworkKeyStatement>();
+            foreach (var source in Sources ?? [])
+                foreach (var statement in source ?? [])
+                    if (statement is not null && (merged.Count == 0 || !Same(merged[^1], statement)))
+                        merged.Add(statement);
+
+            return MaxCount > 0 && merged.Count > MaxCount
+                       ? merged.GetRange(merged.Count - MaxCount, MaxCount)
+                       : merged;
+        }
+
+        internal void RetainKeyStatementsBeforeCompaction(RoamingNetworkCommit NewRoot,
+                                                          RoamingNetwork       RootVersion)
+        {
+            // Called while historyLock is held BEFORE dropped commits are cleared!
+            var ancestors = Ancestors(NewRoot.Id);
+            var combined  = new List<RoamingNetworkKeyStatement>();
+
+            lock (keyStatementRetentionLock)
+            {
+                foreach (var r in retainedKeyStatements)
+                    if (combined.Count == 0 || !Same(combined[^1], r))
+                        combined.Add(r);
+
+                void AddToken(JToken? JSON)
+                {
+                    if (JSON is JObject json &&
+                        RoamingNetworkKeyStatement.TryParse(json, out var ks, out _) &&
+                        (combined.Count == 0 || !Same(combined[^1], ks)))
+                    {
+                        combined.Add(ks);
+                    }
+                }
+
+                foreach (var commit in commits)
+                {
+                    if (commit.ChangeSet is null || !ancestors.Contains(commit.Id))
+                        continue;
+
+                    foreach (var change in commit.ChangeSet.Changes)
+                    {
+                        if (change.EntityType   != nameof(RoamingNetworkOperator)                   ||
+                            change.PropertyName != RoamingNetworkOperator.PropertyKeys.KeyStatement ||
+                            change.IsElementChange)
+                        {
+                            continue;
+                        }
+
+                        if (combined.Count == 0)
+                            AddToken(change.OldValue);
+
+                        AddToken(change.NewValue);
+                    }
+                }
+
+                if (RootVersion.Operator?.KeyStatement is RoamingNetworkKeyStatement rootKs &&
+                    (combined.Count == 0 || !Same(combined[^1], rootKs)))
+                {
+                    combined.Add(rootKs);
+                }
+
+                retainedKeyStatements.Clear();
+                retainedKeyStatements.AddRange(combined);
+            }
+        }
+
+        internal JArray? RetainedKeyStatementsJSON()
+        {
+            lock (keyStatementRetentionLock)
+            {
+                return retainedKeyStatements.Count > 0
+                           ? new JArray(retainedKeyStatements.Select(s => s.ToJSON(Embedded: true)))
+                           : null;
+            }
+        }
+
+        internal Boolean TryTakeRetainedKeyStatements(JToken?                              JSON,
+                                                      [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out String? ErrorResponse)
+        {
+            ErrorResponse = null;
+
+            if (JSON is null || JSON.Type == JTokenType.Null)
+                return true;
+
+            if (JSON is not JArray arr)
+            {
+                ErrorResponse = "The keyStatements of a snapshot must be a JSON array!";
+                return false;
+            }
+
+            var parsed = new List<RoamingNetworkKeyStatement>(arr.Count);
+            foreach (var item in arr)
+            {
+                String? ksError = null;
+                if (item is not JObject obj ||
+                    !RoamingNetworkKeyStatement.TryParse(obj, out var ks, out ksError))
+                {
+                    ErrorResponse = $"Invalid keyStatement in snapshot: {ksError ?? "must be a JSON object"}";
+                    return false;
+                }
+
+                if (ks.RoamingNetworkId != RoamingNetworkId)
+                {
+                    ErrorResponse = $"Snapshot keyStatement names '{ks.RoamingNetworkId}', not '{RoamingNetworkId}'!";
+                    return false;
+                }
+
+                if (parsed.Count == 0 || !Same(parsed[^1], ks))
+                    parsed.Add(ks);
+            }
+
+            lock (keyStatementRetentionLock)
+            {
+                retainedKeyStatements.Clear();
+                retainedKeyStatements.AddRange(parsed);
+            }
+
+            return true;
         }
 
         private static Boolean Same(RoamingNetworkKeyStatement  Left,

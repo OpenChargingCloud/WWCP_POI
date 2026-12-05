@@ -462,10 +462,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
         {
             lock (statusStatementLock)
             {
-                return checkpointStatusStatements.TryGetValue(CheckpointId, out var ordered)
-                           ? ordered
-                           : null;
+                if (checkpointStatusStatements.TryGetValue(CheckpointId, out var ordered))
+                    return ordered;
             }
+
+            return TryGetArchivedCheckpointStatusStatements(CheckpointId, out var archived)
+                       ? archived
+                       : null;
         }
 
         /// <summary>

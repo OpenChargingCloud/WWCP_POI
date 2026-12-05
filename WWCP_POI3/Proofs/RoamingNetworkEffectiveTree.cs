@@ -33,7 +33,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
     /// children of their child arrays. The charging pools, charging stations and EVSEs below are calculated again for a
     /// proof: a pool is small, and the operator keeps the digests of all of them.
     /// </summary>
-    public sealed class RoamingNetworkEffectiveTree
+    public sealed partial class RoamingNetworkEffectiveTree
     {
 
         #region Data

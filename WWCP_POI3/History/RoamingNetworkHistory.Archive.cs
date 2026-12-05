@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 
 using org.GraphDefined.Vanaheimr.Illias;
@@ -173,6 +174,31 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             var baseJSON        = SnapshotJSON(oldRoot, rootVersion, StatusOf: null);
 
+            var segmentCommitIds = new HashSet<RoamingNetworkCommit_Id>(Dropped) { NewRoot.Id };
+            var segmentCheckpoints = checkpoints.Where(cp => segmentCommitIds.Contains(cp.CommitId)).
+                                                 Select(cp => cp.Id).
+                                                 ToArray();
+
+            Dictionary<RoamingNetworkCheckpoint_Id, ImmutableArray<RoamingNetworkPriceStatement>>?  archivedPrices   = null;
+            Dictionary<RoamingNetworkCheckpoint_Id, ImmutableArray<RoamingNetworkStatusStatement>>? archivedStatuses = null;
+
+            if (segmentCheckpoints.Length > 0)
+            {
+                lock (priceStatementLock)
+                {
+                    foreach (var cpId in segmentCheckpoints)
+                        if (checkpointPriceStatements.TryGetValue(cpId, out var ps) && ps.Length > 0)
+                            (archivedPrices ??= [])[cpId] = ps;
+                }
+
+                lock (statusStatementLock)
+                {
+                    foreach (var cpId in segmentCheckpoints)
+                        if (checkpointStatusStatements.TryGetValue(cpId, out var ss) && ss.Length > 0)
+                            (archivedStatuses ??= [])[cpId] = ss;
+                }
+            }
+
             currentArchive.Append(new RoamingNetworkArchiveSegment(
                                       new RoamingNetworkArchiveSegmentInfo(number,
                                                                            oldRoot.Id,
@@ -182,11 +208,57 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                            [ .. segmentCommits.Select(commit => commit.Id) ],
                                                                            Timestamp.Now),
                                       baseJSON,
-                                      segmentCommits
+                                      segmentCommits,
+                                      archivedPrices,
+                                      archivedStatuses
                                   ));
 
             ForgetArchiveIndex();
 
+        }
+
+        internal Boolean TryGetArchivedCheckpointPriceStatements(RoamingNetworkCheckpoint_Id                                           CheckpointId,
+                                                                 [NotNullWhen(true)] out ImmutableArray<RoamingNetworkPriceStatement>  Statements)
+        {
+            Statements = default;
+
+            if (Archive is not IRoamingNetworkHistoryArchive currentArchive)
+                return false;
+
+            foreach (var info in currentArchive.Segments)
+            {
+                if (currentArchive.Load(info.Number) is RoamingNetworkArchiveSegment seg &&
+                    seg.CheckpointPriceStatements is not null &&
+                    seg.CheckpointPriceStatements.TryGetValue(CheckpointId, out var found))
+                {
+                    Statements = found;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal Boolean TryGetArchivedCheckpointStatusStatements(RoamingNetworkCheckpoint_Id                                            CheckpointId,
+                                                                  [NotNullWhen(true)] out ImmutableArray<RoamingNetworkStatusStatement>  Statements)
+        {
+            Statements = default;
+
+            if (Archive is not IRoamingNetworkHistoryArchive currentArchive)
+                return false;
+
+            foreach (var info in currentArchive.Segments)
+            {
+                if (currentArchive.Load(info.Number) is RoamingNetworkArchiveSegment seg &&
+                    seg.CheckpointStatusStatements is not null &&
+                    seg.CheckpointStatusStatements.TryGetValue(CheckpointId, out var found))
+                {
+                    Statements = found;
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         #endregion

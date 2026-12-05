@@ -437,10 +437,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
         {
             lock (priceStatementLock)
             {
-                return checkpointPriceStatements.TryGetValue(CheckpointId, out var ordered)
-                           ? ordered
-                           : null;
+                if (checkpointPriceStatements.TryGetValue(CheckpointId, out var ordered))
+                    return ordered;
             }
+
+            return TryGetArchivedCheckpointPriceStatements(CheckpointId, out var archived)
+                       ? archived
+                       : null;
         }
 
         #endregion
