@@ -1329,6 +1329,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (head.Commit.Id == CommitId)
                     Volatile.Write(ref this.head, head with { Commit = commit });
 
+                if (!loading && tips.Count > 1)
+                    ReevaluateHeadLocked(Timestamp.Now);
+
                 // One failing subscriber must neither fail the signatures nor keep them from the others.
                 foreach (var subscriber in OnCommitSignatures?.GetInvocationList().Cast<OnRoamingNetworkCommitSignaturesDelegate>() ?? [])
                 {
@@ -1551,7 +1554,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 tips.Remove(parentId);
 
             tips.Add(Commit.Id);
-            tips.Sort((tip1, tip2) => IsCanonicalOrder(commits[commitIndex[tip1]], commits[commitIndex[tip2]]) ? (tip1 == tip2 ? 0 : -1) : 1);
+            SortTipsLocked(Timestamp.Now);
 
             // The view before the head: every commit a reader sees as the head is in it.
             PublishTips();
@@ -1564,6 +1567,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             {
                 Volatile.Write(ref head, newHead);
                 RuntimeStatus.Attach(newHead.RoamingNetwork);
+                UpdatePendingKeyStatementsForHead(newHead, Timestamp.Now);
             }
 
             RetainVersions();
@@ -1621,14 +1625,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     for (var j = i + 1; j < tips.Count && !merged; j++)
                     {
 
-                        if (conflictingTips.TryGetValue((tips[i], tips[j]), out var knownConflicts))
+                        var tipI          = commits[commitIndex[tips[i]]];
+                        var tipJ          = commits[commitIndex[tips[j]]];
+                        var (left, right) = IsCanonicalOrder(tipI, tipJ) ? (tipI, tipJ) : (tipJ, tipI);
+
+                        if (conflictingTips.TryGetValue((left.Id, right.Id), out var knownConflicts))
                         {
                             found.AddRange(knownConflicts);
                             continue;
                         }
-
-                        var left   = commits[commitIndex[tips[i]]];
-                        var right  = commits[commitIndex[tips[j]]];
 
                         Boolean                                     mergeable;
                         RoamingNetwork?                             roamingNetwork;

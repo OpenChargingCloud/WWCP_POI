@@ -104,30 +104,48 @@ and `customerConsentReceipt/v1`) in [SPECIFICATION.md](SPECIFICATION.md) `14.5` 
 
 ## WP 2: Decentralized Multi-Hub Quorum and Witness Operations (Priority 2)
 
-### 2.1 Distributed Co-Signing of Pending Change Sets Across RNO Hubs
-Per [SPECIFICATION.md](SPECIFICATION.md) section 7 (point 1), `pendingChangeSets` currently wait on a single server; if
-that server is unreachable, multi-party co-signing stalls.
-* **To-do:** Synchronize `pendingChangeSets`, incoming co-signatures (`addPendingSignatures`), and `withdrawChangeSet`
-  across `RoamingNetworkPeer`s of the roaming network operator's shareholders over the history WebSocket, preserving the
-  DoS bounds (`MaxPendingChangeSetsPerParty = 50`, 30-day expiry, verified initial owner signature).
-* **To-do:** Replicate pending shareholder admission/dismissal key-statement proposals (`Admit` / `Dismiss`) across RNO
-  hubs so no single hub monopolizes governance transitions.
+### 2.1 ✅ Distributed Co-Signing of Pending Change Sets Across RNO Hubs (Done)
+Specified and implemented multi-hub co-signing and governance synchronization in [SPECIFICATION.md](SPECIFICATION.md)
+sections `4.2`, `7`, and `8.6`, `RoamingNetworkHistory`, `POI_API`, and `RoamingNetworkPeer`:
+* **Pending change-set & withdrawal sync:** Synchronizes `pendingChangeSets`, incoming co-signatures, and signed
+  `withdrawChangeSet` objects across `RoamingNetworkPeer`s over the history WebSocket (preserving per-party quotas,
+  30-day expiry, verified initial owner signatures, persisted signed withdrawals across restarts/compaction, and
+  offline-reconnect withdrawal precedence so disconnected peers never revive withdrawn change sets).
+* **Pending RNO `KeyStatement` proposals (`Admit` / `Dismiss`):** Added `~/history/keyStatements/pending` (HTTP +
+  WebSocket `pendingKeyStatements` / `proposeKeyStatement` + store persistence + `RoamingNetworkPeer` sync), requiring a
+  valid signature by a current RNO identity key of the head and canonically ordering merged signatures by `keyId` so all
+  shareholder hubs converge on identical `keyStatement` representations and `afterETags` even when the originating hub
+  goes offline.
 
-### 2.2 Automated Checkpoints, Compaction, and Witness Service Mode in `RoamingHubCLI`
-`WWCP_POI3` implements checkpoints, archives, and `RoamingNetworkWitnessJournal` (examples A4–A9), while `RoamingHubCLI`
-does not yet schedule them automatically.
-* **To-do:** Add a configurable checkpoint scheduler in `RoamingHubCLI` (collecting RNO quorum checkpoint signatures and
-  rolling up current `PriceStatements`).
-* **To-do:** Provide a dedicated **witness mode** (in `RoamingHubCLI` or a lightweight `POIWitnessCLI`) for both
-  checkpoint witnessing (section 10.2) and independent pre-session `PricePublicationReceipt` signing (section 14.6),
-  backed by `RoamingNetworkWitnessJournal`.
+### 2.2 ✅ Automated Checkpoints, Compaction, and Witness Service Mode (Done)
+Specified and implemented automated checkpoint scheduling, multi-hub RNO checkpoint co-signing, and a dedicated
+independent witness service in [SPECIFICATION.md](SPECIFICATION.md) sections `10.2`, `10.3`, `10.6`, and `14.6`,
+`RoamingNetworkCheckpointScheduler`, `RoamingNetworkWitnessService`, and `POI_API.Witness`:
+* **Automated checkpoint & compaction scheduler (`RoamingNetworkCheckpointScheduler`):** Proposes scheduled checkpoints
+  rolling up pending CPO `PriceStatements`, automatically co-signs peer checkpoints across RNO shareholder hubs via
+  `TryCoSignCheckpoint` / `HasOperatorQuorumOnCheckpoint`, refreshes 15-minute head `attestations`, and triggers
+  compaction once both RNO quorum and the configured witness signature threshold (`RequiredWitnessSignaturesForCompaction`)
+  are reached.
+* **Dedicated read-only witness service (`RoamingNetworkWitnessService` + `POI_API.Witness`):** Follows networks
+  commit-by-commit from genesis (`JoinFromCheckpoint = false`), witnesses verified checkpoints through a durable
+  `RoamingNetworkWitnessJournal` (`GET ~/witness/journal`, refusing split-view checkpoints of equal sequence), and
+  independently fetches publicly served station proofs + CPO-signed `PriceStatements` over public HTTPS URLs to issue
+  pre-session `PricePublicationReceipt`s (`POST ~/witness/pricePublicationReceipts`).
 
-### 2.3 Cross-Hub Root Attestation Gossip & Quorum-Anchored Head Selection
-* **To-do:** Exchange periodic 15-minute RNO root `attestations` automatically across all RNO shareholder hubs so every
-  mirror URL listed in a trust anchor serves quorum-attested station and offer proofs at all times.
-* **To-do:** Resolve [SPECIFICATION.md](SPECIFICATION.md) section 7 (point 2): when `AuthorizeCommitPush` accepts commits
-  from peers, prevent a compromised party key on a conflicting side branch with a higher `revision` from displacing a
-  quorum-attested `Head` or blocking compaction indefinitely.
+### 2.3 ✅ Cross-Hub Root Attestation Gossip & Quorum-Anchored Head Selection (Done)
+Specified and implemented bidirectional attestation gossip, quorum-anchored head selection, and compaction pruning of
+abandoned side branches in [SPECIFICATION.md](SPECIFICATION.md) sections `5.3`, `7` (resolving open point 1), `8.5`, and
+`10.6`, `WWCP_POI3`, `WWCP_POI.TS`, and `WWCPPOIConformanceTests`:
+* **Bidirectional `RoamingNetworkPeer` attestation gossip:** Automatically exchanges verified RNO root `attestations`
+  (`VerifyCertifiedOperatorAttestation`, loop-free `PushAttestations` / `addAttestations`) across all shareholder hubs
+  so every mirror URL listed in a trust anchor serves quorum-attested station and offer proofs when each hub holds only
+  its own local signing key.
+* **Quorum-anchored head selection & side-branch compaction:** Orders conflicting tips by `QuorumAnchoredRevision`
+  descending (RNO quorum via commit signatures, checkpoint signatures, or valid root attestations) before breaking ties
+  by canonical commit order (`revision` descending, `@id` ascending — while merge `parentIds` retain pure commit order),
+  prunes abandoned unquorumed conflicting side branches during `Compact()` while keeping `ArchiveSegment`s strictly
+  linear, and pins parity between `WWCP_POI3` and `selectCanonicalHead` (`WWCP_POI.TS`) with 12 golden `headSelections`
+  vectors in `poi-histories.json`.
 
 ---
 

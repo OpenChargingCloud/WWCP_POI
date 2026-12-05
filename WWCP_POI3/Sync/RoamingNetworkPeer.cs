@@ -572,7 +572,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         if (options.PushPriceStatements)
                             PushMissingPriceStatements(pushes.Writer);
 
-                        var pushing = options.PushCommits || options.PushStatus || options.PushCheckpoints || options.PushPriceStatements
+                        // The pending change sets, withdrawals and candidate key statements waiting here that the other server misses.
+                        if (options.PushPendingChangeSets)
+                            PushMissingPendingChangeSets(pushes.Writer);
+
+                        if (options.PushPendingKeyStatements)
+                            PushMissingPendingKeyStatements(pushes.Writer);
+
+                        // Root attestations of the head made or taken here that the other server misses.
+                        if (options.PushAttestations)
+                            PushMissingAttestations(pushes.Writer);
+
+                        var pushing = options.PushCommits || options.PushStatus || options.PushCheckpoints || options.PushPriceStatements ||
+                                      options.PushPendingChangeSets || options.PushPendingKeyStatements || options.PushAttestations
                                           ? PushAsync(currentConnection, pushes.Reader, following.Token)
                                           : Task.CompletedTask;
 
@@ -685,7 +697,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (options.FollowPriceStatements)
                 topics.Add(POI_API.PriceStatementsTopic);
 
+            if (options.FollowPendingChangeSets)
+                topics.Add(POI_API.PendingChangeSetsTopic);
+
             await Expect(Connection, "subscribe", new JObject(new JProperty(POIWebSocketServer.PropertyKeys.Topics, topics)), CancellationToken);
+
+            if (options.FollowPendingKeyStatements)
+                await Connection.RequestAsync("subscribe",
+                                              new JObject(new JProperty(POIWebSocketServer.PropertyKeys.Topics, new JArray(POI_API.PendingKeyStatementsTopic))),
+                                              CancellationToken);
 
             // Each alone: the other server may not know one of them, which is no reason not to follow it.
             foreach (var furtherTopic in options.FurtherTopics ?? [])
@@ -718,6 +738,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             await CatchUpAsync(Connection, CancellationToken);
 
+            // Before pushing missing commits: merging pending co-signatures from the other server may complete a quorum and
+            // commit locally, and PushMissingCommitsAsync then sends that commit back right away.
+            if (options.FollowPendingKeyStatements || options.PushPendingKeyStatements)
+                await SynchronizePendingKeyStatementsAsync(Connection, CancellationToken);
+
+            if (options.FollowPendingChangeSets || options.PushPendingChangeSets)
+                await SynchronizePendingChangeSetsAsync(Connection, CancellationToken);
+
             if (options.PushCommits)
                 await PushMissingCommitsAsync(Connection, CancellationToken);
 
@@ -726,7 +754,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 await SynchronizeCheckpointsAsync(Connection, CancellationToken);
 
             // After the commits as well: an attestation names a commit.
-            if (options.VerifyAttestation is not null)
+            if (options.VerifyAttestation is not null || options.PushAttestations)
                 await SynchronizeAttestationsAsync(Connection, CancellationToken);
 
             // After the commits as well: a price statement names an entity.
@@ -800,6 +828,18 @@ namespace cloud.charging.open.protocols.WWCP.POI
                             TakePriceStatement(payload);
                             break;
 
+                        case "pendingChangeSet" when options.FollowPendingChangeSets:
+                            TakePendingChangeSet(payload);
+                            if (options.FurtherTopics?.Contains(POI_API.PendingChangeSetsTopic) == true)
+                                NotifyFurtherTopic(push.Action, payload);
+                            break;
+
+                        case "pendingKeyStatement" when options.FollowPendingKeyStatements:
+                            TakePendingKeyStatement(payload);
+                            if (options.FurtherTopics?.Contains(POI_API.PendingKeyStatementsTopic) == true)
+                                NotifyFurtherTopic(push.Action, payload);
+                            break;
+
                         case "commitAnnouncement":
                             if (payload[RoamingNetworkCommitSignature.PropertyKeys.CommitId]?.Value<String>() is not String commitIdText ||
                                 !RoamingNetworkCommit_Id.TryParse(commitIdText, out var commitId) ||
@@ -818,14 +858,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                         // Of a further topic: a notice for whoever asked for it.
                         default:
-                            try
-                            {
-                                OnNotice?.Invoke(this, push.Action, payload);
-                            }
-                            catch (Exception e)
-                            {
-                                RaiseError($"A push '{push.Action}' of the other server could not be taken: {e.Message}", e);
-                            }
+                            NotifyFurtherTopic(push.Action, payload);
                             break;
 
                     }
@@ -960,7 +993,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 watched.OnCommitAnnouncement          -= Announced;
                 watched.RuntimeStatus.OnStatusUpdate  -= StatusUpdated;
                 watched.OnPriceStatement              -= PriceStatementTaken;
+                watched.OnAttestation                 -= AttestationTaken;
                 WatchCheckpoints(watched, false);
+                WatchCoSigning  (watched, false);
             }
 
             watched = outgoing is not null ? History : null;
@@ -977,7 +1012,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (options.PushPriceStatements)
                     watched.OnPriceStatement              += PriceStatementTaken;
 
+                if (options.PushAttestations)
+                    watched.OnAttestation                 += AttestationTaken;
+
                 WatchCheckpoints(watched, true);
+                WatchCoSigning  (watched, true);
 
             }
 
@@ -1328,13 +1367,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                      CancellationToken      CancellationToken)
         {
 
-            var pushCommits          = options.PushCommits;
-            var pushStatus           = options.PushStatus;
-            var pushCheckpoints      = options.PushCheckpoints;
-            var pushPriceStatements  = options.PushPriceStatements;
-            Object? next             = null;
+            var pushCommits               = options.PushCommits;
+            var pushStatus                = options.PushStatus;
+            var pushCheckpoints           = options.PushCheckpoints;
+            var pushPriceStatements       = options.PushPriceStatements;
+            var pushPendingChangeSets     = options.PushPendingChangeSets;
+            var pushPendingKeyStatements  = options.PushPendingKeyStatements;
+            var pushAttestations          = options.PushAttestations;
+            Object? next                  = null;
 
-            while (pushCommits || pushStatus || pushCheckpoints || pushPriceStatements)
+            while (pushCommits || pushStatus || pushCheckpoints || pushPriceStatements || pushPendingChangeSets || pushPendingKeyStatements || pushAttestations)
             {
 
                 if (next is null)
@@ -1416,6 +1458,53 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                     if (pushCheckpoints && !await TryPushCheckpointSignaturesAsync(Connection, checkpointSignatures, CancellationToken))
                         pushCheckpoints = false;
+
+                }
+
+                else if (next is PendingChangeSetPush pendingChangeSet)
+                {
+
+                    next = null;
+
+                    if (pushPendingChangeSets && !await TryPushPendingChangeSetAsync(Connection, pendingChangeSet, CancellationToken))
+                        pushPendingChangeSets = false;
+
+                }
+
+                else if (next is PendingChangeSetWithdrawalPush pendingWithdrawal)
+                {
+
+                    next = null;
+
+                    if (pushPendingChangeSets && !await TryPushPendingWithdrawalAsync(Connection, pendingWithdrawal, CancellationToken))
+                        pushPendingChangeSets = false;
+
+                }
+
+                else if (next is PendingKeyStatementPush pendingKeyStatement)
+                {
+
+                    next = null;
+
+                    if (pushPendingKeyStatements && !await TryPushPendingKeyStatementAsync(Connection, pendingKeyStatement, CancellationToken))
+                        pushPendingKeyStatements = false;
+
+                }
+
+                else if (next is RoamingNetworkAttestation firstAttestation)
+                {
+
+                    var attestations = new List<RoamingNetworkAttestation> { firstAttestation };
+                    next = null;
+
+                    while (attestations.Count < options.MaxStatusUpdatesPerRequest && Pushes.TryRead(out next) && next is RoamingNetworkAttestation attestation)
+                    {
+                        attestations.Add(attestation);
+                        next = null;
+                    }
+
+                    if (pushAttestations && !await TryPushAttestationsAsync(Connection, attestations, CancellationToken))
+                        pushAttestations = false;
 
                 }
 
@@ -1526,6 +1615,22 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
             catch
             { }
+        }
+
+        private void NotifyFurtherTopic(String?  Action,
+                                        JObject  Payload)
+        {
+            if (Action is null)
+                return;
+
+            try
+            {
+                OnNotice?.Invoke(this, Action, Payload);
+            }
+            catch (Exception e)
+            {
+                RaiseError($"A push '{Action}' of the other server could not be taken: {e.Message}", e);
+            }
         }
 
         #endregion

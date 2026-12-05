@@ -78,11 +78,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
     /// <param name="Missing">The signatures still missing, by change, while it waits.</param>
     /// <param name="Commit">Its commit, when committed now or before.</param>
     /// <param name="ErrorResponse">Why it was refused.</param>
-    public sealed record RoamingNetworkCoSigningResult(RoamingNetworkCoSigningStatus  Status,
-                                                       RoamingNetworkChangeSet?       ChangeSet       = null,
-                                                       IReadOnlyList<String>?         Missing         = null,
-                                                       RoamingNetworkCommit?          Commit          = null,
-                                                       String?                        ErrorResponse   = null)
+    /// <param name="Withdrawal">Its signed withdrawal, when withdrawn now.</param>
+    public sealed record RoamingNetworkCoSigningResult(RoamingNetworkCoSigningStatus       Status,
+                                                       RoamingNetworkChangeSet?            ChangeSet       = null,
+                                                       IReadOnlyList<String>?              Missing         = null,
+                                                       RoamingNetworkCommit?               Commit          = null,
+                                                       String?                             ErrorResponse   = null,
+                                                       RoamingNetworkChangeSetWithdrawal?  Withdrawal      = null)
     {
 
         /// <summary>
@@ -92,8 +94,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
             => Status is RoamingNetworkCoSigningStatus.Committed or RoamingNetworkCoSigningStatus.AlreadyCommitted;
 
         /// <summary>
-        /// The JSON representation of this result: its status, the change set, the signatures missing, the identification
-        /// of its commit and why it was refused, as far as they are known.
+        /// The JSON representation of this result: its status, the change set, its withdrawal, the signatures missing, the
+        /// identification of its commit and why it was refused, as far as they are known.
         /// </summary>
         public JObject ToJSON()
         {
@@ -111,6 +113,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (ChangeSet is not null)
                 json.Add("changeSet",     ChangeSet.ToJSON(Embedded: true));
+
+            if (Withdrawal is not null)
+                json.Add("withdrawal",    Withdrawal.ToJSON(Embedded: true));
 
             if (Missing is not null && Missing.Count > 0)
                 json.Add("missing",       new JArray(Missing));
@@ -165,10 +170,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private readonly Dictionary<ChangeSet_Id, DateTimeOffset>                        pendingSince       = [];
 
         /// <summary>
-        /// The change sets withdrawn while they waited, by the commit of the version each one was made for: refused
-        /// again until that version is too old for them anyway, which bounds them (POI3-ISSUES.md S26).
+        /// The change sets withdrawn while they waited, by the commit of the version each one was made for and its signed
+        /// withdrawal: refused again until that version is too old for them anyway, which bounds them (SPECIFICATION.md,
+        /// section 4.2; POI3-ISSUES.md S26).
         /// </summary>
-        private readonly Dictionary<ChangeSet_Id, RoamingNetworkCommit_Id>               withdrawn          = [];
+        private readonly Dictionary<ChangeSet_Id, (RoamingNetworkCommit_Id MadeFor, RoamingNetworkChangeSetWithdrawal? Withdrawal)>  withdrawn  = [];
 
         /// <summary>
         /// The checks of the change sets waiting for signatures, by each one with the signatures it has: one with new
@@ -211,6 +217,39 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public IReadOnlyList<RoamingNetworkChangeSet> PendingChangeSets
             => View.PendingChangeSets;
+
+        /// <summary>
+        /// The signed withdrawals of change sets whose target versions are still recent enough to be committed
+        /// (SPECIFICATION.md, section 4.2), so peers catching up learn what was withdrawn while disconnected.
+        /// </summary>
+        public IReadOnlyList<RoamingNetworkChangeSetWithdrawal> ActiveWithdrawals
+        {
+            get
+            {
+                lock (historyLock)
+                {
+
+                    var active = new List<RoamingNetworkChangeSetWithdrawal>();
+
+                    foreach (var (changeSetId, entry) in withdrawn.ToArray())
+                    {
+
+                        if (!IsStillWithdrawn(entry.MadeFor))
+                        {
+                            withdrawn.Remove(changeSetId);
+                            continue;
+                        }
+
+                        if (entry.Withdrawal is not null)
+                            active.Add(entry.Withdrawal);
+
+                    }
+
+                    return active;
+
+                }
+            }
+        }
 
         /// <summary>
         /// The number of times this history checked the signatures of a change set waiting for them for its readers
@@ -516,8 +555,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 try
                 {
-                    StoreAppend(RoamingNetworkHistoryLogEntry.ForPendingChangeSetWithdrawn(waiting.Id, madeFor.Id));
-                    TakeWithdrawn(waiting.Id, madeFor.Id);
+                    StoreAppend(RoamingNetworkHistoryLogEntry.ForPendingChangeSetWithdrawn(waiting.Id, madeFor.Id, Withdrawal));
+                    TakeWithdrawn(waiting.Id, madeFor.Id, Withdrawal);
                     PublishPendingChangeSets();
                 }
                 catch (Exception e)
@@ -526,7 +565,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return Refused(StoreRefused("The withdrawal"));
                 }
 
-                var result = new RoamingNetworkCoSigningResult(RoamingNetworkCoSigningStatus.Withdrawn, waiting);
+                var result = new RoamingNetworkCoSigningResult(RoamingNetworkCoSigningStatus.Withdrawn, waiting, Withdrawal: Withdrawal);
 
                 Announce(result);
 
@@ -552,8 +591,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (FindVersionFor(changeSet) is null)
                     Dropped(changeSet, "The change set fits no version of this history any longer!");
 
-            foreach (var (changeSetId, madeFor) in withdrawn.ToArray())
-                if (!IsStillWithdrawn(madeFor))
+            foreach (var (changeSetId, entry) in withdrawn.ToArray())
+                if (!IsStillWithdrawn(entry.MadeFor))
                     withdrawn.Remove(changeSetId);
 
         }
@@ -587,10 +626,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
         {
 
             foreach (var changeSetId in ChangeSetIds(ChangeSet))
-                if (withdrawn.TryGetValue(changeSetId, out var madeFor))
+                if (withdrawn.TryGetValue(changeSetId, out var entry))
                 {
 
-                    if (IsStillWithdrawn(madeFor))
+                    if (IsStillWithdrawn(entry.MadeFor))
                         return $"The change set '{changeSetId}' was withdrawn: submitted again, it needs new signatures, as a change set of its own!";
 
                     withdrawn.Remove(changeSetId);
@@ -612,14 +651,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// Let go of the given change set waiting for signatures as withdrawn, remembering the commit of the version it was
-        /// made for.
+        /// made for and its signed withdrawal.
         /// </summary>
-        private void TakeWithdrawn(ChangeSet_Id             ChangeSetId,
-                                   RoamingNetworkCommit_Id  MadeFor)
+        private void TakeWithdrawn(ChangeSet_Id                        ChangeSetId,
+                                   RoamingNetworkCommit_Id             MadeFor,
+                                   RoamingNetworkChangeSetWithdrawal?  Withdrawal   = null)
         {
             pendingChangeSets.Remove(ChangeSetId);
             pendingSince.     Remove(ChangeSetId);
-            withdrawn[ChangeSetId] = MadeFor;
+            withdrawn[ChangeSetId] = (MadeFor, Withdrawal);
         }
 
         #endregion
@@ -657,8 +697,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private IEnumerable<RoamingNetworkHistoryLogEntry> PendingChangeSetLogEntries()
 
             => [ .. pendingChangeSets.Values.Select(changeSet => RoamingNetworkHistoryLogEntry.ForPendingChangeSet(changeSet, pendingSince.TryGetValue(changeSet.Id, out var since) ? since : null)),
-                 .. withdrawn.Where (withdrawal => IsStillWithdrawn(withdrawal.Value)).
-                              Select(withdrawal => RoamingNetworkHistoryLogEntry.ForPendingChangeSetWithdrawn(withdrawal.Key, withdrawal.Value)) ];
+                 .. withdrawn.Where (withdrawal => IsStillWithdrawn(withdrawal.Value.MadeFor)).
+                              Select(withdrawal => RoamingNetworkHistoryLogEntry.ForPendingChangeSetWithdrawn(withdrawal.Key, withdrawal.Value.MadeFor, withdrawal.Value.Withdrawal)) ];
 
         #endregion
 
@@ -677,7 +717,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
 
             else if (Entry.Type == RoamingNetworkHistoryLogEntryType.PendingChangeSetWithdrawn)
-                TakeWithdrawn(Entry.ChangeSetId!.Value, Entry.CommitId!.Value);
+                TakeWithdrawn(Entry.ChangeSetId!.Value, Entry.CommitId!.Value, Entry.Withdrawal);
 
             else if (Entry.ChangeSet is RoamingNetworkChangeSet changeSet && FindCommitted(changeSet) is null)
             {

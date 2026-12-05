@@ -534,17 +534,24 @@ place where a change set **waits** for the signatures still missing, `~/history/
   as a change set of its own. So a withdrawal holds, and what a server remembers of it bounds itself.
 - The server keeps the change sets waiting in its store, `{type: "pendingChangeSet", changeSet, since}` with the
   signatures it has and since when it waits, `{type: "pendingChangeSetDropped", changeSetId}` and
-  `{type: "pendingChangeSetWithdrawn", changeSetId, commitId}` with the commit of the version it was made for, so that
-  they still wait, and stay withdrawn, after a restart. They wait at this server only; a peer learns of them by their
-  commit.
+  `{type: "pendingChangeSetWithdrawn", changeSetId, commitId, withdrawal?}` with the commit of the version it was made
+  for and the signed withdrawal, so that they still wait, and stay withdrawn, after a restart.
+- **Across servers:** peers MAY synchronize the change sets waiting, their newly added signatures and their withdrawals
+  over the WebSocket of the history (`pendingChangeSets`, `coSignChangeSet`, `addPendingSignatures`, `withdrawChangeSet`
+  and the topic `pendingChangeSets`), so that each holder signs at its own server and no single server has to stay
+  reachable for a quorum to decide. Every peer checks each change set and withdrawal against its own history under its
+  own limits (`MaxPendingChangeSets`, `MaxPendingChangeSetsPerParty`, `PendingChangeSetExpiry`), keeps the signed
+  `withdrawal` while the version it was made for is not too old, and pushes neither signatures nor withdrawals back to
+  the server they came from; reconnecting peers apply the `withdrawals` before pushing what waits at them, so an offline
+  peer does not revive a withdrawn change set.
 
-POI_API answers `{status, changeSet?, missing?, commitId?, description?}`, `status` one of `pending`,
+POI_API answers `{status, changeSet?, withdrawal?, missing?, commitId?, description?}`, `status` one of `pending`,
 `committed`, `alreadyCommitted`, `withdrawn`, `refused` and `notFound`, `missing` one text per change whose owners
-have not signed it yet:
+have not signed it yet, `withdrawal` the signed withdrawal when `status` is `withdrawn`:
 
 | Request | |
 |---|---|
-| `GET ~/history/changeSets/pending` | the change sets waiting, `{pendingChangeSets: [ … ]}` |
+| `GET ~/history/changeSets/pending` | the change sets waiting and active withdrawals, `{pendingChangeSets: [ … ], withdrawals?: [ … ]}` |
 | `POST ~/history/changeSets/pending` | a change set to wait, or to be committed: 202 Accepted while it waits, 201 Created once committed |
 | `GET ~/history/changeSets/pending/{changeSetId}` | one of them |
 | `POST ~/history/changeSets/pending/{changeSetId}/signatures` | `{signatures: [ … ]}` of it |
@@ -554,6 +561,38 @@ and over the WebSocket of the history `pendingChangeSets`, `pendingChangeSet {ch
 {changeSet}`, `addPendingSignatures {changeSetId, signatures}` and `withdrawChangeSet {withdrawal}`, with the topic
 `pendingChangeSets` of every change set that starts or keeps waiting, or waits no longer. Who may submit is the
 server's to decide, as for `COMMIT ~/history/changeSets`.
+
+**Pending key statements.** Because the `keyStatement` of the RNO is part of its content (8.6), a change set admitting
+or dismissing a holder or replacing identity keys of the RNO (4.1) hashes the completed `keyStatement` in its
+`afterETags`, and therefore needs `keyStatement` signed by its required identity keys before the change set itself is
+made. A server MAY offer `~/history/keyStatements/pending` where candidate key statements of the RNO wait for those
+signatures, identified by `statementId`, the 64-character lowercase hexadecimal SHA-256 of their canonical content
+without `signatures` (8.6):
+
+- It takes a key statement only when the RNO of the head names identity keys, the statement names this roaming network
+  and this operator, satisfies the quorum rule (`minConsensus` more than half of its holders and at most as many, 4.1),
+  preserves the `holder` of every identity key it shares with the RNO of the head (4.1), is valid when it is signed and
+  when the server takes it (within clock skew) and, where the head already states a `keyStatement`, follows it in time
+  (`signedAt` of the head's ≤ its `signedAt` ≤ `validUntil` of the head's, 8.6), every signature it carries is valid by
+  an identity key of the head's RNO or of the statement itself valid at its `signedAt`, and at least one signature is by
+  an identity key of the head's RNO valid when the server takes it. So no party outside the current RNO makes a server
+  hold proposals.
+- Signatures submitted for the same `statementId` are merged and ordered by `keyId`, so every server arrives at the
+  identical `keyStatement` representation, and so at the same `afterETags`, regardless of the order in which signatures
+  arrive.
+- Its `status` is `pending` while signatures of either the quorum of the head (`head.minConsensus` holders of the head's
+  identity keys) or the statement's own quorum (`statement.minConsensus` holders of `statement.identityKeys`) are still
+  missing, and `ready` once both quorums signed it; a `ready` statement stays available so any holder's server can make
+  or co-sign the change set embedding it until a commit states it on the head (`committed` / `alreadyCommitted`), a new
+  head makes it unable to follow, or its `validUntil` or the server's waiting limit passes. A server SHOULD bound how
+  many wait at once (32 by default) and keeps them in its store as `{type: "pendingKeyStatement", keyStatement, since}`
+  and `{type: "pendingKeyStatementDropped", statementId}`.
+- POI_API serves `GET ~/history/keyStatements/pending` (`{pendingKeyStatements: [ … ]}`), `POST
+  ~/history/keyStatements/pending` (202 Accepted while `pending`, 200 OK once `ready` or `alreadyCommitted`), and `GET
+  ~/history/keyStatements/pending/{statementId}`, answering `{status, statementId?, keyStatement?, missing?, commitId?,
+  description?}`, and over the WebSocket `pendingKeyStatements`, `pendingKeyStatement {statementId}`,
+  `proposeKeyStatement {keyStatement}` and the topic `pendingKeyStatements` (action `pendingKeyStatement`), which peers
+  synchronize alongside `pendingChangeSets`.
 
 
 ## 5. Commits
@@ -696,15 +735,31 @@ the latest checkpoint it holds (section 10), nor is it: the owner prepares it ag
 a change set that fits no version). So no branch starts where the history is long settled, whose merge with every
 later tip would walk back to it, and which would keep the history from being compacted (10.6).
 
-**Conflicting tips** therefore come only from the commits of different servers: two servers each took a change set
-without conflict with its own head, which conflict with each other. A server appends the commit of another server also
-where it conflicts with its head, and whatever version it follows (5.2), as the other server took it by its own head:
-refusing it would part their histories for good, and a limit of each would part them where their heads differ. This
-case remains: the head is still the tip of the highest revision, so a server whose commits another server appends can
-still make a conflicting branch the head there, as before; who may push commits to a server is the server's to decide.
-Such tips stay until an owner resolves the conflict with a change set on one of them, which then merges with the head.
-The merge of two tips depends on these two commits alone: a server MAY remember that two tips conflict, with their
-conflicts, until one of them is no tip any longer, instead of merging them again with every commit.
+**Conflicting tips and quorum-anchored head selection.** Conflicting tips come only from the commits of different
+servers: two servers each took a change set without conflict with its own head, which conflict with each other. A
+server appends the commit of another server also where it conflicts with its head, and whatever version it follows
+(5.2), as the other server took it by its own head: refusing it would part their histories for good, and a limit of
+each would part them where their heads differ. To prevent a server pushing commits on a conflicting side branch from
+displacing a quorum-backed head simply by inflating `revision`, the **head** (`tips[0]`) is chosen by **quorum-anchored
+order**, while the `parentIds` of any merge commit continue to use canonical commit order (`revision` descending,
+ordinal `@id` ascending) so that a merge commit depends on its two parent commits alone:
+
+- A commit `C` leading to version `V` is **quorum-backed** at evaluation time `at` when `V.operator` names party
+  signing keys (`signingKeyCertificates`, or `signingKeys` where it names no certificates) and `minConsensus` different
+  holders of those keys (counted per holder as in 4.1, each key allowed to sign for `party`) vouched for `C` in the
+  role `roamingNetworkOperator` across: valid commit signatures on `C` (key valid at `signedAt`, 5.4), valid checkpoint
+  signatures on a held checkpoint of `C` (key valid at `signedAt`, 10.2), and valid root attestations of `C` (`subject`
+  absent, matching an `effectiveTree` ETag of `C`, valid at `at`, key valid at `signedAt` and `at`, 8.5).
+- The **quorum-anchored revision** of a tip `T` at `at` is the highest `revision` among the quorum-backed commits that
+  `T` is or follows (`C` ∈ ancestors of `T`, `T` included), or absent when none of them is quorum-backed.
+- Tips are ordered for head selection first by their quorum-anchored revision descending (any tip with one preceding a
+  tip without one), and among equal ones by canonical commit order (`revision` descending, ordinal `@id` ascending).
+  Adding a commit signature, checkpoint or root attestation re-evaluates which tip is the head.
+
+Conflicting tips stay until an owner resolves the conflict with a change set on one of them, which then merges with the
+head, or until compaction prunes an abandoned side branch left behind by the quorum-backed history (10.6). The merge of
+two tips depends on these two commits alone: a server MAY remember that two tips conflict, with their conflicts, until
+one of them is no tip any longer, instead of merging them again with every commit.
 
 ### 5.4 Signatures
 
@@ -996,16 +1051,17 @@ is its commit identification
 `ae070918e0d75696682a5d28ecf31216ef8b87a4872740facc3f5945b1c0d9616b1ddaa131d472016d08b2418e4c206700a2d2f9056f977731f4272fe26b8b34`.
 
 
-## 7. Open points
+## 7. Multi-server history invariants
 
 The HTTP `ETag` of an entity is the SHA-256 of its canonical representation as the roaming network embeds it,
-and change sets name it as a precondition (section 4).
+and change sets name it as a precondition (section 4). Across servers without a single leader:
 
-1. **Co-signing across servers:** a change set waits for signatures at one server (4.2); holders using other
-   servers sign it there, as peers learn of it only by its commit.
-2. **Conflicting tips of servers:** a server takes no conflict from a change set (5.3), but the commits of another
-   server are appended as they are: a server pushing commits can still make a conflicting branch the head of the
-   servers taking them, and a branch it started long ago keeps them from compacting. The head is chosen by revision.
+1. **Distributed co-signing (4.2):** pending change sets, their co-signatures, their signed withdrawals and candidate
+   `keyStatement` proposals synchronize across peers over the WebSocket of the history, so no single server has to stay
+   reachable for a quorum to decide.
+2. **Quorum-anchored head selection and compaction (5.3, 10.6):** a conflicting side branch without RNO quorum backing
+   cannot displace a quorum-backed head by higher `revision` alone, nor block history compaction once left behind by
+   checkpoints or `maxRevisionsBehindHead`.
 
 
 ## 8. Proofs of entities by a signed hash tree
@@ -1263,9 +1319,11 @@ has an example.
   operator, the manufacturers, models, transparency software releases and certificates. A verifier MUST NOT take
   it for the root, nor count it for a quorum (8.4). Histories keep only attestations of the root.
 - POI_API serves the current attestations, those of the head valid now, as `GET ~/RNs/{RN_Id}/attestations`
-  and the WebSocket action `attestations`, and pushes every attestation the history takes on the topic
-  `attestations` (action `attestation`); a proof embeds those it was made for. A peer verifying attestations
-  with keys it trusts takes those of the other server, so that every server serves proofs with them.
+  and the WebSocket action `attestations`, accepts attestations of other servers over `addAttestations {attestations}`,
+  and pushes every attestation the history takes on the topic `attestations` (action `attestation`); a proof embeds
+  those it was made for. Peers verifying attestations with keys they trust exchange both existing and newly signed
+  attestations bidirectionally without echoing received ones back to their sender, so that every mirror URL named in a
+  trust anchor serves quorum-attested station and offer proofs.
 - A **snapshot of the head** (`GET ~/RNs/{RN_Id}/history/snapshot`, the WebSocket action `snapshot`) carries the
   attestations of its head valid when it was made, as `attestations`, absent when there are none, and is of the head
   as far as it is attested: a server attesting its heads itself serves the head it attested last while it attests a
@@ -1396,7 +1454,9 @@ Section 6 has an example.
   changing it found, those the commits the head follows stated since, and the one of the head; and its
   trust anchor as `GET ~/RNs/{RN_Id}/trustAnchor`, `{roamingNetworkId, identityKeyIds, minConsensus, uri, qrCode,
   trustAnchor}`, the URIs as the request names the roaming network, with the name and description of the network,
-  the URL of the request first, then the other `urls` the roaming network names (section 2).
+  the URL of the request first, then the other `urls` the roaming network names (section 2). Candidate key statements
+  waiting for the signatures of a quorum are collected and exchanged across servers at `~/history/keyStatements/pending`
+  (section 4.2).
 
 ### 8.7 Cost (informative)
 
@@ -1780,10 +1840,14 @@ and passes on carries the signatures it verified only.
 
 ### 10.3 Intervals (informative)
 
-A server of the RNO makes a checkpoint when there are new commits and the last one is older than an
-interval, e.g. one hour, and SHOULD make one of a commit that all tips follow, so that a joining server
-starts without open branches. Witnesses sign within the interval. Attestations (8.5) stay the fresh,
-short-lived statements of the current head; checkpoints are the lasting ones.
+A server of the RNO makes a checkpoint when there are new commits (or new price statements) and the last one is older
+than an interval, e.g. one hour, and SHOULD make one of a commit that all active tips follow, so that a joining server
+starts without open branches. In an RNO with a quorum, the other holders verify the checkpoint against their own
+histories and add their `roamingNetworkOperator` signatures (`signCheckpoint`, 10.2) so joining servers can anchor on
+it (10.5). Independent witness services sign checkpoints within the interval, backed by their persistent witness
+journal (10.2), and MAY also issue pre-session `PricePublicationReceipt`s (14.6) after independently verifying the
+publicly served station proof and CPO-signed price statement. Attestations (8.5) stay the fresh, short-lived statements
+of the current head; checkpoints are the lasting ones.
 
 ### 10.4 Proofs of commits
 
@@ -1845,8 +1909,13 @@ version against the checkpoint's `eTags`, and then the commits since, as from a 
 ### 10.6 Compaction and archives
 
 A history that has checkpoints drops older commits only before the commit of one of them, so that
-every root is the commit of a checkpoint, and keeps all checkpoints. A server SHOULD archive the commits
-it drops, not delete them: a checkpoint proves only what someone can still show.
+every root is the commit of a checkpoint, and keeps all checkpoints. Where conflicting side branches exist whose
+quorum-anchored revision (5.3) is strictly lower than that of the head and that do not follow the candidate new root
+(a checkpoint commit at or behind `head.revision − retainCommits`, or without checkpoints a commit on the head's line
+at least `maxRevisionsBehindHead` behind the head), compaction prunes those abandoned side-branch commits so an
+unquorumed branch started long ago cannot prevent compaction indefinitely; active branches that follow the new root are
+kept. A server SHOULD archive the canonical commits from the old root to the new root before dropping them: a
+checkpoint proves only what someone can still show.
 
 The **archive** of a history has one **segment** per compaction, numbered from 1, never changed once
 written: the snapshot of the root before the compaction (`commit`, `roamingNetwork`, `effectiveLastChanges`,

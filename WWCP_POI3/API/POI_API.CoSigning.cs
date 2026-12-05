@@ -31,9 +31,20 @@ namespace cloud.charging.open.protocols.WWCP.POI
 {
 
     /// <summary>
+    /// A delegate deciding whether the sender of the given HTTP request may propose or co-sign the given candidate key
+    /// statement of the roaming network operator.
+    /// </summary>
+    /// <param name="Request">The HTTP request, or the WebSocket upgrade request of the sender.</param>
+    /// <param name="KeyStatement">The candidate key statement.</param>
+    public delegate Boolean AuthorizeKeyStatementProposalDelegate(HTTPRequest                 Request,
+                                                                  RoamingNetworkKeyStatement  KeyStatement);
+
+
+    /// <summary>
     /// Co-signing over HTTP and the WebSocket (SPECIFICATION.md, section 4.2): where a change set waits for the signatures
     /// of the holders of a quorum still missing, each holder signing it on its own; once its owners signed it, it is
-    /// committed. Submitting is decided by AuthorizeChangeSetSubmission, as for COMMIT ~/history/changeSets.
+    /// committed. Candidate key statements of the roaming network operator gather identity-key signatures the same way
+    /// before their change set is made.
     /// </summary>
     /// <remarks>
     /// GET    ~/RNs/{RN_Id}/history/changeSets/pending                             the change sets waiting, { pendingChangeSets: [ { status, changeSet, missing } ] }
@@ -57,7 +68,24 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// The topic of the change sets waiting for signatures.
         /// </summary>
-        public const String PendingChangeSetsTopic = "pendingChangeSets";
+        public const String PendingChangeSetsTopic     = "pendingChangeSets";
+
+        /// <summary>
+        /// The topic of candidate key statements of the roaming network operator waiting for signatures or ready.
+        /// </summary>
+        public const String PendingKeyStatementsTopic  = "pendingKeyStatements";
+
+        #endregion
+
+        #region Properties
+
+        /// <summary>
+        /// Decides who may propose or co-sign candidate key statements of the roaming network operator. When null,
+        /// proposals are accepted wherever <see cref="AuthorizeChangeSetSubmission"/> is enabled (every proposal still
+        /// requiring a valid signature by a current RNO identity key of the head); when both are null, proposals are
+        /// refused.
+        /// </summary>
+        public AuthorizeKeyStatementProposalDelegate?  AuthorizeKeyStatementProposal    { get; set; }
 
         #endregion
 
@@ -125,6 +153,54 @@ namespace cloud.charging.open.protocols.WWCP.POI
             AddHandler(pending + "/{changeSetId}",
                        HTTPMethod:    HTTPMethod.DELETE,
                        HTTPDelegate:  Changes(WithdrawPendingChangeSet));
+
+            #endregion
+
+            var pendingKeyStatements = HTTPPath.Root + "RNs/{roamingNetworkId}/history/keyStatements/pending";
+
+            #region GET    ~/RNs/{roamingNetworkId}/history/keyStatements/pending
+
+            AddHandler(pendingKeyStatements,
+                       HTTPMethod:    HTTPMethod.GET,
+                       HTTPDelegate:  request => Task.FromResult(
+
+                           TryGetHistory(request, out var history, out var errorResponse)
+                               ? JSONResponse(request, HTTPStatusCode.OK, PendingKeyStatementsJSON(history))
+                               : errorResponse
+
+                       ));
+
+            AddReadPreflight(pendingKeyStatements, HTTPMethod.POST);
+
+            #endregion
+
+            #region POST   ~/RNs/{roamingNetworkId}/history/keyStatements/pending
+
+            AddHandler(pendingKeyStatements,
+                       HTTPMethod:    HTTPMethod.POST,
+                       HTTPDelegate:  Changes(SubmitPendingKeyStatement));
+
+            #endregion
+
+            #region GET    ~/RNs/{roamingNetworkId}/history/keyStatements/pending/{statementId}
+
+            AddHandler(pendingKeyStatements + "/{statementId}",
+                       HTTPMethod:    HTTPMethod.GET,
+                       HTTPDelegate:  request => Task.FromResult(
+
+                           !TryGetHistory(request, out var history, out var errorResponse)
+                               ? errorResponse
+
+                               : request.ParsedURLParameters.Length < 2 || String.IsNullOrWhiteSpace(request.ParsedURLParameters[1])
+                                     ? ErrorResponse(request, HTTPStatusCode.BadRequest, "Invalid key statement identification!")
+
+                                     : history.TryGetPendingKeyStatement(request.ParsedURLParameters[1], out var result)
+                                           ? JSONResponse (request, HTTPStatusCode.OK,       result.ToJSON())
+                                           : ErrorResponse(request, HTTPStatusCode.NotFound, $"No candidate key statement '{request.ParsedURLParameters[1]}' waits here!")
+
+                       ));
+
+            AddReadPreflight(pendingKeyStatements + "/{statementId}");
 
             #endregion
 
@@ -227,6 +303,37 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return ErrorResponse(Request, HTTPStatusCode.Forbidden, "The sender may not withdraw this change set!");
 
             return CoSigningResponse(Request, history.Withdraw(withdrawal));
+
+        }
+
+        #endregion
+
+        #region (private) SubmitPendingKeyStatement(Request)
+
+        private HTTPResponse SubmitPendingKeyStatement(HTTPRequest Request)
+        {
+
+            if (!TryGetHistory(Request, out var history, out var errorResponse))
+                return errorResponse;
+
+            if (AuthorizeKeyStatementProposal is null && AuthorizeChangeSetSubmission is null)
+                return ErrorResponse(Request, HTTPStatusCode.Forbidden, "Submitting key statement proposals is not enabled here!");
+
+            if (!TryReadJSON(Request, out var json))
+                return ErrorResponse(Request, HTTPStatusCode.BadRequest, "The request must contain a key statement!");
+
+            var statementJSON = json[PropertyKeys.KeyStatement] as JObject ?? json;
+
+            if (!RoamingNetworkKeyStatement.TryParse(statementJSON, out var keyStatement, out var parseError))
+                return ErrorResponse(Request, HTTPStatusCode.BadRequest, "Invalid key statement: " + parseError);
+
+            if (keyStatement.RoamingNetworkId != history.RoamingNetworkId)
+                return ErrorResponse(Request, HTTPStatusCode.BadRequest, $"The key statement is for the roaming network '{keyStatement.RoamingNetworkId}', not for '{history.RoamingNetworkId}'!");
+
+            if (AuthorizeKeyStatementProposal is not null && !AuthorizeKeyStatementProposal(Request, keyStatement))
+                return ErrorResponse(Request, HTTPStatusCode.Forbidden, "The sender may not propose this key statement!");
+
+            return KeyStatementProposalResponse(Request, history.ProposeKeyStatement(keyStatement, TimeProvider.GetUtcNow()));
 
         }
 
@@ -341,6 +448,50 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                            "pendingChangeSet",
                                                            "Every change set that starts or keeps waiting for the signatures of its owners, with those it has and those still missing, or waits no longer."));
 
+            WebSocketServer.AddCommand("pendingKeyStatements", request =>
+                Task.FromResult(request.Respond(PendingKeyStatementsJSON(History))));
+
+            WebSocketServer.AddCommand("pendingKeyStatement", request => {
+
+                var statementId = request.Payload[PropertyKeys.StatementId]?.Value<String>();
+
+                return Task.FromResult(
+                           String.IsNullOrWhiteSpace(statementId)
+                               ? request.Error(POIWebSocketErrorCodes.FormatViolation, "Missing or invalid key statement identification!")
+                               : History.TryGetPendingKeyStatement(statementId, out var result)
+                                     ? request.Respond(result.ToJSON())
+                                     : request.Error(POIWebSocketErrorCodes.NotFound, $"No candidate key statement '{statementId}' waits here!")
+                       );
+
+            });
+
+            WebSocketServer.AddCommand("proposeKeyStatement", request => {
+
+                if (AuthorizeKeyStatementProposal is null && AuthorizeChangeSetSubmission is null)
+                    return Task.FromResult(request.Error(POIWebSocketErrorCodes.SecurityError, "Submitting key statement proposals is not enabled here!"));
+
+                if (request.Session.UpgradeRequest is not HTTPRequest upgradeRequest)
+                    return Task.FromResult(request.Error(POIWebSocketErrorCodes.SecurityError, "The sender of the key statement is unknown!"));
+
+                String? keyStatementError = "The request must contain { keyStatement }!";
+
+                if (request.Payload[PropertyKeys.KeyStatement] is not JObject keyStatementJSON ||
+                    !RoamingNetworkKeyStatement.TryParse(keyStatementJSON, out var keyStatement, out keyStatementError))
+                {
+                    return Task.FromResult(request.Error(POIWebSocketErrorCodes.FormatViolation, "Missing or invalid key statement: " + keyStatementError));
+                }
+
+                if (AuthorizeKeyStatementProposal is not null && !AuthorizeKeyStatementProposal(upgradeRequest, keyStatement))
+                    return Task.FromResult(request.Error(POIWebSocketErrorCodes.SecurityError, "The sender may not propose this key statement!"));
+
+                return Task.FromResult(request.Respond(History.ProposeKeyStatement(keyStatement, TimeProvider.GetUtcNow()).ToJSON()));
+
+            }, Batches: true);
+
+            WebSocketServer.AddTopic(new POIWebSocketTopic(PendingKeyStatementsTopic,
+                                                           "pendingKeyStatement",
+                                                           "Every candidate key statement of the roaming network operator that starts or keeps waiting for signatures, becomes ready, or waits no longer."));
+
         }
 
         #endregion
@@ -348,8 +499,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region (private static) ConnectPendingChangeSets(History, WebSocketServer)
 
         /// <summary>
-        /// Push the change sets of the given history waiting for signatures, or no longer, to the subscribers; returns how
-        /// to stop it.
+        /// Push the change sets and candidate key statements of the given history waiting for signatures, or no longer, to
+        /// the subscribers; returns how to stop it.
         /// </summary>
         private static Action ConnectPendingChangeSets(RoamingNetworkHistory  History,
                                                        POIWebSocketServer     WebSocketServer)
@@ -358,30 +509,59 @@ namespace cloud.charging.open.protocols.WWCP.POI
             OnRoamingNetworkPendingChangeSetDelegate onPendingChangeSet = result =>
                 WebSocketServer.Push(PendingChangeSetsTopic, result.ToJSON());
 
-            History.OnPendingChangeSet += onPendingChangeSet;
+            OnRoamingNetworkPendingKeyStatementDelegate onPendingKeyStatement = result =>
+                WebSocketServer.Push(PendingKeyStatementsTopic, result.ToJSON());
 
-            return () => History.OnPendingChangeSet -= onPendingChangeSet;
+            History.OnPendingChangeSet    += onPendingChangeSet;
+            History.OnPendingKeyStatement += onPendingKeyStatement;
+
+            return () => {
+                History.OnPendingChangeSet    -= onPendingChangeSet;
+                History.OnPendingKeyStatement -= onPendingKeyStatement;
+            };
 
         }
 
         #endregion
 
 
-        #region (private static) PendingChangeSetsJSON(History)
+        #region (private static) PendingChangeSetsJSON(History) / PendingKeyStatementsJSON(History)
 
         /// <summary>
-        /// { pendingChangeSets: [ { status, changeSet, missing } ] }
+        /// { pendingChangeSets: [ { status, changeSet, missing } ], withdrawals?: [ … ] }
         /// </summary>
         private static JObject PendingChangeSetsJSON(RoamingNetworkHistory History)
+        {
 
-            => new (new JProperty(PropertyKeys.PendingChangeSets,
-                                  new JArray(History.PendingChangeSets.
-                                                 Select(changeSet => History.TryGetPendingChangeSet(changeSet.Id, out var result) ? result.ToJSON() : null).
-                                                 Where (json      => json is not null))));
+            var json = new JObject(
+                           new JProperty(PropertyKeys.PendingChangeSets,
+                                         new JArray(History.PendingChangeSets.
+                                                        Select(changeSet => History.TryGetPendingChangeSet(changeSet.Id, out var result) ? result.ToJSON() : null).
+                                                        Where (item      => item is not null)))
+                       );
+
+            var withdrawals = History.ActiveWithdrawals;
+
+            if (withdrawals.Count > 0)
+                json.Add(PropertyKeys.Withdrawals, new JArray(withdrawals.Select(withdrawal => withdrawal.ToJSON(Embedded: true))));
+
+            return json;
+
+        }
+
+        /// <summary>
+        /// { pendingKeyStatements: [ { status, statementId, keyStatement, missing? } ] }
+        /// </summary>
+        private static JObject PendingKeyStatementsJSON(RoamingNetworkHistory History)
+
+            => new (new JProperty(PropertyKeys.PendingKeyStatements,
+                                  new JArray(History.PendingKeyStatements.
+                                                 Select(statement => History.TryGetPendingKeyStatement(statement.ContentDigest, out var result) ? result.ToJSON() : null).
+                                                 Where (item      => item is not null))));
 
         #endregion
 
-        #region (private static) CoSigningResponse(Request, Result)
+        #region (private static) CoSigningResponse(Request, Result) / KeyStatementProposalResponse(Request, Result)
 
         private static HTTPResponse CoSigningResponse(HTTPRequest                    Request,
                                                       RoamingNetworkCoSigningResult  Result)
@@ -394,6 +574,20 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                 RoamingNetworkCoSigningStatus.Withdrawn         => HTTPStatusCode.OK,
                                 RoamingNetworkCoSigningStatus.NotFound          => HTTPStatusCode.NotFound,
                                 _                                               => HTTPStatusCode.UnprocessableEntity
+                            },
+                            Result.ToJSON());
+
+        private static HTTPResponse KeyStatementProposalResponse(HTTPRequest                               Request,
+                                                                 RoamingNetworkKeyStatementProposalResult  Result)
+
+            => JSONResponse(Request,
+                            Result.Status switch {
+                                RoamingNetworkKeyStatementProposalStatus.Pending           => HTTPStatusCode.Accepted,
+                                RoamingNetworkKeyStatementProposalStatus.Ready             => HTTPStatusCode.OK,
+                                RoamingNetworkKeyStatementProposalStatus.Committed         => HTTPStatusCode.OK,
+                                RoamingNetworkKeyStatementProposalStatus.AlreadyCommitted  => HTTPStatusCode.OK,
+                                RoamingNetworkKeyStatementProposalStatus.NotFound          => HTTPStatusCode.NotFound,
+                                _                                                          => HTTPStatusCode.UnprocessableEntity
                             },
                             Result.ToJSON());
 

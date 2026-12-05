@@ -282,7 +282,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
 
                 if (!attestations.Any(Attestation.AttestsTheSameAs))
-                    TakeAttestation(Attestation);
+                    TakeAttestation(Attestation, at);
 
             }
 
@@ -574,7 +574,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                     At,
                                                     At + AttestationValidity);
 
-                    TakeAttestation(attestation);
+                    TakeAttestation(attestation, At);
                     made.Add(attestation);
 
                 }
@@ -616,10 +616,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// Take the given attestation, while the history is locked: keep it, drop those no longer valid and those of commits
         /// no longer held, and announce it.
         /// </summary>
-        private void TakeAttestation(RoamingNetworkAttestation Attestation)
+        private void TakeAttestation(RoamingNetworkAttestation  Attestation,
+                                     DateTimeOffset?            At   = null)
         {
 
-            var now = Timestamp.Now;
+            var now = At ?? Timestamp.Now;
 
             attestations.RemoveAll(taken => now > taken.ValidUntil || !commitIndex.ContainsKey(taken.CommitId));
             attestations.Add(Attestation);
@@ -633,6 +634,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
 
             PublishAttestations();
+
+            if (!loading && tips.Count > 1 && Attestation.CommitId != head.Commit.Id)
+                ReevaluateHeadLocked(now);
 
             // One failing subscriber must neither fail the attestation nor keep it from the others.
             foreach (var subscriber in OnAttestation?.GetInvocationList().Cast<OnRoamingNetworkAttestationDelegate>() ?? [])

@@ -17,6 +17,9 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
+using System.Threading.Channels;
+
 using Newtonsoft.Json.Linq;
 
 #endregion
@@ -25,21 +28,44 @@ namespace cloud.charging.open.protocols.WWCP.POI
 {
 
     /// <summary>
-    /// The attestations of a peer: taken from the other server, e.g. one of the roaming network operator, when the peer
-    /// verifies them with trusted keys (VerifyAttestation), so that this server serves proofs of charging stations with
-    /// them as well (SPECIFICATION.md, sections 8.4 and 8.5).
+    /// Bidirectional root-attestation exchange of a peer (SPECIFICATION.md, sections 8.4 and 8.5): attestations of the
+    /// other server are verified with trusted keys (<see cref="RoamingNetworkPeerOptions.VerifyAttestation"/>), and
+    /// attestations made or taken here are pushed via <c>addAttestations</c> without echoing received ones back, so every
+    /// mirror URL listed in a trust anchor serves quorum-attested station and offer proofs.
     /// </summary>
     public sealed partial class RoamingNetworkPeer
     {
 
+        #region Data
+
+        private readonly ConcurrentDictionary<(RoamingNetworkCommit_Id CommitId, ETag ETag, String Role, String KeyId, Int64 SignedAtMs), Byte>  receivedAttestations  = [];
+
+        #endregion
+
+
+        #region (private static) AttestationIdentity(Attestation)
+
+        private static (RoamingNetworkCommit_Id CommitId, ETag ETag, String Role, String KeyId, Int64 SignedAtMs) AttestationIdentity(RoamingNetworkAttestation Attestation)
+
+            => (Attestation.CommitId,
+                Attestation.ETag,
+                Attestation.Role,
+                Attestation.KeyId,
+                Attestation.SignedAt.ToUnixTimeMilliseconds());
+
+        #endregion
+
         #region (private) SynchronizeAttestationsAsync(Connection, CancellationToken)
 
         /// <summary>
-        /// Take the attestations of the head of the other server, after its commits.
+        /// Take the attestations of the head of the other server after its commits; even when not verifying incoming
+        /// attestations here, asking records what the other server already holds so we push only what it misses.
         /// </summary>
         private async Task SynchronizeAttestationsAsync(Connection         Connection,
                                                         CancellationToken  CancellationToken)
         {
+
+            receivedAttestations.Clear();
 
             var answer = await Connection.RequestAsync("attestations", [], CancellationToken);
 
@@ -50,7 +76,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
 
             foreach (var attestationJSON in answer.GetPayloadJSON()?[POI_API.PropertyKeys.Attestations]?.OfType<JObject>() ?? [])
-                TakeAttestation(attestationJSON);
+            {
+
+                if (options.VerifyAttestation is not null)
+                    TakeAttestation(attestationJSON);
+
+                else if (RoamingNetworkAttestation.TryParse(attestationJSON, out var parsed, out _))
+                    receivedAttestations.TryAdd(AttestationIdentity(parsed), 0);
+
+            }
 
         }
 
@@ -73,8 +107,68 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return;
             }
 
+            // Remember first so History.OnAttestation does not echo it back to the server it came from.
+            receivedAttestations.TryAdd(AttestationIdentity(attestation), 0);
+
             if (!History!.TryAddAttestation(attestation, verifyAttestation, out errorResponse))
                 RaiseError("The attestation of the other server can not be taken: " + errorResponse, null);
+
+        }
+
+        #endregion
+
+        #region (private) PushMissingAttestations / AttestationTaken / TryPushAttestationsAsync
+
+        private void PushMissingAttestations(ChannelWriter<Object> Pushes)
+        {
+
+            foreach (var attestation in History!.CurrentAttestations())
+                if (!receivedAttestations.ContainsKey(AttestationIdentity(attestation)))
+                    Pushes.TryWrite(attestation);
+
+        }
+
+        private void AttestationTaken(RoamingNetworkAttestation Attestation)
+        {
+
+            if (Attestation.Subject is not null)
+                return;
+
+            if (!receivedAttestations.ContainsKey(AttestationIdentity(Attestation)))
+                Volatile.Read(ref outgoing)?.Writer.TryWrite(Attestation);
+
+        }
+
+        private async Task<Boolean> TryPushAttestationsAsync(Connection                                Connection,
+                                                             IReadOnlyList<RoamingNetworkAttestation>  Attestations,
+                                                             CancellationToken                         CancellationToken)
+        {
+
+            var toSend = Attestations.Where(att => receivedAttestations.TryAdd(AttestationIdentity(att), 0)).ToArray();
+
+            if (toSend.Length == 0)
+                return true;
+
+            var answer = await Connection.RequestAsync("addAttestations",
+                                                       new JObject(new JProperty(POI_API.PropertyKeys.Attestations,
+                                                                                 new JArray(toSend.Select(att => att.ToJSON(Embedded: true))))),
+                                                       CancellationToken);
+
+            if (answer.IsError)
+            {
+                // A read-only server with VerifyAttestation == null answers SecurityError; stop pushing attestations on
+                // this connection without raising an unexpected error when VerifyAttestation is simply disabled there.
+                if (answer.ErrorCode == POIWebSocketErrorCodes.SecurityError &&
+                    answer.ErrorDescription?.Contains("not enabled", StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    return false;
+                }
+
+                RaiseError($"The other server takes no attestations: {answer.ErrorDescription}", null);
+                return false;
+            }
+
+            return true;
 
         }
 

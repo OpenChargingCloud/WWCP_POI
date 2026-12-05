@@ -113,7 +113,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     this.Retention = Retention;
 
                 var snapshot  = RootSnapshotJSON();
-                var entries   = commits.Skip(1).Select(RoamingNetworkHistoryLogEntry.ForCommit).Concat(CheckpointLogEntries()).ToArray();
+                var entries   = commits.Skip(1).Select(RoamingNetworkHistoryLogEntry.ForCommit).
+                                    Concat(CheckpointLogEntries()).
+                                    Concat(PendingChangeSetLogEntries()).
+                                    Concat(PendingKeyStatementLogEntries()).
+                                    ToArray();
 
                 if (Store.Load() is null)
                 {
@@ -276,6 +280,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                 history.TakeStoredPendingChangeSet(entry);
                                 break;
 
+                            case RoamingNetworkHistoryLogEntryType.PendingKeyStatement:
+                            case RoamingNetworkHistoryLogEntryType.PendingKeyStatementDropped:
+                                history.TakeStoredPendingKeyStatement(entry);
+                                break;
+
                             default:
                                 history.RuntimeStatus.TryUpdate(entry.StatusUpdate!, out _);
                                 break;
@@ -307,6 +316,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 Volatile.Write(ref history.store, Store);
 
                 history.PublishPendingChangeSets();
+                history.PublishPendingKeyStatements();
                 history.RetainVersions();
                 history.MergeTips();
 
@@ -338,22 +348,31 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 try
                 {
 
-                    var newRoot  = FindNewRoot();
-                    var dropped  = newRoot.Id == commits[0].Id ? new HashSet<RoamingNetworkCommit_Id>() : Ancestors(newRoot.Id);
-                    dropped.Remove(newRoot.Id);
+                    var newRoot   = FindNewRoot();
+                    var archived  = newRoot.Id == commits[0].Id ? new HashSet<RoamingNetworkCommit_Id>() : Ancestors(newRoot.Id);
+                    archived.Remove(newRoot.Id);
+
+                    var keptSet   = newRoot.Id == commits[0].Id
+                                        ? commits.Select(commit => commit.Id).ToHashSet()
+                                        : DescendantsAndSelf(newRoot.Id);
+
+                    var dropped   = commits.Select(commit => commit.Id).Where(id => !keptSet.Contains(id)).ToHashSet();
 
                     if (!TryGetVersion(newRoot.Id, out var rootVersion, out ErrorResponse))
                         return false;
 
-                    var kept     = commits.Where(commit => !dropped.Contains(commit.Id)).ToList();
+                    var kept     = commits.Where(commit => keptSet.Contains(commit.Id)).ToList();
 
-                    // Archived before the store forgets them: an archive failing fails the compaction, and nothing is dropped.
-                    ArchiveDropped(newRoot, dropped);
+                    // Archived before the store forgets them: canonical ancestors from oldRoot to newRoot.
+                    ArchiveDropped(newRoot, archived);
 
                     // The checkpoints are all kept, also those of the commits dropped: they are the evidence of what was.
                     // The change sets waiting for signatures are kept, too; those fitting no version afterwards are let go.
                     Store?.Compact(SnapshotJSON(newRoot, rootVersion, Head.RoamingNetwork),
-                                   kept.Skip(1).Select(RoamingNetworkHistoryLogEntry.ForCommit).Concat(CheckpointLogEntries()).Concat(PendingChangeSetLogEntries()));
+                                   kept.Skip(1).Select(RoamingNetworkHistoryLogEntry.ForCommit).
+                                       Concat(CheckpointLogEntries()).
+                                       Concat(PendingChangeSetLogEntries()).
+                                       Concat(PendingKeyStatementLogEntries()));
 
                     #region Drop them from memory, too
 
@@ -378,13 +397,26 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                         versions[newRoot.Id] = rootVersion;
 
+                        var prunedTips = tips.RemoveAll(tip => !keptSet.Contains(tip)) > 0;
+
+                        if (prunedTips)
+                        {
+                            foreach (var pair in conflictingTips.Keys.ToArray())
+                                if (!tips.Contains(pair.Left) || !tips.Contains(pair.Right))
+                                    conflictingTips.Remove(pair);
+
+                            SortTipsLocked(Timestamp.Now);
+                            PublishTips();
+                            MergeTips();
+                        }
+
                         PublishCommits();
 
                     }
 
                     #endregion
 
-                    Interlocked.Exchange(ref logEntries, kept.Count - 1 + checkpoints.Count + pendingChangeSets.Count);
+                    Interlocked.Exchange(ref logEntries, kept.Count - 1 + checkpoints.Count + pendingChangeSets.Count + pendingKeyStatements.Count);
 
                     if (dropped.Count > 0)
                         DropUnfittingPendingChangeSets();
@@ -419,18 +451,40 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (Retention.RetainCommits >= head.Revision)
                 return commits[0];
 
-            var maxRevision  = head.Revision - Retention.RetainCommits;
-            var checkpointCommits = CheckpointCommitIds();
-            HashSet<RoamingNetworkCommit_Id>? common = null;
+            var maxRevision        = head.Revision - Retention.RetainCommits;
+            var checkpointCommits  = CheckpointCommitIds();
+            var now                = Timestamp.Now;
+            var headQuorumRank     = QuorumAnchoredRevisionOf(head.Id, now);
+            var headAncestors      = Ancestors(head.Id);
+            var common             = new HashSet<RoamingNetworkCommit_Id>(headAncestors);
 
             foreach (var tip in tips)
             {
-                var ancestors = Ancestors(tip);
-                if (common is null) common = ancestors;
-                else                common.IntersectWith(ancestors);
+
+                if (tip == head.Id)
+                    continue;
+
+                var ancestors     = Ancestors(tip);
+                var tipQuorumRank = QuorumAnchoredRevisionOf(tip, now);
+
+                if (CompareQuorumRank(tipQuorumRank, headQuorumRank) >= 0)
+                {
+                    common.IntersectWith(ancestors);
+                    continue;
+                }
+
+                // Without checkpoints, an unquorumed conflicting side branch is pruned only once its fork point is older
+                // than MaxRevisionsBehindHead (SPECIFICATION.md, sections 5.3 and 10.6).
+                if (checkpointCommits.Count == 0)
+                {
+                    var forkRevision = ancestors.Where(headAncestors.Contains).Max(id => commits[commitIndex[id]].Revision);
+                    if (head.Revision <= forkRevision || head.Revision - forkRevision <= MaxRevisionsBehindHead)
+                        common.IntersectWith(ancestors);
+                }
+
             }
 
-            var candidates = (common ?? []).
+            var candidates = common.
                                  Select (commitId => commits[commitIndex[commitId]]).
                                  Where  (commit   => commit.Revision <= maxRevision).
                                  // A history with checkpoints compacts only to the commit of one of them (SPECIFICATION.md, section 10.6).
@@ -445,14 +499,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (candidate.Id == commits[0].Id)
                     break;
 
-                var dropped  = Ancestors(candidate.Id);
-                dropped.Remove(candidate.Id);
+                // Every commit kept (candidate and all commits whose ancestry stays at or after candidate) has all its parents kept.
+                var keptIds = DescendantsAndSelf(candidate.Id);
+                var canonicalDropped = Ancestors(candidate.Id);
+                canonicalDropped.Remove(candidate.Id);
 
-                var keptIds  = commits.Where(commit => !dropped.Contains(commit.Id)).Select(commit => commit.Id).ToHashSet();
-
-                // Every commit kept must follow the new root: none may name a parent dropped.
-                if (commits.Where (commit => keptIds.Contains(commit.Id) && commit.Id != candidate.Id).
-                            All   (commit => commit.ParentIds.All(keptIds.Contains)))
+                // Ensure no commit on the head's own line merged a side branch from before candidate unless that branch is also dropped cleanly.
+                if (headAncestors.Where(id => !canonicalDropped.Contains(id) && id != candidate.Id).
+                                  All  (id => commits[commitIndex[id]].ParentIds.All(keptIds.Contains)))
                 {
                     return candidate;
                 }

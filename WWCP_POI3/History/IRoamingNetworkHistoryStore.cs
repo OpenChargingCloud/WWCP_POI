@@ -140,7 +140,18 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// A change set withdrawn while it waited, and the commit of the version it was made for: it is refused again
         /// until that version is too old for it anyway (SPECIFICATION.md, section 4.2; POI3-ISSUES.md S26).
         /// </summary>
-        PendingChangeSetWithdrawn
+        PendingChangeSetWithdrawn,
+
+        /// <summary>
+        /// A candidate key statement of the roaming network operator waiting for the signatures of its quorum, or ready
+        /// for its change set to be made (SPECIFICATION.md, section 4.2).
+        /// </summary>
+        PendingKeyStatement,
+
+        /// <summary>
+        /// A candidate key statement no longer waiting: superseded by a new head or expired.
+        /// </summary>
+        PendingKeyStatementDropped
 
     }
 
@@ -240,6 +251,21 @@ namespace cloud.charging.open.protocols.WWCP.POI
             /// </summary>
             public const String  Since            = "since";
 
+            /// <summary>
+            /// The property of the signed withdrawal of a pending change set withdrawn entry.
+            /// </summary>
+            public const String  Withdrawal       = "withdrawal";
+
+            /// <summary>
+            /// The property of the key statement of a pending key statement entry.
+            /// </summary>
+            public const String  KeyStatement     = "keyStatement";
+
+            /// <summary>
+            /// The property of the content digest of a pending key statement dropped entry.
+            /// </summary>
+            public const String  StatementId      = "statementId";
+
         }
 
         #endregion
@@ -301,10 +327,25 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public ChangeSet_Id?                                    ChangeSetId     { get; }
 
         /// <summary>
-        /// When the change set of a PendingChangeSet entry began to wait, by the clock of the server; none in a store
-        /// written before it was kept.
+        /// When the change set of a PendingChangeSet entry or the key statement of a PendingKeyStatement entry began to
+        /// wait, by the clock of the server; none in a store written before it was kept.
         /// </summary>
         public DateTimeOffset?                                  Since           { get; }
+
+        /// <summary>
+        /// The signed withdrawal of a PendingChangeSetWithdrawn entry, when kept.
+        /// </summary>
+        public RoamingNetworkChangeSetWithdrawal?               Withdrawal      { get; }
+
+        /// <summary>
+        /// The key statement of a PendingKeyStatement entry, with the signatures it has.
+        /// </summary>
+        public RoamingNetworkKeyStatement?                      KeyStatement    { get; }
+
+        /// <summary>
+        /// The content digest of the key statement of a PendingKeyStatementDropped entry.
+        /// </summary>
+        public String?                                          StatementId     { get; }
 
         #endregion
 
@@ -321,7 +362,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                               IReadOnlyList<RoamingNetworkPriceStatement>?  PriceStatements  = null,
                                               RoamingNetworkChangeSet?                      ChangeSet        = null,
                                               ChangeSet_Id?                                 ChangeSetId      = null,
-                                              DateTimeOffset?                               Since            = null)
+                                              DateTimeOffset?                               Since            = null,
+                                              RoamingNetworkChangeSetWithdrawal?            Withdrawal       = null,
+                                              RoamingNetworkKeyStatement?                   KeyStatement     = null,
+                                              String?                                       StatementId      = null)
         {
             this.Type             = Type;
             this.Commit           = Commit;
@@ -335,6 +379,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
             this.ChangeSet        = ChangeSet;
             this.ChangeSetId      = ChangeSetId;
             this.Since            = Since;
+            this.Withdrawal       = Withdrawal;
+            this.KeyStatement     = KeyStatement;
+            this.StatementId      = StatementId;
         }
 
         /// <summary>
@@ -404,12 +451,29 @@ namespace cloud.charging.open.protocols.WWCP.POI
             => new (RoamingNetworkHistoryLogEntryType.PendingChangeSetDropped, ChangeSetId: ChangeSetId);
 
         /// <summary>
-        /// The entry of the given change set withdrawn while it waited, and of the commit of the version it was made for.
+        /// The entry of the given change set withdrawn while it waited, of the commit of the version it was made for, and
+        /// of its signed withdrawal.
         /// </summary>
-        public static RoamingNetworkHistoryLogEntry ForPendingChangeSetWithdrawn(ChangeSet_Id             ChangeSetId,
-                                                                                 RoamingNetworkCommit_Id  MadeFor)
+        public static RoamingNetworkHistoryLogEntry ForPendingChangeSetWithdrawn(ChangeSet_Id                        ChangeSetId,
+                                                                                 RoamingNetworkCommit_Id             MadeFor,
+                                                                                 RoamingNetworkChangeSetWithdrawal?  Withdrawal   = null)
 
-            => new (RoamingNetworkHistoryLogEntryType.PendingChangeSetWithdrawn, CommitId: MadeFor, ChangeSetId: ChangeSetId);
+            => new (RoamingNetworkHistoryLogEntryType.PendingChangeSetWithdrawn, CommitId: MadeFor, ChangeSetId: ChangeSetId, Withdrawal: Withdrawal);
+
+        /// <summary>
+        /// The entry of the given candidate key statement waiting for signatures, or ready, and since when it waits.
+        /// </summary>
+        public static RoamingNetworkHistoryLogEntry ForPendingKeyStatement(RoamingNetworkKeyStatement  KeyStatement,
+                                                                           DateTimeOffset?             Since   = null)
+
+            => new (RoamingNetworkHistoryLogEntryType.PendingKeyStatement, KeyStatement: KeyStatement, Since: Since);
+
+        /// <summary>
+        /// The entry of the candidate key statement of the given content digest no longer waiting.
+        /// </summary>
+        public static RoamingNetworkHistoryLogEntry ForPendingKeyStatementDropped(String StatementId)
+
+            => new (RoamingNetworkHistoryLogEntryType.PendingKeyStatementDropped, StatementId: StatementId);
 
         #endregion
 
@@ -482,16 +546,41 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                                   ),
 
                            RoamingNetworkHistoryLogEntryType.PendingChangeSetWithdrawn
-                                                                         => new JObject(
-                                                                                new JProperty(PropertyKeys.Type,             "pendingChangeSetWithdrawn"),
-                                                                                new JProperty(PropertyKeys.ChangeSetId,      ChangeSetId!.Value.ToString()),
-                                                                                new JProperty(PropertyKeys.CommitId,         CommitId!.Value.ToString())
-                                                                            ),
+                                                                         => Withdrawal is not null
+                                                                                ? new JObject(
+                                                                                      new JProperty(PropertyKeys.Type,             "pendingChangeSetWithdrawn"),
+                                                                                      new JProperty(PropertyKeys.ChangeSetId,      ChangeSetId!.Value.ToString()),
+                                                                                      new JProperty(PropertyKeys.CommitId,         CommitId!.Value.ToString()),
+                                                                                      new JProperty(PropertyKeys.Withdrawal,       Withdrawal.ToJSON(Embedded: true))
+                                                                                  )
+                                                                                : new JObject(
+                                                                                      new JProperty(PropertyKeys.Type,             "pendingChangeSetWithdrawn"),
+                                                                                      new JProperty(PropertyKeys.ChangeSetId,      ChangeSetId!.Value.ToString()),
+                                                                                      new JProperty(PropertyKeys.CommitId,         CommitId!.Value.ToString())
+                                                                                  ),
 
                            RoamingNetworkHistoryLogEntryType.PendingChangeSetDropped
                                                                          => new JObject(
                                                                                 new JProperty(PropertyKeys.Type,             "pendingChangeSetDropped"),
                                                                                 new JProperty(PropertyKeys.ChangeSetId,      ChangeSetId!.Value.ToString())
+                                                                            ),
+
+                           RoamingNetworkHistoryLogEntryType.PendingKeyStatement
+                                                                         => Since.HasValue
+                                                                                ? new JObject(
+                                                                                      new JProperty(PropertyKeys.Type,             "pendingKeyStatement"),
+                                                                                      new JProperty(PropertyKeys.KeyStatement,     KeyStatement!.ToJSON(Embedded: true)),
+                                                                                      new JProperty(PropertyKeys.Since,            Since.Value.ToISO8601())
+                                                                                  )
+                                                                                : new JObject(
+                                                                                      new JProperty(PropertyKeys.Type,             "pendingKeyStatement"),
+                                                                                      new JProperty(PropertyKeys.KeyStatement,     KeyStatement!.ToJSON(Embedded: true))
+                                                                                  ),
+
+                           RoamingNetworkHistoryLogEntryType.PendingKeyStatementDropped
+                                                                         => new JObject(
+                                                                                new JProperty(PropertyKeys.Type,             "pendingKeyStatementDropped"),
+                                                                                new JProperty(PropertyKeys.StatementId,      StatementId!)
                                                                             ),
 
                            _                                             => new JObject(
@@ -704,7 +793,63 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         return false;
                     }
 
-                    Entry          = ForPendingChangeSetWithdrawn(withdrawnId, madeFor);
+                    RoamingNetworkChangeSetWithdrawal? withdrawal = null;
+
+                    if (JSON[PropertyKeys.Withdrawal] is JToken withdrawalJSON)
+                    {
+
+                        if (withdrawalJSON is not JObject withdrawalObject ||
+                            !RoamingNetworkChangeSetWithdrawal.TryParse(withdrawalObject, out withdrawal, out ErrorResponse))
+                        {
+                            ErrorResponse = "Invalid pending change set withdrawn entry: its 'withdrawal' is invalid!";
+                            return false;
+                        }
+
+                    }
+
+                    Entry          = ForPendingChangeSetWithdrawn(withdrawnId, madeFor, withdrawal);
+                    ErrorResponse  = null;
+                    return true;
+
+                case "pendingKeyStatement":
+
+                    if (JSON[PropertyKeys.KeyStatement] is not JObject keyStatementJSON ||
+                        !RoamingNetworkKeyStatement.TryParse(keyStatementJSON, out var keyStatement, out ErrorResponse))
+                    {
+                        ErrorResponse = "Invalid pending key statement entry!";
+                        return false;
+                    }
+
+                    DateTimeOffset? keyStatementSince = null;
+
+                    if (JSON[PropertyKeys.Since] is JToken keyStatementSinceJSON)
+                    {
+
+                        if (keyStatementSinceJSON.Type != JTokenType.String ||
+                            !DateTimeOffset.TryParse(keyStatementSinceJSON.Value<String>(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var keyStatementSinceValue))
+                        {
+                            ErrorResponse = "Invalid pending key statement entry: its 'since' is no timestamp!";
+                            return false;
+                        }
+
+                        keyStatementSince = keyStatementSinceValue;
+
+                    }
+
+                    Entry          = ForPendingKeyStatement(keyStatement, keyStatementSince);
+                    ErrorResponse  = null;
+                    return true;
+
+                case "pendingKeyStatementDropped":
+
+                    if (JSON[PropertyKeys.StatementId]?.Type != JTokenType.String ||
+                        String.IsNullOrWhiteSpace(JSON[PropertyKeys.StatementId]?.Value<String>()))
+                    {
+                        ErrorResponse = "Invalid pending key statement dropped entry!";
+                        return false;
+                    }
+
+                    Entry          = ForPendingKeyStatementDropped(JSON[PropertyKeys.StatementId]!.Value<String>()!);
                     ErrorResponse  = null;
                     return true;
 

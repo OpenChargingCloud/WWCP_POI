@@ -60,6 +60,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public String?        Signer       { get; }
 
+        /// <summary>
+        /// The public key of this signer.
+        /// </summary>
+        public POIPublicKey   PublicKey
+            => POIPublicKey.From(privateKey);
+
         #endregion
 
         #region Constructor(s)

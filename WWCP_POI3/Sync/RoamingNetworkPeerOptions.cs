@@ -194,6 +194,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public VerifyAttestationDelegate?          VerifyAttestation           { get; init; }
 
         /// <summary>
+        /// Whether to push the root attestations made or taken here to the other server (<c>addAttestations</c>), without
+        /// echoing attestations back to the server they came from (SPECIFICATION.md, section 8.5). Default: yes.
+        /// </summary>
+        public Boolean                             PushAttestations            { get; init; } = true;
+
+        /// <summary>
         /// Whether to take the price statements of the other server, checked against this history, and those of its
         /// checkpoints, so that this server serves them as well. Default: yes.
         /// </summary>
@@ -205,6 +211,32 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// one of the roaming network operator. Default: yes.
         /// </summary>
         public Boolean                             PushPriceStatements         { get; init; } = true;
+
+        /// <summary>
+        /// Whether to take the change sets waiting for signatures and their withdrawals from the other server, checked
+        /// against this history (SPECIFICATION.md, section 4.2). Default: yes.
+        /// </summary>
+        public Boolean                             FollowPendingChangeSets     { get; init; } = true;
+
+        /// <summary>
+        /// Whether to push the change sets waiting for signatures here, newly added co-signatures, and signed withdrawals
+        /// to the other server (SPECIFICATION.md, section 4.2). The other server must allow submitting change sets
+        /// (<see cref="POI_API.AuthorizeChangeSetSubmission"/>). Default: yes.
+        /// </summary>
+        public Boolean                             PushPendingChangeSets       { get; init; } = true;
+
+        /// <summary>
+        /// Whether to take the candidate key statements of the roaming network operator waiting for quorum signatures or
+        /// ready from the other server, checked against the head of this history (SPECIFICATION.md, section 4.2).
+        /// Default: yes.
+        /// </summary>
+        public Boolean                             FollowPendingKeyStatements  { get; init; } = true;
+
+        /// <summary>
+        /// Whether to push the candidate key statements of the roaming network operator proposed or co-signed here to the
+        /// other server (SPECIFICATION.md, section 4.2). Default: yes.
+        /// </summary>
+        public Boolean                             PushPendingKeyStatements    { get; init; } = true;
 
         /// <summary>
         /// The limits for reading change sets, the default ones otherwise.

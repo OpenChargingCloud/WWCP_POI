@@ -105,6 +105,26 @@ namespace cloud.charging.open.protocols.WWCP.POI
             public const String  Withdrawal               = "withdrawal";
 
             /// <summary>
+            /// The property of a list of active withdrawals of change sets.
+            /// </summary>
+            public const String  Withdrawals              = "withdrawals";
+
+            /// <summary>
+            /// The property of a key statement of a roaming network operator.
+            /// </summary>
+            public const String  KeyStatement             = "keyStatement";
+
+            /// <summary>
+            /// The property of the content digest of a key statement.
+            /// </summary>
+            public const String  StatementId              = "statementId";
+
+            /// <summary>
+            /// The property of the candidate key statements of the operator waiting for signatures or ready.
+            /// </summary>
+            public const String  PendingKeyStatements     = "pendingKeyStatements";
+
+            /// <summary>
             /// The property of a list of attestations.
             /// </summary>
             public const String  Attestations             = "attestations";
@@ -360,6 +380,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             RegisterProofURLTemplates();
             RegisterPriceStatementURLTemplates();
             RegisterEVTalerURLTemplates();
+            RegisterWitnessURLTemplates();
             RegisterPeerURLTemplates();
             RegisterWebSocketURLTemplates();
 

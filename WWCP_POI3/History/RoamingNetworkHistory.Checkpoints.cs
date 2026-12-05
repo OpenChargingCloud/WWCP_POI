@@ -420,6 +420,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 checkpoints[index]  = checkpoint;
                 PublishReplacedCheckpoint(index, checkpoint);
 
+                if (!loading && tips.Count > 1)
+                    ReevaluateHeadLocked(Timestamp.Now);
+
                 // One failing subscriber must neither fail the signatures nor keep them from the others.
                 foreach (var subscriber in OnCheckpointSignatures?.GetInvocationList().Cast<OnRoamingNetworkCheckpointSignaturesDelegate>() ?? [])
                 {
@@ -516,6 +519,166 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 Signature = signature;
                 return true;
+
+            }
+
+        }
+
+        #endregion
+
+        #region TryCoSignCheckpoint(CheckpointId, out Checkpoint, out AddedSignatures, out ErrorResponse, SignedAt = null)
+
+        /// <summary>
+        /// Sign a checkpoint of this history with any <see cref="CheckpointSigners"/> that have not signed it yet, e.g.
+        /// another holder of the quorum of the roaming network operator co-signing a checkpoint received from a peer
+        /// (SPECIFICATION.md, sections 10.2, 10.3 and 10.5).
+        /// </summary>
+        public Boolean TryCoSignCheckpoint(RoamingNetworkCheckpoint_Id                      CheckpointId,
+                                           [NotNullWhen(true)]  out RoamingNetworkCheckpoint?  Checkpoint,
+                                           out IReadOnlyList<RoamingNetworkCommitSignature>    AddedSignatures,
+                                           [NotNullWhen(false)] out String?                    ErrorResponse,
+                                           DateTimeOffset?                                     SignedAt   = null)
+        {
+
+            lock (historyLock)
+            {
+
+                Checkpoint       = null;
+                AddedSignatures  = [];
+
+                var signers = CheckpointSigners;
+
+                if (signers.IsDefaultOrEmpty)
+                {
+                    ErrorResponse = "This history has no checkpoint signers!";
+                    return false;
+                }
+
+                if (!checkpointIndex.TryGetValue(CheckpointId, out var index))
+                {
+                    ErrorResponse = $"The checkpoint '{CheckpointId}' is unknown here!";
+                    return false;
+                }
+
+                var current   = checkpoints[index];
+                var signedAt  = SignedAt ?? Timestamp.Now;
+                var toAdd     = new List<RoamingNetworkCommitSignature>();
+
+                foreach (var signer in signers)
+                {
+
+                    if (current.Signatures.Any(held => held.KeyId == signer.KeyId && held.Role == signer.Role))
+                        continue;
+
+                    if (CheckpointSignatureAlgorithmError(current.Sequence == 0 && current.Epoch > 1, signer.Algorithm.Name, $"the checkpoint signer {signer}") is not null)
+                        continue;
+
+                    toAdd.Add(signer.Sign(current, signedAt));
+
+                }
+
+                if (toAdd.Count == 0)
+                {
+                    Checkpoint     = current;
+                    ErrorResponse  = null;
+                    return true;
+                }
+
+                return TryAddCheckpointSignatures(CheckpointId,
+                                                  toAdd,
+                                                  (_, sig) => toAdd.Contains(sig),
+                                                  out Checkpoint,
+                                                  out AddedSignatures,
+                                                  out ErrorResponse);
+
+            }
+
+        }
+
+        #endregion
+
+        #region VerifyCertifiedOperatorCheckpointSignature(Checkpoint, Signature) / HasOperatorQuorumOnCheckpoint(Checkpoint)
+
+        /// <summary>
+        /// Verify a checkpoint signature in the role of the roaming network operator against the certified signing keys (or
+        /// signingKeys where no certificates are named) of the operator in the version of the checkpoint's commit.
+        /// </summary>
+        public Boolean VerifyCertifiedOperatorCheckpointSignature(RoamingNetworkCheckpoint      Checkpoint,
+                                                                  RoamingNetworkCommitSignature Signature)
+        {
+
+            if (Checkpoint is null || Signature is null || Checkpoint.RoamingNetworkId != RoamingNetworkId)
+                return false;
+
+            if (Signature.Role != RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator)
+                return false;
+
+            lock (historyLock)
+            {
+
+                if (!TryGetVersion(Checkpoint.CommitId, out var version, out _) ||
+                    version.Operator is not RoamingNetworkOperator op)
+                {
+                    return false;
+                }
+
+                var keys = OperatorPartySigningKeys(op);
+                var key  = keys.FirstOrDefault(candidate => candidate.Id == Signature.KeyId);
+
+                return key is not null                                          &&
+                       key.MaySign(POIKeyUsages.Party)                          &&
+                       key.IsValidAt(Signature.SignedAt)                        &&
+                       Checkpoint.VerifySignature(Signature, key.Key, key.Id, out _);
+
+            }
+
+        }
+
+        /// <summary>
+        /// Whether the given checkpoint carries valid roamingNetworkOperator signatures of at least minConsensus distinct
+        /// holders of the operator in the version of its commit (SPECIFICATION.md, sections 10.2 and 10.5).
+        /// </summary>
+        public Boolean HasOperatorQuorumOnCheckpoint(RoamingNetworkCheckpoint Checkpoint)
+        {
+
+            if (Checkpoint is null || Checkpoint.RoamingNetworkId != RoamingNetworkId)
+                return false;
+
+            lock (historyLock)
+            {
+
+                if (!TryGetVersion(Checkpoint.CommitId, out var version, out _) ||
+                    version.Operator is not RoamingNetworkOperator op)
+                {
+                    return Checkpoint.Signatures.IsEmpty;
+                }
+
+                var keys = OperatorPartySigningKeys(op);
+
+                if (keys.Count == 0)
+                    return Checkpoint.Signatures.IsEmpty;
+
+                var holders = new HashSet<String>(StringComparer.Ordinal);
+
+                foreach (var signature in Checkpoint.Signatures)
+                {
+
+                    if (signature.Role != RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator)
+                        continue;
+
+                    if (keys.FirstOrDefault(candidate => candidate.Id == signature.KeyId) is not POIPublicKey key ||
+                        !key.MaySign(POIKeyUsages.Party)                                                          ||
+                        !key.IsValidAt(signature.SignedAt)                                                        ||
+                        !Checkpoint.VerifySignature(signature, key.Key, key.Id, out _))
+                    {
+                        continue;
+                    }
+
+                    holders.Add(key.HolderOrUnnamed);
+
+                }
+
+                return holders.Count >= op.MinConsensus;
 
             }
 
@@ -1031,6 +1194,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             previousEpoch ??= Checkpoint.PreviousEpoch;
 
+            if (!loading && tips.Count > 1)
+                ReevaluateHeadLocked(Timestamp.Now);
+
             // One failing subscriber must neither fail the checkpoint nor keep it from the others.
             foreach (var subscriber in OnCheckpoint?.GetInvocationList().Cast<OnRoamingNetworkCheckpointDelegate>() ?? [])
             {
@@ -1071,6 +1237,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
 
             previousEpoch ??= Checkpoint.PreviousEpoch;
+
+            if (!loading && tips.Count > 1)
+                ReevaluateHeadLocked(Timestamp.Now);
 
         }
 
@@ -1236,21 +1405,44 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region (private) LatestCommitAllTipsFollow()
 
         /// <summary>
-        /// The latest commit all tips follow: the head while there is one tip.
+        /// The latest commit all active tips follow: the head while there is one active tip; abandoned conflicting branches
+        /// behind the latest checkpoint or with lower quorum-anchored revision than the head do not hold checkpoints back
+        /// (SPECIFICATION.md, sections 5.3 and 10.3).
         /// </summary>
         private RoamingNetworkCommit_Id LatestCommitAllTipsFollow()
         {
 
+            var latestCheckpointCommit = checkpoints.Count > 0 && commitIndex.ContainsKey(checkpoints[^1].CommitId)
+                                             ? checkpoints[^1].CommitId
+                                             : (RoamingNetworkCommit_Id?) null;
+
+            var now                    = Timestamp.Now;
+            var headTip                = tips[0];
+            var headQuorumRevision     = QuorumAnchoredRevisionOf(headTip, now);
             HashSet<RoamingNetworkCommit_Id>? common = null;
 
             foreach (var tip in tips)
             {
+
                 var ancestors = Ancestors(tip);
+
+                if (tip != headTip)
+                {
+
+                    if (latestCheckpointCommit.HasValue && !ancestors.Contains(latestCheckpointCommit.Value))
+                        continue;
+
+                    if (CompareQuorumRank(QuorumAnchoredRevisionOf(tip, now), headQuorumRevision) < 0)
+                        continue;
+
+                }
+
                 if (common is null) common = ancestors;
                 else                common.IntersectWith(ancestors);
+
             }
 
-            return (common ?? []).
+            return (common ?? Ancestors(headTip)).
                        Select (commitId => commits[commitIndex[commitId]]).
                        OrderByDescending(commit => commit.Revision).
                        ThenBy (commit => commit.Id.ToString(), StringComparer.Ordinal).

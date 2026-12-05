@@ -58,7 +58,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                        ImmutableList<RoamingNetworkCheckpoint>                       Checkpoints,
                                        ImmutableDictionary<RoamingNetworkCheckpoint_Id, Int32>       CheckpointIndex,
                                        ImmutableArray<RoamingNetworkChangeSet>                       PendingChangeSets,
-                                       ImmutableDictionary<ChangeSet_Id, RoamingNetworkChangeSet>    PendingIndex)
+                                       ImmutableDictionary<ChangeSet_Id, RoamingNetworkChangeSet>    PendingIndex,
+                                       ImmutableArray<RoamingNetworkKeyStatement>                    PendingKeyStatements,
+                                       ImmutableDictionary<String, RoamingNetworkKeyStatement>       PendingKeyStatementIndex)
         {
 
             public static ReadView Empty { get; }
@@ -72,7 +74,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                        [],
                        ImmutableDictionary<RoamingNetworkCheckpoint_Id, Int32>.Empty,
                        [],
-                       ImmutableDictionary<ChangeSet_Id, RoamingNetworkChangeSet>.Empty);
+                       ImmutableDictionary<ChangeSet_Id, RoamingNetworkChangeSet>.Empty,
+                       [],
+                       ImmutableDictionary<String, RoamingNetworkKeyStatement>.Empty.WithComparers(StringComparer.Ordinal));
 
             public Boolean TryGetCommit(RoamingNetworkCommit_Id                         CommitId,
                                         [NotNullWhen(true)] out RoamingNetworkCommit?   Commit)
@@ -375,17 +379,29 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private void PublishTips()
         {
 
-            if (!pendingChangeSetsChanged)
+            if (!pendingChangeSetsChanged && !pendingKeyStatementsChanged)
             {
                 Publish(View with { Tips = [ .. tips ] });
                 return;
             }
 
-            pendingChangeSetsChanged = false;
+            var view = View with { Tips = [ .. tips ] };
 
-            Publish(View with { Tips               = [ .. tips ],
-                                PendingChangeSets  = [ .. pendingChangeSets.Values ],
-                                PendingIndex       = pendingChangeSets.ToImmutableDictionary() });
+            if (pendingChangeSetsChanged)
+            {
+                pendingChangeSetsChanged = false;
+                view = view with { PendingChangeSets  = [ .. pendingChangeSets.Values ],
+                                   PendingIndex       = pendingChangeSets.ToImmutableDictionary() };
+            }
+
+            if (pendingKeyStatementsChanged)
+            {
+                pendingKeyStatementsChanged = false;
+                view = view with { PendingKeyStatements      = [ .. pendingKeyStatements.Values ],
+                                   PendingKeyStatementIndex  = pendingKeyStatements.ToImmutableDictionary(StringComparer.Ordinal) };
+            }
+
+            Publish(view);
 
         }
 
@@ -405,6 +421,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             => Publish(View with { PendingChangeSets  = [ .. pendingChangeSets.Values ],
                                    PendingIndex       = pendingChangeSets.ToImmutableDictionary() });
+
+        /// <summary>
+        /// The candidate key statements waiting for signatures anew, whenever one starts or keeps waiting, becomes ready,
+        /// or waits no longer.
+        /// </summary>
+        private void PublishPendingKeyStatements()
+
+            => Publish(View with { PendingKeyStatements      = [ .. pendingKeyStatements.Values ],
+                                   PendingKeyStatementIndex  = pendingKeyStatements.ToImmutableDictionary(StringComparer.Ordinal) });
 
         private void PublishAttestations()
             => Publish(View with { Attestations = [ .. attestations ] });

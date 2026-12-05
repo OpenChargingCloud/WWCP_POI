@@ -20,6 +20,7 @@
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Security.Cryptography;
 
 using Newtonsoft.Json.Linq;
 
@@ -208,6 +209,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// Its signatures, each by another identity key.
         /// </summary>
         public ImmutableArray<RoamingNetworkKeyStatementSignature>  Signatures                  { get; }
+
+        /// <summary>
+        /// The SHA-256 of the canonical JSON of its content without signatures, as 64 lowercase hexadecimal digits
+        /// (GetContentBytes(); SPECIFICATION.md, sections 4.2 and 8.6).
+        /// </summary>
+        public String                                               ContentDigest
+            => Convert.ToHexStringLower(SHA256.HashData(GetContentBytes()));
 
         #endregion
 
@@ -482,6 +490,26 @@ namespace cloud.charging.open.protocols.WWCP.POI
                    Deterministic,
                    Replace: false
                );
+
+        #endregion
+
+
+        #region WithSignatures(Signatures)
+
+        /// <summary>
+        /// This key statement with the given signatures in place of its own, e.g. the union of the signatures gathered
+        /// across servers (SPECIFICATION.md, section 4.2).
+        /// </summary>
+        /// <param name="Signatures">Its signatures.</param>
+        public RoamingNetworkKeyStatement WithSignatures(IEnumerable<RoamingNetworkKeyStatementSignature> Signatures)
+
+            => new (RoamingNetworkId,
+                    RoamingNetworkOperatorId,
+                    IdentityKeys,
+                    MinConsensus,
+                    SignedAt,
+                    ValidUntil,
+                    Signatures);
 
         #endregion
 

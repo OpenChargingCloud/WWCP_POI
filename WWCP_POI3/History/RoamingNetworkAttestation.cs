@@ -483,6 +483,41 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         }
 
+        /// <summary>
+        /// Verify the signature of this attestation with a trusted Styx COSE public key, honoring its algorithm restriction.
+        /// </summary>
+        /// <param name="PublicKey">The trusted public COSE key.</param>
+        /// <param name="ExpectedKeyId">The key identification of the trusted public key.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        public Boolean VerifySignature(COSEKey                           PublicKey,
+                                       String                            ExpectedKeyId,
+                                       [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            ErrorResponse = null;
+
+            try
+            {
+
+                ArgumentNullException.ThrowIfNull(PublicKey);
+
+                if (PublicKey.IsPrivate)
+                    throw new ArgumentException("Supply the public COSE key for verification.", nameof(PublicKey));
+
+                if (PublicKey.Algorithm is { } restricted && Algorithm != restricted.Name)
+                    throw new ArgumentException("The signature algorithm differs from the key's algorithm restriction.");
+
+                return VerifySignature(PublicKey.ToPublicKey(), ExpectedKeyId, out ErrorResponse);
+
+            }
+            catch (Exception exception)
+            {
+                ErrorResponse = exception.Message;
+                return false;
+            }
+
+        }
+
         #endregion
 
         #region AttestsTheSameAs(Other)
