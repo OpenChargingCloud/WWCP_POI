@@ -1,0 +1,189 @@
+# WWCP POI Roadmap
+
+This document tracks the open specification, implementation, operational, and ecosystem work packages across
+[WWCP_POI](https://github.com/OpenChargingCloud/WWCP_POI) (`SPECIFICATION.md`, `WWCP_POI3`),
+[WWCP_POI.TS](https://github.com/OpenChargingCloud/WWCP_POI.TS),
+[WWCPPOIConformanceTests](https://github.com/OpenChargingCloud/WWCPPOIConformanceTests),
+`RoamingHubCLI`, `CSMSCLI`, and `ChargyWebApp`.
+
+It was derived by checking the end-to-end WWCP/POI trust story — quorum-governed roaming networks without political
+root CAs, quorum onboarding of charging station operators and e-mobility providers with proof of possession, autonomous
+party-signed infrastructure/meter/tariff publication, and offline driver verification — against the specification and
+codebase.
+
+> [!NOTE]
+> All 20 known cross-implementation deviations (`D1`–`D20` in
+> [implementation-deviations.md](https://github.com/OpenChargingCloud/WWCPPOIConformanceTests/blob/master/docs/implementation-deviations.md)),
+> all 23 C# porting review findings
+> ([csharp-review.md](https://github.com/OpenChargingCloud/WWCPPOIConformanceTests/blob/master/docs/csharp-review.md)),
+> and the security audit findings `S1`–`S41` and `E1`–`E5` (`POI3-ISSUES.md` in `RoamingHubCLI`) are already resolved
+> and pinned by golden vectors. The work packages below focus strictly on remaining architectural, specification, and
+> integration milestones.
+
+---
+
+## Overview and Dependencies
+
+```mermaid
+flowchart TD
+    WP1["WP 1: Tariff, Publication & Session Proofs"] --> WP4["WP 4: Discovery, Trust Lists & Long-Term Archives"]
+    WP1 --> WP5["WP 5: TypeScript Parity, Merge Vectors & EV Taler"]
+    WP2["WP 2: Multi-Hub Quorum & Witness Operations"] --> WP4
+    WP3["WP 3: Meter Cryptography, QI-Digital & Status Proofs"] --> WP5
+```
+
+| Priority | Work Package | Repositories | Core Outcome | Status |
+|---|---|---|---|---|
+| **P1** | **WP 1:** Tariff, Pre-Session Publication & Roaming Proofs | `WWCP_POI`, `WWCP_POI.TS`, `WWCPPOIConformanceTests`, `ChargyWebApp` | Proves that tariffs and commercial offers are authentic, unwithheld, pre-published, and deterministically priced | In progress (`1.1` ✅, `1.2` ✅) |
+| **P2** | **WP 2:** Multi-Hub Quorum & Witness Operations | `WWCP_POI`, `RoamingHubCLI` | Eliminates single-hub operational bottlenecks in quorum co-signing, checkpointing, and witnessing | Open |
+| **P3** | **WP 3:** Metrology, Meter Keys, QI-Digital & Status Proofs | `WWCP_POI`, `WWCP_POI.TS`, `ChargyCore`, `ChargyWebApp` | Expands meter verification beyond the P-256 pilot and elevates QI-Digital & signed status statements | Open |
+| **P4** | **WP 4:** Discovery, Key Lifecycle & Long-Term Evidence | `WWCP_POI`, `WWCP_POI.TS`, `ChargyWebApp` | Solves trust-anchor/witness discovery and preserves verifiability across compaction and epochs | Open |
+| **P5** | **WP 5:** TypeScript Parity (Merges) & EV Taler Phase 3 | `WWCP_POI.TS`, `WWCPPOIConformanceTests`, `CSMSCLI` | Closes remaining TypeScript port gaps and connects EV Taler Phase 3 to live OCPP 2.1 CSMS sessions | Open |
+
+---
+
+## WP 1: Tariff, Pre-Session Publication, and Session Proofs (Priority 1)
+
+### 1.1 ✅ Normatively Specify Verifier Extensions in `SPECIFICATION.md` (Done)
+Specified the verifier profiles and envelopes in Sections **13** and **14** of [SPECIFICATION.md](SPECIFICATION.md) and
+anchored them with drift guards in `WWCPPOIConformanceTests` (`WWCP_POI` `0759aa2`, `WWCP_POI.TS` `d8da2d3`,
+`WWCPPOIConformanceTests` `b665759`):
+* **Local trust contexts & compact trust transitions (`13.1`–`13.3`):** `RoamingNetworkTrustContext` / `TrustContext`
+  and `trustTransition/v1` quorum-to-quorum delegation across anchors and epochs.
+* **Meter-key binding & historical meter evidence (`14.1`–`14.3`):** `VerifiedMeterKeyBinding`,
+  `historicalMeterEvidence/v1` with `AuthorizedCheckpoint`, and `AuthorizedChargingDocumentKeys`.
+* **Session-bound prices & independent pre-start publication receipts (`14.4`–`14.6`):**
+  `sessionPriceAgreement/v1`, `sessionPriceEvidence/v1`, `witnessPublicationPolicy/v1`, and
+  `pricePublicationReceipt/v1` (`observedAt` / `signedAt` + `clockErrorMs < chargingStarted`).
+
+### 1.2 ✅ Inclusion and Non-Withholding Proofs for `ChargingTariffOffers` (Core Done)
+Station proofs (`8.4`) intentionally omit `chargingTariffOffers`, leaving roaming (EMSP) and group-based promotional
+tariffs without an inclusion proof. Specified and implemented **Offer Proofs** (`proof/v1` over `effectiveTree`,
+[SPECIFICATION.md](SPECIFICATION.md) `8.4` and `14.7`, [docs/ChargingTariffOffer.md](docs/ChargingTariffOffer.md);
+`WWCP_POI` `b40a6f0`, `WWCP_POI.TS` `7828156`, `WWCPPOIConformanceTests` `a7312c1`):
+* **Completeness against withholding:** Requires `GivesCompletely` on `chargingTariffOffers` of the EVSE's operator and
+  of any present requested `EMobilityProvider`, preventing a server from hiding higher-precedence or overlapping offers.
+* **Group & absence proofs:** Resolves strong operator group references and weak provider group references, proving
+  non-existent providers in `O(log M)` via partial neighbor leaves bounding all three canonical spellings (`CC*PPP`,
+  `CC-PPP`, `CCPPP`).
+* **Server, client & conformance:** Implemented `TryGetOfferProof`, HTTP `GET ~/RNs/{RN_Id}/EVSEs/{EVSE_Id}/offerProof`
+  and WebSocket `offerProof`, `VerifiedChargingTariffOffers` (C#), `verifyChargingTariffOffers` and `POIClient.offers`
+  (TypeScript), backed by 17 golden vectors in `poi-trust.json`.
+* **Optional follow-up:** Surface verified `offerProof` results in `ChargyWebApp`.
+
+### 1.3 Deterministic Session Tariff & Offer Calculation Profile
+`chargy-gross-rates/v1` (`14.4`) intentionally restricts itself to a single unrestricted element (`ENERGY`, `FLAT`,
+`TIME`) and rate matching against an OCMF start payload — without time windows, power/current tiers, parking/blocking
+fees (`PARKING_TIME`), `stepSize` billing increments, `vat`, or `ChargingTariffOffer` discounts/override prices.
+* **To-do:** Specify a deterministic general tariff calculation profile in [SPECIFICATION.md](SPECIFICATION.md)
+  (extending the exact decimal arithmetic of `EVTalerRates` to full POI `ChargingTariff` + `ChargingTariffOffer`
+  elements, `restrictions` in the pool's IANA `timeZone`, `stepSize` quantization, net/VAT/gross breakdown, and currency
+  rounding) that computes the exact verifiable session cost from signed start/end meter readings (or session intervals)
+  and a proven tariff/offer.
+* **To-do:** Implement the calculator identically in `WWCP_POI3` and `WWCP_POI.TS` (`NetDecimal` / `System.Decimal`) and
+  pin edge cases with golden conformance vectors in `WWCPPOIConformanceTests`.
+
+### 1.4 Optional Customer Consent Receipt
+`sessionPriceAgreement/v1` proves which tariff and price statement the *CPO* bound to a session, not which tariff the
+*driver* consented to before authorization.
+* **To-do:** Define a privacy-preserving bilateral consent receipt format (e.g., an ephemeral session key of the driver's
+  app signing `{evseId, tariffSHA256, priceStatementSHA256?, offerSHA256?, startTimestamp, nonce}`, countersigned by the
+  CPO or EMSP before charging starts) without linking persistent driver identities on public servers.
+
+---
+
+## WP 2: Decentralized Multi-Hub Quorum and Witness Operations (Priority 2)
+
+### 2.1 Distributed Co-Signing of Pending Change Sets Across RNO Hubs
+Per [SPECIFICATION.md](SPECIFICATION.md) section 7 (point 1), `pendingChangeSets` currently wait on a single server; if
+that server is unreachable, multi-party co-signing stalls.
+* **To-do:** Synchronize `pendingChangeSets`, incoming co-signatures (`addPendingSignatures`), and `withdrawChangeSet`
+  across `RoamingNetworkPeer`s of the roaming network operator's shareholders over the history WebSocket, preserving the
+  DoS bounds (`MaxPendingChangeSetsPerParty = 50`, 30-day expiry, verified initial owner signature).
+* **To-do:** Replicate pending shareholder admission/dismissal key-statement proposals (`Admit` / `Dismiss`) across RNO
+  hubs so no single hub monopolizes governance transitions.
+
+### 2.2 Automated Checkpoints, Compaction, and Witness Service Mode in `RoamingHubCLI`
+`WWCP_POI3` implements checkpoints, archives, and `RoamingNetworkWitnessJournal` (examples A4–A9), while `RoamingHubCLI`
+does not yet schedule them automatically.
+* **To-do:** Add a configurable checkpoint scheduler in `RoamingHubCLI` (collecting RNO quorum checkpoint signatures and
+  rolling up current `PriceStatements`).
+* **To-do:** Provide a dedicated **witness mode** (in `RoamingHubCLI` or a lightweight `POIWitnessCLI`) for both
+  checkpoint witnessing (section 10.2) and independent pre-session `PricePublicationReceipt` signing (section 14.6),
+  backed by `RoamingNetworkWitnessJournal`.
+
+### 2.3 Cross-Hub Root Attestation Gossip & Quorum-Anchored Head Selection
+* **To-do:** Exchange periodic 15-minute RNO root `attestations` automatically across all RNO shareholder hubs so every
+  mirror URL listed in a trust anchor serves quorum-attested station and offer proofs at all times.
+* **To-do:** Resolve [SPECIFICATION.md](SPECIFICATION.md) section 7 (point 2): when `AuthorizeCommitPush` accepts commits
+  from peers, prevent a compromised party key on a conflicting side branch with a higher `revision` from displacing a
+  quorum-attested `Head` or blocking compaction indefinitely.
+
+---
+
+## WP 3: Metrology, Meter Cryptography, QI-Digital, and Status Proofs (Priority 3)
+
+### 3.1 Generalize `VerifiedMeterKeyBinding` / `verifyMeterKey` Beyond P-256 EVSE Pilot
+While the POI data model validates 84 EC curves, Ed25519/Ed448, RSA, ML-DSA, X.509 chains, and station-level meters, the
+section `14.1` verifier pilot intentionally accepts only uncompressed ECDSA P-256 keys on EVSE-embedded meters.
+* **To-do:** Specify deterministic key-selection and binding rules for station-level measurement keys, additional curves
+  (`secp192r1`, `secp384r1`, Brainpool, `Ed25519`, `ML-DSA`), certificate chains ([SPECIFICATION.md](SPECIFICATION.md)
+  section 8.8 point 1), and meter formats (`EDL40` alongside `OCMF`) for `ChargyCore` handoff.
+
+### 3.2 Promote QI-Digital Metrological Documents (`Example A14`) to a Specified Profile & `ChargyWebApp`
+`WWCP_POI3/RoamingNetwork/QIDigital`, `WWCP_POI.TS/src/qidigital`, and `poi-qidigital.json` already verify Digital
+Calibration Certificates (DCC), EU-Type Examination Certificates (Module B), Quality System Approvals (Module D), and
+Declarations of Conformity.
+* **To-do:** Document QI-Digital verification as a formal companion profile in `docs/` / [SPECIFICATION.md](SPECIFICATION.md)
+  and expose metrology certificate verification in `ChargyWebApp`.
+
+### 3.3 Optional Signed Operational Status Statements (`8.8` point 4, `12.6` point 3)
+* **To-do:** Design optional CPO-signed `StatusStatements` (analogous to `PriceStatements`) for auditable availability
+  reporting (e.g. AFIR compliance audits or disputed reservations), keeping unsigned low-latency WebSocket status pushes
+  unchanged for live map views.
+
+---
+
+## WP 4: Discovery, Key Lifecycle, and Long-Term Verifiability (Priority 4)
+
+> [!IMPORTANT]
+> Without durable retention of `keyStatements` and `PriceStatements` across history compaction and epoch transitions,
+> saved trust anchors and historical session receipts lose offline verifiability over time.
+
+### 4.1 Signed Trust Lists and Witness Discovery (`8.8` point 2, `10.7` point 2)
+* **To-do:** Specify a signed discovery list format for roaming-network trust anchors and independent checkpoint /
+  price-publication witnesses (publishable by National Access Points, metrology authorities, or industry associations),
+  plus a review-before-trust import flow in `ChargyWebApp`.
+
+### 4.2 Retention Across Compaction, Erasure, and Epochs (`8.8` point 9, `10.7`, `11.6`, `12.6`)
+* **Durable `keyStatements` chain (`8.8` point 9):** Retain all historical `keyStatements` across history compaction and
+  closed epochs so `GET ~/RNs/{RN_Id}/keyStatements` always bridges older pinned trust anchors to current keys.
+* **`PriceStatements` in archive segments (`12.6` point 1) & GDPR redaction (`10.7` point 1):** Persist checkpointed
+  `PriceStatements` inside compaction archive segments (`10.6`) and define redaction of personal data (`address`, free
+  text) in archived versions while keeping commit and Merkle digests verifiable.
+* **Post-quantum re-timestamping & emergency epoch recovery (`11.6` points 1 & 2):** Specify evidence records (after
+  RFC 4998) re-attesting older epoch checkpoints under newer post-quantum profiles, and a recovery ceremony when a
+  majority of RNO identity keys is lost.
+* **General proofs of absence (`8.8` point 5):** Generalize adjacent-leaf absence proofs across sorted Merkle child
+  arrays (already used for `eMobilityProviders` in `14.7`).
+
+---
+
+## WP 5: TypeScript Parity, Conformance Expansion, and EV Taler Phase 3 (Priority 5)
+
+### 5.1 Remaining TypeScript Port Gaps & Merge Conformance Vectors
+* **Deterministic three-way merges (`5.3`) in `WWCP_POI.TS`:** Port deterministic three-way merge calculation (including
+  virtual merge bases and `@conflict` markers) to `WWCP_POI.TS` and add golden merge/conflict vectors to
+  `WWCPPOIConformanceTests`.
+* **Effective templates for `ParkingSpace` and `GridConnectionPoint` energy meters:** Compute effective members from
+  templates in `WWCP_POI.TS` instead of refusing them (`9.2`).
+* **Specify `effectiveLastChanges` floors (`8.8` point 3):** Normatively specify effective `lastChange` floors in
+  [SPECIFICATION.md](SPECIFICATION.md) so `POI_API` and `effectiveTree` agree across server restarts and snapshots.
+
+### 5.2 EV Taler Phase 3 in `CSMSCLI` & Remaining Hub Hardening
+* **`CSMSCLI` integration ([concepts/EVTaler.md](concepts/EVTaler.md) section 11 points 10 & 11):** Implement
+  `IEVTalerChargingControl`, the dynamic OCPP 2.1 TOTP QR web-payment page, standardized QR query parameters for native
+  wallets, and persistent EV Taler session state across process restarts.
+* **Remaining `RoamingHubCLI` hardening (`POI3-ISSUES.md`):** Enable lenient TLS revocation checks (`JudgeServer`, 3 s
+  timeout) on outbound OCPI/Mobilithek clients (`S30`), emit HSTS headers on JSON API routes (`S13`), and use hub
+  receipt time rather than stale `changeSet.createdAt` for OCPI `date_from` exports (`S5`).
