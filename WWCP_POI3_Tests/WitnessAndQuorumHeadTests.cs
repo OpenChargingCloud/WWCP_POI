@@ -434,19 +434,22 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
                                  CheckpointInterval                     = TimeSpan.FromSeconds(1),
                                  CoSignPeerCheckpoints                  = true,
                                  AutoCompact                            = true,
-                                 RequiredWitnessSignaturesForCompaction = 1
+                                 RequiredWitnessSignaturesForCompaction = 1,
+                                 TrustedWitnesses                       = [ new TrustedWitness("witness-1.example", witnessPub) ]
                              });
             hubB.Scheduler = new RoamingNetworkCheckpointScheduler(histB, new RoamingNetworkCheckpointSchedulerOptions {
                                  MakeCheckpoints                        = false,
                                  CoSignPeerCheckpoints                  = true,
                                  AutoCompact                            = true,
-                                 RequiredWitnessSignaturesForCompaction = 1
+                                 RequiredWitnessSignaturesForCompaction = 1,
+                                 TrustedWitnesses                       = [ new TrustedWitness("witness-1.example", witnessPub) ]
                              });
             hubC.Scheduler = new RoamingNetworkCheckpointScheduler(histC, new RoamingNetworkCheckpointSchedulerOptions {
                                  MakeCheckpoints                        = false,
                                  CoSignPeerCheckpoints                  = true,
                                  AutoCompact                            = true,
-                                 RequiredWitnessSignaturesForCompaction = 1
+                                 RequiredWitnessSignaturesForCompaction = 1,
+                                 TrustedWitnesses                       = [ new TrustedWitness("witness-1.example", witnessPub) ]
                              });
 
             var journalPath = Path.Combine(Path.GetTempPath(), $"poi-witness-journal-{Guid.NewGuid():N}.jsonl");
@@ -538,6 +541,124 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
             {
                 if (File.Exists(journalPath))
                     File.Delete(journalPath);
+            }
+
+        }
+
+        #endregion
+
+        #region Automatic_compaction_counts_only_verified_signatures_of_trusted_witness_organizations()
+
+        /// <summary>
+        /// Automatic compaction waits for the signatures of as many trusted witness organizations as asked for: the
+        /// signature of a witness not trusted, one naming a trusted witness and its key that does not verify under that
+        /// key, and a second witness of the same organization do not count (SPECIFICATION.md, sections 10.6 and 14.14).
+        /// Compaction drops commits for good, so a signature anybody can make must not bring it about.
+        /// </summary>
+        [Test]
+        public async Task Automatic_compaction_counts_only_verified_signatures_of_trusted_witness_organizations()
+        {
+
+            var network    = BuildQuorumNetworkWithGefKey(1, T0, out _, "Alpha");
+            var archive    = new RoamingNetworkHistoryMemoryArchive();
+            var history    = StartSingleHolderHistory(network,
+                                                      "Alpha",
+                                                      new RoamingNetworkHistoryMemoryStore(),
+                                                      new RoamingNetworkHistoryRetention {
+                                                          RetainCommits           = 1,
+                                                          CompactAfterLogEntries  = Int64.MaxValue
+                                                      },
+                                                      archive);
+
+            var keyA1      = POIPublicKey.From(Witness1CheckpointKey);
+            var keyA2      = POIPublicKey.From(Witness1ReceiptKey);    // a second witness of organization A
+            var keyB       = POIPublicKey.From(Witness2ReceiptKey);
+            var keyC       = POIPublicKey.From(new Ed25519PrivateKeyParameters(Convert.FromHexString("9192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0"), 0));
+            var keyX       = POIPublicKey.From(GefSigningKey);         // of a witness nobody here trusts
+
+            static RoamingNetworkCommitSigner WitnessSigner(Ed25519PrivateKeyParameters Key, String KeyId, String Witness)
+                => new (Key, KeyId, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.Witness, Witness);
+
+            await using var scheduler = new RoamingNetworkCheckpointScheduler(history, new RoamingNetworkCheckpointSchedulerOptions {
+                                                MakeCheckpoints                         = true,
+                                                CheckpointInterval                      = TimeSpan.FromSeconds(1),
+                                                CoSignPeerCheckpoints                   = false,
+                                                RefreshAttestations                     = false,
+                                                AutoCompact                             = true,
+                                                RequiredWitnessSignaturesForCompaction  = 2,
+                                                TrustedWitnesses                        = [
+                                                                                              new TrustedWitness("witness-a1.example", keyA1),
+                                                                                              new TrustedWitness("witness-a2.example", keyA2),
+                                                                                              new TrustedWitness("witness-b.example",  keyB),
+                                                                                              new TrustedWitness("witness-c.example",  keyC)
+                                                                                          ],
+                                                WitnessOrganizations                    = new Dictionary<String, String> {
+                                                                                              ["witness-a1.example"] = "Organization A",
+                                                                                              ["witness-a2.example"] = "Organization A"
+                                                                                          }
+                                            });
+
+            void Commit(Int32 Revision)
+            {
+                var current    = history.Head.RoamingNetwork;
+                var changeSet  = SignByHolders(
+                                     current.CreateChangeSet(
+                                         [ RoamingNetworkChange.UpdateProperty(current, "dataSource", null, $"https://rno.example/rev-{Revision}") ],
+                                         CreatedAt: Timestamp.Now.AddMinutes(-1).AddSeconds(Revision)
+                                     ),
+                                     network.Id,
+                                     "Alpha"
+                                 );
+                var result     = history.Commit(changeSet);
+                Assert.That(result.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), result.ErrorResponse);
+            }
+
+            // Checkpoint 0 at revision 1, signed by the operator alone, which decides alone; revision 2 after it, so the
+            // retention would let the history be compacted to it.
+            Commit(1);
+
+            var made       = scheduler.Tick(Timestamp.Now.AddSeconds(2));
+            Assert.That(made.CreatedCheckpoint, Is.Not.Null, made.ErrorResponse);
+
+            var checkpoint = made.CreatedCheckpoint!;
+
+            Commit(2);
+
+            void Witnessed(params RoamingNetworkCommitSignature[] Signatures)
+                => Assert.That(history.TryAddCheckpointSignatures(checkpoint.Id,
+                                                                  Signatures,
+                                                                  // As a hub taking every witness signature it is sent.
+                                                                  (_, _) => true,
+                                                                  out _,
+                                                                  out _,
+                                                                  out var error),
+                               Is.True,
+                               error);
+
+            Witnessed(
+                WitnessSigner(GefSigningKey,         keyX. Id, "witness-x.example"). Sign(checkpoint),    // not trusted here
+                WitnessSigner(GefSigningKey,         keyC. Id, "witness-c.example"). Sign(checkpoint),    // trusted, but not its signature
+                WitnessSigner(Witness1CheckpointKey, keyA1.Id, "witness-a1.example").Sign(checkpoint),
+                WitnessSigner(Witness1ReceiptKey,    keyA2.Id, "witness-a2.example").Sign(checkpoint)     // organization A again
+            );
+
+            var notYet     = scheduler.Tick(Timestamp.Now.AddSeconds(2));
+            var rootBefore = history.Root.Revision;
+            var archived   = archive.Segments.Count;
+
+            Witnessed(WitnessSigner(Witness2ReceiptKey, keyB.Id, "witness-b.example").Sign(checkpoint));
+
+            _ = scheduler.Tick(Timestamp.Now.AddSeconds(2));
+            var compacted  = await Eventually(() => history.Root.Revision == 1);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(history.Checkpoints.Single(held => held.Id == checkpoint.Id).Signatures.Count(signature => signature.Role == RoamingNetworkCommitSignatureRoles.Witness),  Is.EqualTo(5));
+                Assert.That(notYet.Compacted,  Is.False, "compacted on the signatures of one trusted witness organization, an untrusted witness and a forged one");
+                Assert.That(rootBefore,        Is.Zero);
+                Assert.That(archived,          Is.Zero);
+                Assert.That(compacted,         Is.True,  "not compacted on the signatures of two trusted witness organizations");
+                Assert.That(archive.Segments,  Has.Count.EqualTo(1));
             }
 
         }

@@ -1943,7 +1943,10 @@ quorum-anchored revision (5.3) is strictly lower than that of the head and that 
 at least `maxRevisionsBehindHead` behind the head), compaction prunes those abandoned side-branch commits so an
 unquorumed branch started long ago cannot prevent compaction indefinitely; active branches that follow the new root are
 kept. A server SHOULD archive the canonical commits from the old root to the new root before dropping them: a
-checkpoint proves only what someone can still show.
+checkpoint proves only what someone can still show. A server that compacts only once a checkpoint is witnessed counts
+a witness signature only where its witness is one the server trusts and it verifies under the key trusted for that
+witness, valid at its `signedAt`, and counts the witnesses of one organization once, as in 14.14: compaction drops
+commits for good, and a witness signature anybody can make must not bring it about.
 
 The **archive** of a history has one **segment** per compaction, numbered from 1, never changed once
 written: the snapshot of the root before the compaction (`commit`, `roamingNetwork`, `effectiveLastChanges`,
@@ -3291,7 +3294,10 @@ tariff, certificate or party identification) inside a child array `childArray` u
   - If `stepId` is present as a leaf in `stepArray` (complete `JArray` or partial `{@size, @leaves}`), traversal
     descends into that child entity.
   - If `stepId` is proven absent in `stepArray` by the bounding-leaf rule below, the target entity below it cannot
-    exist either: verification succeeds with `absentAtStep = { depth, childArray: stepArray, targetId: stepId }`.
+    exist either: verification succeeds with `absentAtStep = { depth, childArray: stepArray, targetId: stepId }`,
+    once the rest of the request is checked all the same: every further `stepArray` of `path` MUST be a defined child
+    array of the kind of the step before it, and `childArray` one of the kind of the last step; else the proof MUST be
+    refused, below an absent ancestor as well.
   - Otherwise (e.g. `stepArray` is pruned `{"@merkleRoot": "…", "@size": n}` or partial without bounding leaves around `stepId`), the
     proof is inconclusive and MUST be refused.
 - **Bounding-leaf absence rule in `childArray`:** at the target parent entity, `childArray` MUST be a defined child
@@ -3361,6 +3367,8 @@ re-attest historical checkpoints in a **checkpoint evidence record** (after RFC 
     the default); witness signatures (`role == "witness"`) are verified against locally trusted `TrustedWitness` keys
     valid at `sig.signedAt` (`≥ requiredWitnesses`, default `0`). Invalid or unrecognized extra signatures are passed
     over without spoiling a valid quorum (10.2).
+  - A record MUST carry at least one valid signature of an RNO holder or of a trusted witness, also where
+    `requireOperatorQuorum` is `false` and `requiredWitnesses` is `0`; one without is refused, as anybody could make it.
 
 ### 14.14 Emergency epoch recovery
 

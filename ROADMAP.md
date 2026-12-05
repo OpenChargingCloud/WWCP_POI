@@ -125,7 +125,8 @@ independent witness service in [SPECIFICATION.md](SPECIFICATION.md) sections `10
   rolling up pending CPO `PriceStatements`, automatically co-signs peer checkpoints across RNO shareholder hubs via
   `TryCoSignCheckpoint` / `HasOperatorQuorumOnCheckpoint`, refreshes 15-minute head `attestations`, and triggers
   compaction once both RNO quorum and the configured witness signature threshold (`RequiredWitnessSignaturesForCompaction`)
-  are reached.
+  are reached, counting only verified signatures of trusted witnesses (`TrustedWitnesses`), each organization once
+  (`WitnessOrganizations`).
 * **Dedicated read-only witness service (`RoamingNetworkWitnessService` + `POI_API.Witness`):** Follows networks
   commit-by-commit from genesis (`JoinFromCheckpoint = false`), witnesses verified checkpoints through a durable
   `RoamingNetworkWitnessJournal` (`GET ~/witness/journal`, refusing split-view checkpoints of equal sequence), and

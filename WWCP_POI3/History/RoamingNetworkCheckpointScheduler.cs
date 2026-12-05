@@ -54,15 +54,32 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public Boolean        RefreshAttestations                      { get; init; } = true;
 
         /// <summary>
-        /// Whether to compact the history automatically once a checkpoint carries the RNO quorum and at least
-        /// <see cref="RequiredWitnessSignaturesForCompaction"/> witness signatures. Default: true.
+        /// Whether to compact the history automatically once a checkpoint carries the RNO quorum and the signatures of at
+        /// least <see cref="RequiredWitnessSignaturesForCompaction"/> trusted witness organizations. Default: true.
         /// </summary>
         public Boolean        AutoCompact                              { get; init; } = true;
 
         /// <summary>
-        /// Minimum number of witness signatures on the latest checkpoint before automatic compaction runs; 0 by default.
+        /// Minimum number of trusted witness organizations whose valid signatures a checkpoint carries before automatic
+        /// compaction runs; 0 by default. Only <see cref="TrustedWitnesses"/> count, each signature verified under the key
+        /// trusted for its witness, and the witnesses of one organization count once (<see cref="WitnessOrganizations"/>),
+        /// as for an emergency epoch recovery (SPECIFICATION.md, section 14.14): compaction drops commits for good.
         /// </summary>
         public Int32          RequiredWitnessSignaturesForCompaction   { get; init; } = 0;
+
+        /// <summary>
+        /// The witnesses this server trusts for <see cref="RequiredWitnessSignaturesForCompaction"/>, each with the key
+        /// trusted for it, as a verifier configures them: a witness signature counts only where its signer is one of them
+        /// and it verifies under that key, valid at its signedAt. None by default: then no checkpoint has the witness
+        /// signatures asked for, and nothing is compacted automatically while any are.
+        /// </summary>
+        public IReadOnlyList<TrustedWitness>  TrustedWitnesses         { get; init; } = [];
+
+        /// <summary>
+        /// The organization of each of the <see cref="TrustedWitnesses"/>, by the name of the witness: the witnesses of one
+        /// organization count once. A witness not named here counts as an organization of its own.
+        /// </summary>
+        public IReadOnlyDictionary<String, String>?  WitnessOrganizations  { get; init; }
 
         /// <summary>
         /// Background polling interval when started via <see cref="RoamingNetworkCheckpointScheduler.Start"/>; 1 minute by default.
@@ -309,19 +326,54 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!History.HasOperatorQuorumOnCheckpoint(Checkpoint))
                 return false;
 
-            if (options.RequiredWitnessSignaturesForCompaction > 0)
+            if (options.RequiredWitnessSignaturesForCompaction > 0 &&
+                TrustedWitnessOrganizationsOn(Checkpoint) < options.RequiredWitnessSignaturesForCompaction)
             {
-                var witnessCount = Checkpoint.Signatures.
-                                       Where (sig => sig.Role == RoamingNetworkCommitSignatureRoles.Witness).
-                                       Select(sig => sig.KeyId).
-                                       Distinct(StringComparer.Ordinal).
-                                       Count();
-
-                if (witnessCount < options.RequiredWitnessSignaturesForCompaction)
-                    return false;
+                return false;
             }
 
             return true;
+
+        }
+
+        /// <summary>
+        /// The number of trusted witness organizations whose valid signatures the given checkpoint carries: a signature of
+        /// a witness not trusted here, by another key than the one trusted for it, by a key not valid at its signedAt or
+        /// not for signing as a party, or that does not verify, is passed over, and so is a second one of the same key.
+        /// </summary>
+        private Int32 TrustedWitnessOrganizationsOn(RoamingNetworkCheckpoint Checkpoint)
+        {
+
+            var organizations  = new HashSet<String>(StringComparer.Ordinal);
+            var keys           = new HashSet<String>(StringComparer.Ordinal);
+
+            foreach (var signature in Checkpoint.Signatures)
+            {
+
+                if (signature.Role != RoamingNetworkCommitSignatureRoles.Witness)
+                    continue;
+
+                if (options.TrustedWitnesses.FirstOrDefault(witness => witness.Witness == signature.Signer && witness.Key.Id == signature.KeyId) is TrustedWitness witness &&
+                    witness.Key.IsValidAt(signature.SignedAt)  &&
+                    witness.Key.MaySign(POIKeyUsages.Party)    &&
+                    !keys.Contains(witness.Key.Id)             &&
+                    Checkpoint.VerifySignature(signature, witness.Key.Key, witness.Key.Id, out _))
+                {
+
+                    keys.Add(witness.Key.Id);
+
+                    String? organization = null;
+
+                    organizations.Add(options.WitnessOrganizations is not null &&
+                                      options.WitnessOrganizations.TryGetValue(witness.Witness, out organization)
+                                          ? organization
+                                          : $"id:{witness.Witness}");
+
+                }
+
+            }
+
+            return organizations.Count;
 
         }
 
