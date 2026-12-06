@@ -70,7 +70,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// The witnesses a history waits for before it drops commits: by default it compacts to the checkpoints carrying
         /// the quorum of the roaming network operator, with these also to those only signed by enough of these witnesses as
-        /// well (SPECIFICATION.md, section 10.6). None by default.
+        /// well, and without checkpoints it drops no commits at all (SPECIFICATION.md, section 10.6). None by default.
         /// </summary>
         public CompactionWitnesses?  Witnesses    { get; init; }
 

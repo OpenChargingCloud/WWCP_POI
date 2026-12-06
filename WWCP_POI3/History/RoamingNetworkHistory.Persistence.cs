@@ -413,7 +413,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 try
                 {
 
-                    var newRoot   = FindNewRoot(CompactsTo ?? this.CompactsTo);
+                    var newRoot   = FindNewRoot(CompactsTo ?? this.CompactsTo, WaitsForWitnesses: Retention.Witnesses is { Required: > 0 });
 
                     NoteCompactionWitnesses(CompactsTo is null && Volatile.Read(ref compactsTo) is null, newRoot);
 
@@ -583,19 +583,25 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region (private) FindNewRoot(CompactsTo = null)
+        #region (private) FindNewRoot(CompactsTo = null, WaitsForWitnesses = false)
 
         /// <summary>
         /// The latest commit all tips follow, at least RetainCommits revisions behind the head, that every commit kept follows,
         /// in a history with checkpoints the commit of one of those it may compact to; the root so far, when there is none.
         /// </summary>
         /// <param name="CompactsTo">The checkpoints whose commit may become the new root; every one when null.</param>
-        private RoamingNetworkCommit FindNewRoot(Func<RoamingNetworkCheckpoint, Boolean>? CompactsTo = null)
+        /// <param name="WaitsForWitnesses">Whether the retention asks for witness signatures: a history without checkpoints
+        /// then drops no commits, as no witness signed anything (SPECIFICATION.md, section 10.6).</param>
+        private RoamingNetworkCommit FindNewRoot(Func<RoamingNetworkCheckpoint, Boolean>?  CompactsTo          = null,
+                                                 Boolean                                   WaitsForWitnesses   = false)
         {
 
             var head = Head.Commit;
 
             if (Retention.RetainCommits >= head.Revision)
+                return commits[0];
+
+            if (WaitsForWitnesses && checkpoints.Count == 0)
                 return commits[0];
 
             var maxRevision        = head.Revision - Retention.RetainCommits;

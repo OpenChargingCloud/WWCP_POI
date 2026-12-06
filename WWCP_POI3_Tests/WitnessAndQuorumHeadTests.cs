@@ -759,6 +759,72 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
 
         #endregion
 
+        #region A_history_without_checkpoints_drops_no_commits_while_its_retention_asks_for_witnesses()
+
+        /// <summary>
+        /// A history whose retention names compaction witnesses drops no commits while it has no checkpoint, as no witness
+        /// signed anything there, and says that it waits for them; without witnesses asked for, it compacts to a commit on
+        /// the line of its head as before (SPECIFICATION.md, section 10.6).
+        /// </summary>
+        [Test]
+        public void A_history_without_checkpoints_drops_no_commits_while_its_retention_asks_for_witnesses()
+        {
+
+            RoamingNetworkHistory Started(CompactionWitnesses? Witnesses)
+            {
+
+                var network  = BuildQuorumNetworkWithGefKey(1, T0, out _, "Alpha");
+                var history  = StartSingleHolderHistory(network,
+                                                        "Alpha",
+                                                        new RoamingNetworkHistoryMemoryStore(),
+                                                        new RoamingNetworkHistoryRetention {
+                                                            RetainCommits           = 1,
+                                                            CompactAfterLogEntries  = Int64.MaxValue,
+                                                            Witnesses               = Witnesses
+                                                        });
+
+                for (var revision = 1; revision <= 3; revision++)
+                {
+                    var current    = history.Head.RoamingNetwork;
+                    var changeSet  = SignByHolders(
+                                         current.CreateChangeSet(
+                                             [ RoamingNetworkChange.UpdateProperty(current, "dataSource", null, $"https://rno.example/rev-{revision}") ],
+                                             CreatedAt: Timestamp.Now.AddMinutes(-1).AddSeconds(revision)
+                                         ),
+                                         network.Id,
+                                         "Alpha"
+                                     );
+                    var result     = history.Commit(changeSet);
+                    Assert.That(result.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), result.ErrorResponse);
+                }
+
+                return history;
+
+            }
+
+            var waiting   = Started(new CompactionWitnesses(1, [ new TrustedWitness("witness-a.example", POIPublicKey.From(Witness1CheckpointKey)) ]));
+            var told      = new List<(Boolean Waits, Int32 Witnessed)>();
+            waiting.OnCompactionWitnesses += (_, waits, witnessed) => told.Add((waits, witnessed));
+
+            var unasked   = Started(null);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(waiting.Checkpoints,                   Is.Empty);
+                Assert.That(waiting.Compact(out var error1),       Is.True, error1);
+                Assert.That(waiting.Root.Revision,                 Is.Zero, "commits were dropped though no witness signed anything");
+                Assert.That(waiting.WaitsForCompactionWitnesses,   Is.True);
+                Assert.That(told,                                  Is.EqualTo(new[] { (true, 0) }));
+
+                Assert.That(unasked.Compact(out var error2),       Is.True, error2);
+                Assert.That(unasked.Root.Revision,                 Is.GreaterThan(0UL), "without witnesses asked for, a history without checkpoints compacts as before");
+                Assert.That(unasked.WaitsForCompactionWitnesses,   Is.False);
+            }
+
+        }
+
+        #endregion
+
         #region A_history_without_compaction_witnesses_compacts_to_the_checkpoints_of_the_operator_quorum()
 
         /// <summary>

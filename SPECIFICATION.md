@@ -2013,8 +2013,9 @@ a witness signature only where its witness is one the server trusts and it verif
 witness, valid at its `signedAt`, and counts the witnesses of one organization once, as in 14.14; it compacts to
 the commit of such a checkpoint only, not to that of a newer one the retention allows as well that lacks them:
 compaction drops commits for good, and a witness signature anybody can make must not bring it about. A server
-compacting by the size of its log follows the same rule, and SHOULD tell whoever runs it while it keeps commits only
-because no checkpoint carries the witness signatures asked for, as its store keeps growing until one does. Asking for no witnesses, it drops commits only before the
+compacting by the size of its log follows the same rule; asking for witnesses, it drops no commits of a history without
+checkpoints, as no witness signed anything there. It SHOULD tell whoever runs it while it keeps commits only because no
+checkpoint carries the witness signatures asked for, as its store keeps growing until one does. Asking for no witnesses, it drops commits only before the
 commit of a checkpoint carrying the quorum of the operator (10.2), or of any checkpoint where the version of its commit
 names no operator with signing keys; with no such checkpoint, it only writes its log anew.
 
