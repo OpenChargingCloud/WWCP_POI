@@ -556,6 +556,14 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                     "The caller-trusted CA certificate issuing the measurement certificate chain marks the extension '2.5.29.32' critical, which a verifier does not evaluate!",
                     Trusted: [ root ]);
 
+            Refused(KeyJSON(leafKey, Leaf(leafKey, rootKey)),
+                    MeasurementKeyProblem.UntrustedCertificate,
+                    "A caller-trusted CA certificate repeats the extension '2.5.29.19'!",
+                    Trusted: [ Resign(Root(rootKey), rootKey, tbs => [.. tbs.Select(element => element is Asn1TaggedObject tagged && tagged.HasContextTag(3)
+                                                                                                     ? new DerTaggedObject(true, 3, new DerSequence(Asn1Sequence.GetInstance(tagged.GetExplicitBaseObject()).Cast<Asn1Encodable>().
+                                                                                                                                                        Append(Asn1Sequence.GetInstance(tagged.GetExplicitBaseObject())[0]).ToArray()))
+                                                                                                     : element)]) ]);
+
             Accepted(KeyJSON(leafKey, Leaf(leafKey, rootKey)), Trusted: [ Root(rootKey) ]);
 
         }

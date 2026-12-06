@@ -911,6 +911,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         return false;
                     }
 
+                    // Read before the parser, which would refuse a repeated extension in words of its own.
+                    if (!TryReadExtensions(anchorBytes, "A caller-trusted CA certificate", out _, out var repeatedError))
+                    {
+                        Problem        = MeasurementKeyProblem.UntrustedCertificate;
+                        ErrorResponse  = repeatedError;
+                        return false;
+                    }
+
                     try
                     {
                         var parsedAnchor = anchorParser.ReadCertificate(anchorBytes);
