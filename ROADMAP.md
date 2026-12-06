@@ -37,7 +37,7 @@ flowchart TD
 | **P1** | **WP 1:** Tariff, Pre-Session Publication & Roaming Proofs | `WWCP_POI`, `WWCP_POI.TS`, `WWCPPOIConformanceTests`, `ChargyWebApp` | Proves that tariffs and commercial offers are authentic, unwithheld, pre-published, deterministically priced, and bilaterally consented to | ✅ Done (`1.1`–`1.4` ✅) |
 | **P2** | **WP 2:** Multi-Hub Quorum & Witness Operations | `WWCP_POI`, `RoamingHubCLI` | Eliminates single-hub operational bottlenecks in quorum co-signing, checkpointing, and witnessing | ✅ Done (`2.1`–`2.3` ✅) |
 | **P3** | **WP 3:** Metrology, Meter Keys, QI-Digital & Status Proofs | `WWCP_POI`, `WWCP_POI.TS`, `ChargyCore`, `ChargyWebApp` | Expands meter verification beyond the P-256 pilot and elevates QI-Digital & signed status statements | ✅ Done (`3.1`–`3.3` ✅) |
-| **P4** | **WP 4:** Discovery, Key Lifecycle & Long-Term Evidence | `WWCP_POI`, `WWCP_POI.TS`, `ChargyWebApp` | Solves trust-anchor/witness discovery and preserves verifiability across compaction and epochs | Open |
+| **P4** | **WP 4:** Discovery, Key Lifecycle & Long-Term Evidence | `WWCP_POI`, `WWCP_POI.TS`, `ChargyWebApp` | Solves trust-anchor/witness discovery and preserves verifiability across compaction and epochs | ✅ Done (`4.1`–`4.2` ✅) |
 | **P5** | **WP 5:** TypeScript Parity (Merges) & EV Taler Phase 3 | `WWCP_POI.TS`, `WWCPPOIConformanceTests`, `CSMSCLI` | Closes remaining TypeScript port gaps and connects EV Taler Phase 3 to live OCPP 2.1 CSMS sessions | Open |
 
 ---

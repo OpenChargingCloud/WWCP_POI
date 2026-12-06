@@ -64,15 +64,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                 String?       Organization = null);
 
     /// <summary>
-    /// Verification policy for <see cref="EpochRecovery.TryVerify"/> (SPECIFICATION.md, section 14.14).
+    /// Verification policy for <see cref="EpochRecovery.TryVerify"/> (SPECIFICATION.md, section 14.14): the trusted
+    /// witnesses, and the time the recovery is verified at, which its signedAt ... validUntil must enclose.
     /// </summary>
     public sealed record EpochRecoveryPolicy(IReadOnlyList<RecoveryTrustedWitness>  Witnesses,
+                                             DateTimeOffset                         At,
                                              IReadOnlyList<POIPublicKey>?           OldIdentityKeys          = null,
                                              Int32                                  RequiredAnchorWitnesses  = 2,
                                              Int32                                  RequiredRecoveryWitnesses = 2,
                                              Int32                                  RequiredSurvivingHolders = 1,
-                                             Boolean                                AllowZeroSurvivingHolders = false,
-                                             DateTimeOffset?                        At                       = null);
+                                             Boolean                                AllowZeroSurvivingHolders = false);
 
     /// <summary>
     /// Review-before-trust output of <see cref="EpochRecovery.TryVerify"/>: proves witness-anchored continuity up to
@@ -533,7 +534,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (Policy.At.HasValue && !(SignedAt <= Policy.At.Value && Policy.At.Value <= ValidUntil))
+            if (!(SignedAt <= Policy.At && Policy.At <= ValidUntil))
             {
                 ErrorResponse = "Epoch recovery ceremony is not valid at the evaluation timestamp!";
                 return false;

@@ -1140,12 +1140,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region TryVerify(Curator, out Verified, out ErrorResponse, At = null, Previous = null)
+        #region TryVerify(Curator, out Verified, out ErrorResponse, At, Previous = null)
 
+        /// <summary>
+        /// Verify this trust list against the given curator anchor at the given time, which signedAt ... validUntil must
+        /// enclose, and after the given state of the list of the same curator accepted before, which an application holding
+        /// one must give (SPECIFICATION.md 13.4).
+        /// </summary>
         public Boolean TryVerify(TrustListCuratorAnchor                      Curator,
                                  [NotNullWhen(true)]  out VerifiedTrustList? Verified,
                                  [NotNullWhen(false)] out String?            ErrorResponse,
-                                 DateTimeOffset?                             At       = null,
+                                 DateTimeOffset                              At,
                                  TrustListChainState?                        Previous = null)
         {
 
@@ -1219,7 +1224,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (At.HasValue && !(SignedAt <= At.Value && At.Value <= ValidUntil))
+            if (!(SignedAt <= At && At <= ValidUntil))
             {
                 ErrorResponse = "Trust list is not valid at the evaluation timestamp!";
                 return false;

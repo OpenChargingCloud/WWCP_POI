@@ -158,6 +158,15 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             Assert.That(TrustList.TryParse(signedV0, out var listV0, out var pErr2), Is.True, pErr2);
             Assert.That(listV0!.TryVerify(curatorAnchor, out var verifiedV0, out var vErr0, At: T0.AddMinutes(5)), Is.True, vErr0);
 
+            // Verified only at a time its signedAt ... validUntil encloses:
+            Assert.That(listV0.TryVerify(curatorAnchor, out _, out var atErr, At: listV0.SignedAt),   Is.True, atErr);
+            Assert.That(listV0.TryVerify(curatorAnchor, out _, out atErr,     At: listV0.ValidUntil), Is.True, atErr);
+            foreach (var at in new[] { listV0.SignedAt.AddMilliseconds(-1), listV0.ValidUntil.AddMilliseconds(1) })
+            {
+                Assert.That(listV0.TryVerify(curatorAnchor, out _, out atErr, At: at), Is.False);
+                Assert.That(atErr, Is.EqualTo("Trust list is not valid at the evaluation timestamp!"));
+            }
+
             // Anti-Sybil refusal: reusing wit1PubPub under WITNESS-2 (different organization) is refused on parse!
             var sybilJson = (JObject) signedV0.DeepClone();
             sybilJson["witnesses"]![1]!["publicationKeys"] = new JArray(EmbeddedKey(wit1PubPub));

@@ -2657,8 +2657,9 @@ and selectively import** into local trust.
   **digest** (`listDigest`, named as `previous` by the next list) is the SHA-256 of the canonical JSON of `content`, as
   64 lowercase hexadecimal digits. `signatures` holds `1..32` signatures with distinct `keyId`s; each signature input is
   the canonical JSON of `content` with `"algorithm"` and `"keyId"` added.
-- **Verification** against a `TrustListCuratorAnchor` and `{ at?, previous? }`:
-  - `list.issuer.id == anchor.issuerId`, and when `at` is given, `list.signedAt` ≤ `at` ≤ `list.validUntil`;
+- **Verification** against a `TrustListCuratorAnchor` and `{ at, previous? }`, `at` the time the list is verified at,
+  which a verifier MUST give (the current time, or the time of the evidence it checks):
+  - `list.issuer.id == anchor.issuerId`, and `list.signedAt` ≤ `at` ≤ `list.validUntil`;
   - every signature whose `keyId` appears in `list.issuer.identityKeys` MUST verify with that key and that key MUST be
     valid at `list.signedAt` (signatures by unknown keys are passed over so rotated curator keys do not break older
     pinned anchors, as in 8.6);
@@ -2667,7 +2668,8 @@ and selectively import** into local trust.
     `max(anchor.minConsensus, list.issuer.minConsensus)`;
   - when `previous` (`{ issuerId, sequence, digest, signedAt }`) is supplied, `previous.issuerId == list.issuer.id`,
     `list.sequence == previous.sequence + 1`, `list.previous == previous.digest` and `list.signedAt` ≥
-    `previous.signedAt`.
+    `previous.signedAt`. An application that accepted a list of the same curator before MUST supply the state of the
+    last one it accepted as `previous`, so that an older or forked list is refused.
 - **Review-before-trust import and policy materialization:** parsing or verifying a `TrustList` grants **no** trust to
   any network or witness. An application first computes a **review proposal** (`reviewTrustList` /
   `TrustListReview.Create`) against its existing local trust, exposing `listDigest`, `curatorFingerprint`, each network's
@@ -3513,7 +3515,8 @@ recovery ceremony**:
 ```
 
 - **Cryptographic anti-takeover & anti-rollback invariants** (`verifyEpochRecovery` / `EpochRecovery.TryVerify`):
-  1. `newEpoch.epoch` MUST equal `abandonedEpoch + 1` (`abandonedEpoch ≥ 1`), `validUntil > signedAt`, `newAnchor` MUST
+  1. `newEpoch.epoch` MUST equal `abandonedEpoch + 1` (`abandonedEpoch ≥ 1`), `validUntil > signedAt`, `signedAt` ≤
+     `policy.at` ≤ `validUntil` for the time `policy.at` a verifier MUST give, `newAnchor` MUST
      be a canonical embedded `TrustAnchor` without `@context` for `roamingNetworkId` with public `https://` URLs, and
      `newOperator` MUST carry a valid `keyStatement` signed by at least `newAnchor.minConsensus` holders of `newAnchor`.
      Every signature of its `keyStatement` and of its `signingKeyCertificates` MUST be made in an algorithm `newEpoch`

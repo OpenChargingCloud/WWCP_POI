@@ -394,6 +394,32 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
 
         }
 
+        /// <summary>
+        /// A recovery is verified at the time the verifier gives, which its signedAt ... validUntil must enclose
+        /// (SPECIFICATION.md 14.14, invariant 1).
+        /// </summary>
+        [Test]
+        public void A_recovery_is_verified_only_between_its_signedAt_and_its_validUntil()
+        {
+
+            var scenario = NewScenario();
+            var recovery = Recovery(scenario, [ "Ed25519", "ML-DSA-65" ], [ scenario.Alpha ], [ scenario.Witness1, scenario.PQWitness2 ]);
+
+            Assert.That(Verify(recovery, scenario, Policy(scenario) with { At = recovery.SignedAt   }, out _, out var error), Is.True, error);
+            Assert.That(Verify(recovery, scenario, Policy(scenario) with { At = recovery.ValidUntil }, out _, out error),     Is.True, error);
+
+            foreach (var at in new[] { recovery.SignedAt.AddMilliseconds(-1), recovery.ValidUntil.AddMilliseconds(1) })
+            {
+                Assert.That(Verify(recovery, scenario, Policy(scenario) with { At = at }, out var verified, out error), Is.False);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(verified, Is.Null);
+                    Assert.That(error,    Is.EqualTo("Epoch recovery ceremony is not valid at the evaluation timestamp!"));
+                }
+            }
+
+        }
+
         [Test]
         public void A_new_epoch_accepting_the_algorithm_of_the_old_identity_keys_counts_its_surviving_holders()
         {
