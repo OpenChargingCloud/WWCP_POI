@@ -97,10 +97,13 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
         /// <summary>
         /// Epoch 1 of a network whose operator Alpha and Beta hold Ed25519 identity keys, checkpointed and witnessed by
         /// WITNESS-1 and WITNESS-2 with Ed25519 keys; each witness holds an ML-DSA-65 key as well. Beta's key is lost, the
-        /// recovery hands the operator over to Alpha and Gamma, whose new signing keys are ML-DSA-65 ones. The anchor
-        /// checkpoint is signed by both holders of the operator, or by Alpha alone.
+        /// recovery hands the operator over to Alpha and Gamma, whose new identity keys are ML-DSA-65 ones, or Ed25519
+        /// ones when asked, and whose new signing keys are ML-DSA-65 ones. The anchor checkpoint is signed by both holders
+        /// of the operator, or by Alpha alone. Gamma may hold a second, Ed25519 identity key certifying its signing key.
         /// </summary>
-        private static Scenario NewScenario(Boolean AnchorSignedByBothHolders = true)
+        private static Scenario NewScenario(Boolean  AnchorSignedByBothHolders        = true,
+                                            Boolean  NewIdentityKeysInEd25519         = false,
+                                            Boolean  GammaCertifiesWithAnEd25519Key   = false)
         {
 
             var (alphaIdPriv, alphaIdPub) = EdKey(0x51, Holder: "Alpha");
@@ -159,27 +162,35 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             Assert.That(history.TryMakeCheckpoint(out var checkpoint, out var cpErr, CreatedAt: T0.AddMinutes(2)), Is.True, cpErr);
 
             // The operator after the recovery: Alpha and Gamma.
-            var (newAIdPriv, newAIdPub)  = EdKey(0x61, Holder: "Alpha");
-            var (newGIdPriv, newGIdPub)  = EdKey(0x62, Holder: "Gamma");
-            var (newASigPriv, newASigPub) = MLDsaKey(0x64, Holder: "Alpha", Usages: [ POIKeyUsages.Party ]);
-            var (newGSigPriv, newGSigPub) = MLDsaKey(0x63, Holder: "Gamma", Usages: [ POIKeyUsages.Party ]);
-            var newOrderedIds = new[] { newAIdPub, newGIdPub }.OrderBy(k => k.Id, StringComparer.Ordinal).ToArray();
+            var newIdAlgorithm             = NewIdentityKeysInEd25519 ? COSEAlgorithm.Ed25519 : COSEAlgorithm.MLDsa65;
+            var (newAIdPriv,  newAIdPub)   = NewIdentityKeysInEd25519 ? EdKey(0x61, Holder: "Alpha") : MLDsaKey(0x61, Holder: "Alpha");
+            var (newGIdPriv,  newGIdPub)   = NewIdentityKeysInEd25519 ? EdKey(0x62, Holder: "Gamma") : MLDsaKey(0x62, Holder: "Gamma");
+            var (newG2IdPriv, newG2IdPub)  = EdKey(0x65, Holder: "Gamma");
+            var (newASigPriv, newASigPub)  = MLDsaKey(0x64, Holder: "Alpha", Usages: [ POIKeyUsages.Party ]);
+            var (newGSigPriv, newGSigPub)  = MLDsaKey(0x63, Holder: "Gamma", Usages: [ POIKeyUsages.Party ]);
+            var newOrderedIds = (GammaCertifiesWithAnEd25519Key
+                                     ? new[] { newAIdPub, newGIdPub, newG2IdPub }
+                                     : new[] { newAIdPub, newGIdPub }).OrderBy(k => k.Id, StringComparer.Ordinal).ToArray();
 
             var newKs = RoamingNetworkKeyStatement.Create(
-                            [ (newAIdPriv, COSEAlgorithm.Ed25519),
-                              (newGIdPriv, COSEAlgorithm.Ed25519) ],
+                            [ (newAIdPriv, newIdAlgorithm),
+                              (newGIdPriv, newIdAlgorithm) ],
                             2, rnId, rnoId, newOrderedIds,
                             SignedAt, T0.AddDays(30));
 
             var newCerts = new[] {
-                               RoamingNetworkSigningKeyCertificate.Create(newAIdPriv, COSEAlgorithm.Ed25519, rnoId, newASigPub, SignedAt),
-                               RoamingNetworkSigningKeyCertificate.Create(newGIdPriv, COSEAlgorithm.Ed25519, rnoId, newGSigPub, SignedAt)
+                               RoamingNetworkSigningKeyCertificate.Create(newAIdPriv, newIdAlgorithm, rnoId, newASigPub, SignedAt),
+                               GammaCertifiesWithAnEd25519Key
+                                   ? RoamingNetworkSigningKeyCertificate.Create(newG2IdPriv, COSEAlgorithm.Ed25519, rnoId, newGSigPub, SignedAt)
+                                   : RoamingNetworkSigningKeyCertificate.Create(newGIdPriv,  newIdAlgorithm,        rnoId, newGSigPub, SignedAt)
                            }.OrderBy(c => c.SigningKey.Id, StringComparer.Ordinal).ToArray();
 
             var newAnchor = new RoamingNetworkTrustAnchor(
                                 rnId,
                                 [ URL.Parse("https://poi.example.org/RNs/rn1") ],
-                                newOrderedIds.Select(k => (IEnumerable<String>) [ k.Id ]),
+                                newOrderedIds.GroupBy (k => k.Holder).
+                                              OrderBy (g => g.Min(k => k.Id), StringComparer.Ordinal).
+                                              Select  (g => (IEnumerable<String>) g.Select(k => k.Id).ToArray()),
                                 2);
 
             var recNetJson = network!.ToJSON(IncludeETags: false);
@@ -209,7 +220,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
 
         #endregion
 
-        #region (private static) Recovery(...) / Policy(...)
+        #region (private static) Recovery(...) / RecoveryDocument(...) / Policy(...)
 
         /// <summary>
         /// The recovery of the scenario into epoch 2 accepting the given signature algorithms, signed by the given
@@ -221,6 +232,26 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
                                               IList<Signer>    Holders,
                                               IList<Signer>    Witnesses,
                                               IList<Signer>?   GenesisSigners   = null)
+        {
+
+            Assert.That(EpochRecovery.TryParse(RecoveryDocument(Scenario, EpochAlgorithms, Holders, Witnesses, GenesisSigners),
+                                               out var recovery,
+                                               out var parseErr),
+                        Is.True,
+                        parseErr);
+
+            return recovery!;
+
+        }
+
+        /// <summary>
+        /// The document of the recovery of the scenario, as Recovery(...) makes it, not yet parsed.
+        /// </summary>
+        private static JObject RecoveryDocument(Scenario         Scenario,
+                                                String[]         EpochAlgorithms,
+                                                IList<Signer>    Holders,
+                                                IList<Signer>    Witnesses,
+                                                IList<Signer>?   GenesisSigners   = null)
         {
 
             var epoch2   = new RoamingNetworkEpoch(2, new RoamingNetworkEpochProfiles(ETagHashAlgorithm.SHA512, EpochAlgorithms));
@@ -273,8 +304,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
                     );
                 }));
 
-            Assert.That(EpochRecovery.TryParse(full, out var recovery, out var parseErr), Is.True, parseErr);
-            return recovery!;
+            return full;
 
         }
 
@@ -458,13 +488,39 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
         public void A_recovery_genesis_signed_in_an_algorithm_the_new_epoch_does_not_accept_refuses_the_recovery()
         {
 
-            var scenario = NewScenario();
+            var scenario = NewScenario(NewIdentityKeysInEd25519: true);
             var recovery = Recovery(scenario, [ "Ed25519" ], [ scenario.Alpha ], [ scenario.Witness1, scenario.Witness2 ]);
 
             Assert.That(Verify(recovery, scenario, Policy(scenario), out var verified, out var error), Is.False);
             Assert.That(verified, Is.Null);
             Assert.That(error,    Does.StartWith("Invalid roamingNetworkOperator signature of the recovery genesis by '").
                                   And.EndWith("': its algorithm 'ML-DSA-65' is not permitted by newEpoch!"));
+
+        }
+
+        [Test]
+        public void A_key_statement_of_the_new_operator_signed_in_an_algorithm_the_new_epoch_does_not_accept_refuses_the_recovery()
+        {
+
+            var scenario = NewScenario(NewIdentityKeysInEd25519: true);
+            var document = RecoveryDocument(scenario, PostQuantumOnly, [ scenario.Alpha ], [ scenario.PQWitness1, scenario.PQWitness2 ]);
+
+            Assert.That(EpochRecovery.TryParse(document, out var recovery, out var error), Is.False);
+            Assert.That(recovery, Is.Null);
+            Assert.That(error,    Is.EqualTo("Epoch recovery newOperator keyStatement signature algorithm 'Ed25519' is not permitted by newEpoch!"));
+
+        }
+
+        [Test]
+        public void A_signing_key_certificate_of_the_new_operator_signed_in_an_algorithm_the_new_epoch_does_not_accept_refuses_the_recovery()
+        {
+
+            var scenario = NewScenario(GammaCertifiesWithAnEd25519Key: true);
+            var document = RecoveryDocument(scenario, PostQuantumOnly, [ scenario.Alpha ], [ scenario.PQWitness1, scenario.PQWitness2 ]);
+
+            Assert.That(EpochRecovery.TryParse(document, out var recovery, out var error), Is.False);
+            Assert.That(recovery, Is.Null);
+            Assert.That(error,    Is.EqualTo($"Epoch recovery newOperator certificate of the signing key '{scenario.NewGamma.PublicKey.Id}' algorithm 'Ed25519' is not permitted by newEpoch!"));
 
         }
 

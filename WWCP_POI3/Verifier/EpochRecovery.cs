@@ -377,6 +377,23 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            // newOperator is the operator of the recovery genesis, so as with every version a commit of newEpoch
+            // carries, its keyStatement and the certificates of its signing keys are signed in algorithms newEpoch
+            // accepts (SPECIFICATION.md 14.14, invariant 1).
+            foreach (var signature in newKs.Signatures)
+                if (!newEpoch.Profiles.AllowsSignatureAlgorithm(signature.Algorithm))
+                {
+                    ErrorResponse = $"Epoch recovery newOperator keyStatement signature algorithm '{signature.Algorithm}' is not permitted by newEpoch!";
+                    return false;
+                }
+
+            foreach (var certificate in parsedNewOp.SigningKeyCertificates)
+                if (!newEpoch.Profiles.AllowsSignatureAlgorithm(certificate.Algorithm))
+                {
+                    ErrorResponse = $"Epoch recovery newOperator certificate of the signing key '{certificate.SigningKey.Id}' algorithm '{certificate.Algorithm}' is not permitted by newEpoch!";
+                    return false;
+                }
+
             var reason = json["reason"]?.Value<String>();
             if (!TrustListCuratorAnchor.IsValidPublicationId(reason, 1024))
             {

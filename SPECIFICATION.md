@@ -3473,6 +3473,8 @@ recovery ceremony**:
   1. `newEpoch.epoch` MUST equal `abandonedEpoch + 1` (`abandonedEpoch ≥ 1`), `validUntil > signedAt`, `newAnchor` MUST
      be a canonical embedded `TrustAnchor` without `@context` for `roamingNetworkId` with public `https://` URLs, and
      `newOperator` MUST carry a valid `keyStatement` signed by at least `newAnchor.minConsensus` holders of `newAnchor`.
+     Every signature of its `keyStatement` and of its `signingKeyCertificates` MUST be made in an algorithm `newEpoch`
+     accepts (11.1): `newOperator` is the operator of `recoveryGenesis`, the first version of `newEpoch`.
   2. When the full `Checkpoint` object of `anchorCheckpoint` is supplied (mandatory unless pre-verified), its `@id`,
      `epoch == abandonedEpoch`, `sequence`, `commitId`, `revision` and `eTags` MUST match `anchorCheckpoint`, AND it
      MUST carry valid `roamingNetworkOperator` signatures of at least `minConsensus` distinct holders of the pre-loss
