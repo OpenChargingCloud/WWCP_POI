@@ -665,6 +665,154 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
 
         #endregion
 
+        #region A_history_compacts_by_default_only_to_checkpoints_its_retention_witnesses_signed()
+
+        /// <summary>
+        /// A history whose retention names compaction witnesses compacts by default, as by the size of its log, only to a
+        /// checkpoint signed by as many trusted witness organizations as asked for, besides the quorum of the operator; until
+        /// then it says that it waits for them, and says so once more when it no longer does (SPECIFICATION.md, section 10.6).
+        /// </summary>
+        [Test]
+        public void A_history_compacts_by_default_only_to_checkpoints_its_retention_witnesses_signed()
+        {
+
+            var keyA1      = POIPublicKey.From(Witness1CheckpointKey);
+            var keyA2      = POIPublicKey.From(Witness1ReceiptKey);    // a second witness of organization A
+            var keyB       = POIPublicKey.From(Witness2ReceiptKey);
+
+            var network    = BuildQuorumNetworkWithGefKey(1, T0, out _, "Alpha");
+            var history    = StartSingleHolderHistory(network,
+                                                      "Alpha",
+                                                      new RoamingNetworkHistoryMemoryStore(),
+                                                      new RoamingNetworkHistoryRetention {
+                                                          RetainCommits           = 1,
+                                                          CompactAfterLogEntries  = Int64.MaxValue,
+                                                          Witnesses               = new CompactionWitnesses(
+                                                                                        2,
+                                                                                        [
+                                                                                            new TrustedWitness("witness-a1.example", keyA1),
+                                                                                            new TrustedWitness("witness-a2.example", keyA2),
+                                                                                            new TrustedWitness("witness-b.example",  keyB)
+                                                                                        ],
+                                                                                        new Dictionary<String, String> {
+                                                                                            ["witness-a1.example"] = "Organization A",
+                                                                                            ["witness-a2.example"] = "Organization A"
+                                                                                        }
+                                                                                    )
+                                                      });
+
+            var told       = new List<(Boolean Waits, Int32 Witnessed)>();
+            history.OnCompactionWitnesses += (_, waits, witnessed) => told.Add((waits, witnessed));
+
+            static RoamingNetworkCommitSigner WitnessSigner(Ed25519PrivateKeyParameters Key, String KeyId, String Witness)
+                => new (Key, KeyId, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.Witness, Witness);
+
+            void Commit(Int32 Revision)
+            {
+                var current    = history.Head.RoamingNetwork;
+                var changeSet  = SignByHolders(
+                                     current.CreateChangeSet(
+                                         [ RoamingNetworkChange.UpdateProperty(current, "dataSource", null, $"https://rno.example/rev-{Revision}") ],
+                                         CreatedAt: Timestamp.Now.AddMinutes(-1).AddSeconds(Revision)
+                                     ),
+                                     network.Id,
+                                     "Alpha"
+                                 );
+                var result     = history.Commit(changeSet);
+                Assert.That(result.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), result.ErrorResponse);
+            }
+
+            // A checkpoint at revision 1, signed by the operator alone, which decides alone; revision 2 after it, so the
+            // retention would let the history be compacted to it.
+            Commit(1);
+            Assert.That(history.TryMakeCheckpoint(out var checkpoint, out var checkpointError), Is.True, checkpointError);
+            Commit(2);
+
+            void Witnessed(params RoamingNetworkCommitSignature[] Signatures)
+                => Assert.That(history.TryAddCheckpointSignatures(checkpoint!.Id, Signatures, (_, _) => true, out _, out _, out var error),
+                               Is.True,
+                               error);
+
+            Assert.That(history.Compact(out var error1), Is.True, error1);
+            var unwitnessed      = (Root: history.Root.Revision, history.WaitsForCompactionWitnesses);
+
+            Witnessed(WitnessSigner(Witness1CheckpointKey, keyA1.Id, "witness-a1.example").Sign(checkpoint!),
+                      WitnessSigner(Witness1ReceiptKey,    keyA2.Id, "witness-a2.example").Sign(checkpoint!));
+
+            Assert.That(history.Compact(out var error2), Is.True, error2);
+            var oneOrganization  = (Root: history.Root.Revision, history.WaitsForCompactionWitnesses);
+
+            Witnessed(WitnessSigner(Witness2ReceiptKey, keyB.Id, "witness-b.example").Sign(checkpoint!));
+
+            Assert.That(history.Compact(out var error3), Is.True, error3);
+            var twoOrganizations = (Root: history.Root.Revision, history.WaitsForCompactionWitnesses);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(unwitnessed,       Is.EqualTo((0UL, true)),  "compacted to a checkpoint no witness signed");
+                Assert.That(oneOrganization,   Is.EqualTo((0UL, true)),  "compacted on the signatures of one trusted witness organization");
+                Assert.That(twoOrganizations,  Is.EqualTo((1UL, false)), "not compacted on the signatures of two trusted witness organizations");
+                Assert.That(told,              Is.EqualTo(new[] { (true, 0), (false, 0) }), "not told once when it began and once when it ceased to wait");
+            }
+
+        }
+
+        #endregion
+
+        #region A_history_without_compaction_witnesses_compacts_to_the_checkpoints_of_the_operator_quorum()
+
+        /// <summary>
+        /// A history whose retention names no compaction witnesses compacts to a checkpoint carrying the quorum of the
+        /// operator, and never says it waits for witnesses.
+        /// </summary>
+        [Test]
+        public void A_history_without_compaction_witnesses_compacts_to_the_checkpoints_of_the_operator_quorum()
+        {
+
+            var network    = BuildQuorumNetworkWithGefKey(1, T0, out _, "Alpha");
+            var history    = StartSingleHolderHistory(network,
+                                                      "Alpha",
+                                                      new RoamingNetworkHistoryMemoryStore(),
+                                                      new RoamingNetworkHistoryRetention {
+                                                          RetainCommits           = 1,
+                                                          CompactAfterLogEntries  = Int64.MaxValue
+                                                      });
+
+            var told       = 0;
+            history.OnCompactionWitnesses += (_, _, _) => told++;
+
+            void Commit(Int32 Revision)
+            {
+                var current    = history.Head.RoamingNetwork;
+                var changeSet  = SignByHolders(
+                                     current.CreateChangeSet(
+                                         [ RoamingNetworkChange.UpdateProperty(current, "dataSource", null, $"https://rno.example/rev-{Revision}") ],
+                                         CreatedAt: Timestamp.Now.AddMinutes(-1).AddSeconds(Revision)
+                                     ),
+                                     network.Id,
+                                     "Alpha"
+                                 );
+                var result     = history.Commit(changeSet);
+                Assert.That(result.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), result.ErrorResponse);
+            }
+
+            Commit(1);
+            Assert.That(history.TryMakeCheckpoint(out _, out var checkpointError), Is.True, checkpointError);
+            Commit(2);
+
+            Assert.That(history.Compact(out var error), Is.True, error);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(history.Root.Revision,                 Is.EqualTo(1UL));
+                Assert.That(history.WaitsForCompactionWitnesses,   Is.False);
+                Assert.That(told,                                  Is.Zero);
+            }
+
+        }
+
+        #endregion
+
         #region Automatic_compaction_compacts_to_a_witnessed_checkpoint_not_to_a_newer_one()
 
         /// <summary>

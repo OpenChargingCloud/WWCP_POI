@@ -39,6 +39,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                    String                 Description,
                                                                    Exception?             Exception);
 
+    /// <summary>
+    /// A compaction of a history began or ceased to wait for the witnesses of its retention.
+    /// </summary>
+    /// <param name="History">The history.</param>
+    /// <param name="Waits">Whether it waits for them now: commits it would drop are kept until enough of them sign a checkpoint.</param>
+    /// <param name="Witnessed">How many trusted witness organizations signed the checkpoint it would compact to, if it does wait.</param>
+    public delegate void OnRoamingNetworkHistoryCompactionWitnessesDelegate(RoamingNetworkHistory  History,
+                                                                            Boolean                Waits,
+                                                                            Int32                  Witnessed);
+
 
     /// <summary>
     /// The persistence and the retention of a history.
@@ -83,11 +93,21 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public Func<RoamingNetworkCheckpoint, Boolean>  CompactsTo
         {
-            get => Volatile.Read(ref compactsTo) ?? CarriesTheOperatorQuorumAskedFor;
+            get => Volatile.Read(ref compactsTo) ?? CompactsToByDefault;
             set => Volatile.Write(ref compactsTo, value);
         }
 
         private Func<RoamingNetworkCheckpoint, Boolean>? compactsTo;
+
+        /// <summary>
+        /// Whether the last compaction kept commits it would have dropped but for the witnesses of the retention: a checkpoint
+        /// carrying the quorum of the roaming network operator is there, but not the witness signatures asked for, so the
+        /// store keeps growing until witnesses sign one (SPECIFICATION.md, section 10.6).
+        /// </summary>
+        public Boolean                          WaitsForCompactionWitnesses
+            => Volatile.Read(ref waitsForCompactionWitnesses);
+
+        private Boolean waitsForCompactionWitnesses;
 
         /// <summary>
         /// The number of entries of the log of the store since its base.
@@ -103,6 +123,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// The store failed to keep something the history did not have to refuse, e.g. a status update.
         /// </summary>
         public event OnRoamingNetworkHistoryStoreErrorDelegate? OnStoreError;
+
+        /// <summary>
+        /// A compaction began or ceased to wait for the witnesses of the retention, see WaitsForCompactionWitnesses.
+        /// </summary>
+        public event OnRoamingNetworkHistoryCompactionWitnessesDelegate? OnCompactionWitnesses;
 
         #endregion
 
@@ -389,6 +414,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 {
 
                     var newRoot   = FindNewRoot(CompactsTo ?? this.CompactsTo);
+
+                    NoteCompactionWitnesses(CompactsTo is null && Volatile.Read(ref compactsTo) is null, newRoot);
+
                     var archived  = newRoot.Id == commits[0].Id ? new HashSet<RoamingNetworkCommit_Id>() : Ancestors(newRoot.Id);
                     archived.Remove(newRoot.Id);
 
@@ -497,6 +525,59 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
 
             }
+
+        }
+
+        #endregion
+
+        #region (private) CompactsToByDefault(Checkpoint) / NoteCompactionWitnesses(ByDefault, NewRoot)
+
+        /// <summary>
+        /// The checkpoints a history compacts to unless told otherwise: those carrying the quorum of the roaming network
+        /// operator asked for, and the signatures of the witnesses of the retention, where it names any.
+        /// </summary>
+        private Boolean CompactsToByDefault(RoamingNetworkCheckpoint Checkpoint)
+
+            => CarriesTheOperatorQuorumAskedFor(Checkpoint) &&
+               (Retention.Witnesses?.Suffice(Checkpoint) ?? true);
+
+        /// <summary>
+        /// Note whether this compaction, to the given new root by default, kept commits only for the witnesses of the
+        /// retention, and say so when that changed.
+        /// </summary>
+        private void NoteCompactionWitnesses(Boolean ByDefault, RoamingNetworkCommit NewRoot)
+        {
+
+            var waits      = false;
+            var witnessed  = 0;
+
+            if (ByDefault && Retention.Witnesses is CompactionWitnesses witnesses && witnesses.Required > 0)
+            {
+
+                var unwitnessedRoot = FindNewRoot(CarriesTheOperatorQuorumAskedFor);
+
+                if (unwitnessedRoot.Revision > NewRoot.Revision)
+                {
+                    waits     = true;
+                    witnessed = checkpoints.Where(checkpoint => checkpoint.CommitId == unwitnessedRoot.Id).
+                                            Select(witnesses.OrganizationsOn).
+                                            DefaultIfEmpty(0).
+                                            Max();
+                }
+
+            }
+
+            if (waits == Volatile.Read(ref waitsForCompactionWitnesses))
+                return;
+
+            Volatile.Write(ref waitsForCompactionWitnesses, waits);
+
+            try
+            {
+                OnCompactionWitnesses?.Invoke(this, waits, witnessed);
+            }
+            catch
+            { }
 
         }
 

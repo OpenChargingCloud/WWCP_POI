@@ -67,6 +67,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public Int64   CompactAfterLogEntries     { get; init; } = 100_000;
 
+        /// <summary>
+        /// The witnesses a history waits for before it drops commits: by default it compacts to the checkpoints carrying
+        /// the quorum of the roaming network operator, with these also to those only signed by enough of these witnesses as
+        /// well (SPECIFICATION.md, section 10.6). None by default.
+        /// </summary>
+        public CompactionWitnesses?  Witnesses    { get; init; }
+
     }
 
 }
