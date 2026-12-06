@@ -629,6 +629,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
+                // A recovery is bound by the algorithms of the epoch it leads into (SPECIFICATION.md 14.14, invariant 4).
+                if (!NewEpoch.Profiles.AllowsSignatureAlgorithm(shSig.Algorithm))
+                {
+                    ErrorResponse = $"Surviving holder signature algorithm '{shSig.Algorithm}' is not permitted by newEpoch!";
+                    return false;
+                }
+
                 var bytes = GetSurvivingHolderSigningBytes(contentWithContext, shSig.Algorithm, shSig.KeyId);
                 if (!CheckpointEvidenceRecord.VerifyRawSignature(shSig.Algorithm, oldKey, bytes, shSig.Value))
                 {
@@ -660,6 +667,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (!tw.Key.IsValidAt(wSig.SignedAt) || !tw.Key.MaySign(POIKeyUsages.Party))
                 {
                     ErrorResponse = $"Recovery witness key '{tw.Key.Id}' is not valid or authorized for 'party'!";
+                    return false;
+                }
+
+                if (!NewEpoch.Profiles.AllowsSignatureAlgorithm(wSig.Algorithm))
+                {
+                    ErrorResponse = $"Recovery witness signature algorithm '{wSig.Algorithm}' is not permitted by newEpoch!";
                     return false;
                 }
 

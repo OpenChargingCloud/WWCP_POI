@@ -1,0 +1,350 @@
+/*
+ * Copyright (c) 2014-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of WWCP POI <https://github.com/OpenChargingCloud/WWCP_POI>
+ *
+ * Licensed under the Affero GPL license, Version 3.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.gnu.org/licenses/agpl.html
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#region Usings
+
+using Newtonsoft.Json.Linq;
+
+using NUnit.Framework;
+
+using Org.BouncyCastle.Crypto;
+using Org.BouncyCastle.Crypto.Parameters;
+
+using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+using org.GraphDefined.Vanaheimr.Illias;
+
+using cloud.charging.open.protocols.WWCP.POI.tests.Proofs;
+
+#endregion
+
+namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
+{
+
+    /// <summary>
+    /// An emergency epoch recovery is bound by the signature algorithms of the epoch it leads into: a signature that
+    /// counts, of a surviving holder or of a trusted witness, in an algorithm the new epoch does not accept refuses the
+    /// recovery; one that does not count is not looked at (SPECIFICATION.md, section 14.14, invariant 4).
+    /// </summary>
+    [TestFixture]
+    public class EpochRecoveryAlgorithmTests
+    {
+
+        #region Data
+
+        private static readonly DateTimeOffset T0       = DateTimeOffset.FromUnixTimeSeconds(Timestamp.Now.AddHours(-1).ToUnixTimeSeconds());
+        private static readonly DateTimeOffset SignedAt = T0.AddMinutes(12);
+
+        private static readonly String[] PostQuantumOnly = [ "ML-DSA-65" ];
+
+        private sealed record Signer(String                  Id,
+                                     AsymmetricKeyParameter  PrivateKey,
+                                     POIPublicKey            PublicKey,
+                                     COSEAlgorithm           Algorithm,
+                                     DateTimeOffset?         At = null);
+
+        private sealed record Scenario(RoamingNetworkTrustAnchor    Anchor,
+                                       RoamingNetworkCheckpoint     AnchorCheckpoint,
+                                       RoamingNetwork               RecoveryNetwork,
+                                       RoamingNetworkTrustAnchor    NewAnchor,
+                                       IReadOnlyList<POIPublicKey>  OldIdentityKeys,
+                                       Signer                       Alpha,
+                                       Signer                       Witness1,
+                                       Signer                       Witness2,
+                                       Signer                       PQWitness1,
+                                       Signer                       PQWitness2);
+
+        #endregion
+
+        #region (private static) EdKey(...) / MLDsaKey(...)
+
+        private static (AsymmetricKeyParameter Priv, POIPublicKey Pub) EdKey(Byte SeedByte, String? Holder = null, String[]? Usages = null)
+        {
+            var seed = new Byte[32];
+            Array.Fill(seed, SeedByte);
+            var priv = new Ed25519PrivateKeyParameters(seed, 0);
+            return (priv, POIPublicKey.From(priv, Holder: Holder, Usages: Usages, NotAfter: T0.AddYears(1)));
+        }
+
+        private static (AsymmetricKeyParameter Priv, POIPublicKey Pub) MLDsaKey(Byte SeedByte)
+        {
+            var seed = new Byte[32];
+            Array.Fill(seed, SeedByte);
+            var priv = MLDsaPrivateKeyParameters.FromSeed(COSEAlgorithm.MLDsa65.MLDsaParameterSet!, seed);
+            return (priv, POIPublicKey.From(priv, NotAfter: T0.AddYears(1)));
+        }
+
+        #endregion
+
+        #region (private static) NewScenario()
+
+        /// <summary>
+        /// Epoch 1 of a network whose operator Alpha and Beta hold Ed25519 identity keys, checkpointed and witnessed by
+        /// WITNESS-1 and WITNESS-2 with Ed25519 keys; each witness holds an ML-DSA-65 key as well. Beta's key is lost, the
+        /// recovery hands the operator over to Alpha and Gamma.
+        /// </summary>
+        private static Scenario NewScenario()
+        {
+
+            var (alphaIdPriv, alphaIdPub) = EdKey(0x51, Holder: "Alpha");
+            var (betaIdPriv,  betaIdPub)  = EdKey(0x52, Holder: "Beta");
+            var (aSignPriv,   aSignPub)   = EdKey(0x53, Holder: "Alpha", Usages: [ POIKeyUsages.Party ]);
+            var (bSignPriv,   bSignPub)   = EdKey(0x54, Holder: "Beta",  Usages: [ POIKeyUsages.Party ]);
+            var (wit1Priv,    wit1Pub)    = EdKey(0x55);
+            var (wit2Priv,    wit2Pub)    = EdKey(0x56);
+            var (pqWit1Priv,  pqWit1Pub)  = MLDsaKey(0x57);
+            var (pqWit2Priv,  pqWit2Pub)  = MLDsaKey(0x58);
+
+            var baseNet = StationProofTests.NewNetwork();
+            var rnId    = baseNet.Id;
+            var rnoId   = baseNet.Operator!.Id;
+            var rnoStr  = rnoId.ToString();
+
+            var orderedIds = new[] { alphaIdPub, betaIdPub }.OrderBy(k => k.Id, StringComparer.Ordinal).ToArray();
+            var ks = RoamingNetworkKeyStatement.Create(
+                         [ (alphaIdPriv, COSEAlgorithm.Ed25519),
+                           (betaIdPriv,  COSEAlgorithm.Ed25519) ],
+                         2, rnId, rnoId, orderedIds,
+                         T0, T0.AddDays(30));
+
+            var certs = new[] {
+                            RoamingNetworkSigningKeyCertificate.Create(alphaIdPriv, COSEAlgorithm.Ed25519, rnoId, aSignPub, T0),
+                            RoamingNetworkSigningKeyCertificate.Create(betaIdPriv,  COSEAlgorithm.Ed25519, rnoId, bSignPub, T0)
+                        }.OrderBy(c => c.SigningKey.Id, StringComparer.Ordinal).ToArray();
+
+            var netJson = baseNet.ToJSON(IncludeETags: false);
+            var opJson  = (JObject) netJson["operator"]!;
+            opJson.Remove("signingKeys");
+            opJson["minConsensus"]           = 2;
+            opJson["identityKeys"]           = new JArray(orderedIds.Select(k => k.ToJSON(Embedded: true)));
+            opJson["keyStatement"]           = ks.ToJSON(Embedded: true);
+            opJson["signingKeyCertificates"] = new JArray(certs.Select(c => c.ToJSON(Embedded: true)));
+            Assert.That(RoamingNetwork.TryParse(netJson, out var network, out var netErr), Is.True, netErr);
+
+            var anchor = new RoamingNetworkTrustAnchor(
+                             rnId,
+                             [ URL.Parse("https://poi.example.org/RNs/rn1") ],
+                             orderedIds.Select(k => (IEnumerable<String>) [ k.Id ]),
+                             2);
+
+            var rnoSignerA = new RoamingNetworkCommitSigner(aSignPriv, aSignPub.Id, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, rnoStr);
+            var rnoSignerB = new RoamingNetworkCommitSigner(bSignPriv, bSignPub.Id, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, rnoStr);
+            var witSigner1 = new RoamingNetworkCommitSigner(wit1Priv,  wit1Pub.Id,  COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.Witness, "WITNESS-1");
+            var witSigner2 = new RoamingNetworkCommitSigner(wit2Priv,  wit2Pub.Id,  COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.Witness, "WITNESS-2");
+
+            var history = RoamingNetworkHistory.Start(network!);
+            history.AttestationValidity = TimeSpan.FromHours(2);
+            history.AttestationSigners  = [ rnoSignerA, rnoSignerB ];
+            history.CheckpointSigners   = [ rnoSignerA, rnoSignerB, witSigner1, witSigner2 ];
+            Assert.That(history.TryAttest(out _, out var attErr, T0.AddMinutes(1)), Is.True, attErr);
+            Assert.That(history.TryMakeCheckpoint(out var checkpoint, out var cpErr, CreatedAt: T0.AddMinutes(2)), Is.True, cpErr);
+
+            // The operator after the recovery: Alpha and Gamma.
+            var (newAIdPriv, newAIdPub)  = EdKey(0x61, Holder: "Alpha");
+            var (newGIdPriv, newGIdPub)  = EdKey(0x62, Holder: "Gamma");
+            var (_,          newGSigPub) = EdKey(0x63, Holder: "Gamma", Usages: [ POIKeyUsages.Party ]);
+            var newOrderedIds = new[] { newAIdPub, newGIdPub }.OrderBy(k => k.Id, StringComparer.Ordinal).ToArray();
+
+            var newKs = RoamingNetworkKeyStatement.Create(
+                            [ (newAIdPriv, COSEAlgorithm.Ed25519),
+                              (newGIdPriv, COSEAlgorithm.Ed25519) ],
+                            2, rnId, rnoId, newOrderedIds,
+                            SignedAt, T0.AddDays(30));
+
+            var newCerts = new[] {
+                               RoamingNetworkSigningKeyCertificate.Create(newAIdPriv, COSEAlgorithm.Ed25519, rnoId, aSignPub,   SignedAt),
+                               RoamingNetworkSigningKeyCertificate.Create(newGIdPriv, COSEAlgorithm.Ed25519, rnoId, newGSigPub, SignedAt)
+                           }.OrderBy(c => c.SigningKey.Id, StringComparer.Ordinal).ToArray();
+
+            var newAnchor = new RoamingNetworkTrustAnchor(
+                                rnId,
+                                [ URL.Parse("https://poi.example.org/RNs/rn1") ],
+                                newOrderedIds.Select(k => (IEnumerable<String>) [ k.Id ]),
+                                2);
+
+            var recNetJson = network!.ToJSON(IncludeETags: false);
+            var recOpJson  = (JObject) recNetJson["operator"]!;
+            recOpJson["identityKeys"]           = new JArray(newOrderedIds.Select(k => k.ToJSON(Embedded: true)));
+            recOpJson["keyStatement"]           = newKs.ToJSON(Embedded: true);
+            recOpJson["signingKeyCertificates"] = new JArray(newCerts.Select(c => c.ToJSON(Embedded: true)));
+            Assert.That(RoamingNetwork.TryParse(recNetJson, out var recNetwork, out var recNetErr), Is.True, recNetErr);
+
+            return new Scenario(
+                       anchor,
+                       checkpoint!,
+                       recNetwork!,
+                       newAnchor,
+                       orderedIds,
+                       new Signer(alphaIdPub.Id, alphaIdPriv, alphaIdPub, COSEAlgorithm.Ed25519),
+                       new Signer("WITNESS-1",   wit1Priv,    wit1Pub,    COSEAlgorithm.Ed25519),
+                       new Signer("WITNESS-2",   wit2Priv,    wit2Pub,    COSEAlgorithm.Ed25519),
+                       new Signer("WITNESS-1",   pqWit1Priv,  pqWit1Pub,  COSEAlgorithm.MLDsa65),
+                       new Signer("WITNESS-2",   pqWit2Priv,  pqWit2Pub,  COSEAlgorithm.MLDsa65)
+                   );
+
+        }
+
+        #endregion
+
+        #region (private static) Recovery(...) / Policy(...)
+
+        /// <summary>
+        /// The recovery of the scenario into epoch 2 accepting the given signature algorithms, signed by the given
+        /// surviving holders (their Id being their key) and witnesses.
+        /// </summary>
+        private static EpochRecovery Recovery(Scenario         Scenario,
+                                              String[]         EpochAlgorithms,
+                                              IList<Signer>    Holders,
+                                              IList<Signer>    Witnesses)
+        {
+
+            var epoch2   = new RoamingNetworkEpoch(2, new RoamingNetworkEpochProfiles(ETagHashAlgorithm.SHA512, EpochAlgorithms));
+            var genesis  = RoamingNetworkCommit.Genesis(Scenario.RecoveryNetwork, epoch2);
+            var cp       = Scenario.AnchorCheckpoint;
+            var anchorNa = Scenario.NewAnchor.ToJSON();
+            anchorNa.Remove("@context");
+
+            var content = new JObject(
+                new JProperty("@context",         EpochRecovery.JSONLDContext),
+                new JProperty("roamingNetworkId", "rn1"),
+                new JProperty("abandonedEpoch",   1),
+                new JProperty("newEpoch",         epoch2.ToJSON(Embedded: true)),
+                new JProperty("anchorCheckpoint", new JObject(
+                    new JProperty("checkpointId", cp.Id.ToString()),
+                    new JProperty("sequence",     cp.Sequence),
+                    new JProperty("commitId",     cp.CommitId.ToString()),
+                    new JProperty("revision",     cp.Revision),
+                    new JProperty("eTags",        new JArray(cp.ETags.Select(e => e.ToJSON())))
+                )),
+                new JProperty("newAnchor",        anchorNa),
+                new JProperty("recoveryGenesis",  genesis.ToJSON()),
+                new JProperty("newOperator",      Scenario.RecoveryNetwork.ToJSON(IncludeETags: false)["operator"]!.DeepClone()),
+                new JProperty("reason",           "Loss of Beta's identity key"),
+                new JProperty("signedAt",         SignedAt.ToISO8601()),
+                new JProperty("validUntil",       T0.AddDays(7).ToISO8601())
+            );
+
+            var full = (JObject) content.DeepClone();
+
+            full["survivingHolderSignatures"] = new JArray(
+                Holders.Select(h => new JObject(
+                    new JProperty("algorithm", h.Algorithm.Name),
+                    new JProperty("keyId",     h.Id),
+                    new JProperty("value",     Convert.ToBase64String(h.Algorithm.Sign(EpochRecovery.GetSurvivingHolderSigningBytes(content, h.Algorithm.Name, h.Id), h.PrivateKey)))
+                )));
+
+            full["witnessSignatures"] = new JArray(
+                Witnesses.Select(w => {
+                    var at = w.At ?? SignedAt;
+                    return new JObject(
+                        new JProperty("witness",   w.Id),
+                        new JProperty("algorithm", w.Algorithm.Name),
+                        new JProperty("keyId",     w.PublicKey.Id),
+                        new JProperty("signedAt",  at.ToISO8601()),
+                        new JProperty("value",     Convert.ToBase64String(w.Algorithm.Sign(EpochRecovery.GetWitnessSigningBytes(content, w.Id, w.Algorithm.Name, w.PublicKey.Id, at), w.PrivateKey)))
+                    );
+                }));
+
+            Assert.That(EpochRecovery.TryParse(full, out var recovery, out var parseErr), Is.True, parseErr);
+            return recovery!;
+
+        }
+
+        /// <summary>
+        /// Trusts both keys of each witness; one surviving holder required, or none, explicitly.
+        /// </summary>
+        private static EpochRecoveryPolicy Policy(Scenario Scenario, Boolean NoSurvivingHolders = false)
+
+            => new (Witnesses:                 [ new RecoveryTrustedWitness("WITNESS-1", Scenario.Witness1.  PublicKey, "PTB Metrology"),
+                                                 new RecoveryTrustedWitness("WITNESS-1", Scenario.PQWitness1.PublicKey, "PTB Metrology"),
+                                                 new RecoveryTrustedWitness("WITNESS-2", Scenario.Witness2.  PublicKey, "ADAC Consumer"),
+                                                 new RecoveryTrustedWitness("WITNESS-2", Scenario.PQWitness2.PublicKey, "ADAC Consumer") ],
+                    OldIdentityKeys:           Scenario.OldIdentityKeys,
+                    RequiredAnchorWitnesses:   2,
+                    RequiredRecoveryWitnesses: 2,
+                    RequiredSurvivingHolders:  NoSurvivingHolders ? 0 : 1,
+                    AllowZeroSurvivingHolders: NoSurvivingHolders,
+                    At:                        T0.AddMinutes(15));
+
+        #endregion
+
+
+        [Test]
+        public void A_surviving_holder_signing_in_an_algorithm_the_new_epoch_does_not_accept_refuses_the_recovery()
+        {
+
+            var scenario = NewScenario();
+            var recovery = Recovery(scenario, PostQuantumOnly, [ scenario.Alpha ], [ scenario.PQWitness1, scenario.PQWitness2 ]);
+
+            Assert.That(recovery.TryVerify(scenario.Anchor, scenario.AnchorCheckpoint, Policy(scenario), out var verified, out var error), Is.False);
+            Assert.That(verified, Is.Null);
+            Assert.That(error,    Is.EqualTo("Surviving holder signature algorithm 'Ed25519' is not permitted by newEpoch!"));
+
+        }
+
+        [Test]
+        public void A_witness_signing_in_an_algorithm_the_new_epoch_does_not_accept_refuses_the_recovery()
+        {
+
+            var scenario = NewScenario();
+            var recovery = Recovery(scenario, PostQuantumOnly, [], [ scenario.PQWitness1, scenario.Witness2 ]);
+
+            Assert.That(recovery.TryVerify(scenario.Anchor, scenario.AnchorCheckpoint, Policy(scenario, NoSurvivingHolders: true), out var verified, out var error), Is.False);
+            Assert.That(verified, Is.Null);
+            Assert.That(error,    Is.EqualTo("Recovery witness signature algorithm 'Ed25519' is not permitted by newEpoch!"));
+
+        }
+
+        [Test]
+        public void Signatures_that_do_not_count_are_not_refused_for_their_algorithm()
+        {
+
+            var scenario = NewScenario();
+            var (strangerPriv,   strangerPub)   = EdKey(0x71, Holder: "Stranger");
+            var (unknownWitPriv, unknownWitPub) = EdKey(0x72);
+
+            var recovery = Recovery(scenario,
+                                    PostQuantumOnly,
+                                    // A key the pre-loss trust anchor does not name.
+                                    [ new Signer(strangerPub.Id, strangerPriv, strangerPub, COSEAlgorithm.Ed25519) ],
+                                    [ scenario.PQWitness1,
+                                      scenario.PQWitness2,
+                                      // A witness not trusted here, and a trusted one signing before the recovery.
+                                      new Signer("WITNESS-9", unknownWitPriv, unknownWitPub, COSEAlgorithm.Ed25519),
+                                      scenario.Witness2 with { At = SignedAt.AddMinutes(-1) } ]);
+
+            Assert.That(recovery.TryVerify(scenario.Anchor, scenario.AnchorCheckpoint, Policy(scenario, NoSurvivingHolders: true), out var verified, out var error), Is.True, error);
+            Assert.That(verified!.SignedBySurvivingHolderIndices, Is.Empty);
+            Assert.That(verified. SignedByWitnesses,              Is.EqualTo(new[] { "WITNESS-1", "WITNESS-2" }));
+
+        }
+
+        [Test]
+        public void A_new_epoch_accepting_the_algorithm_of_the_old_identity_keys_counts_its_surviving_holders()
+        {
+
+            var scenario = NewScenario();
+            var recovery = Recovery(scenario, [ "Ed25519", "ML-DSA-65" ], [ scenario.Alpha ], [ scenario.Witness1, scenario.PQWitness2 ]);
+
+            Assert.That(recovery.TryVerify(scenario.Anchor, scenario.AnchorCheckpoint, Policy(scenario), out var verified, out var error), Is.True, error);
+            Assert.That(verified!.SignedBySurvivingHolderIndices, Has.Length.EqualTo(1));
+            Assert.That(verified. SignedByWitnesses,              Is.EqualTo(new[] { "WITNESS-1", "WITNESS-2" }));
+
+        }
+
+    }
+
+}

@@ -3440,7 +3440,15 @@ recovery ceremony**:
      explicitly `true`). Each entry in `witnessSignatures` signs `canonicalJSON({ ...content, "algorithm", "keyId",
      "role": "witness", "signedAt", "witness" })` with a locally trusted witness key (`policy.witnesses`) valid at
      `signedAt`, requiring at least `policy.requiredRecoveryWitnesses` (default `2`) distinct witness organizations (or
-     distinct witness IDs when no organization map is given).
+     distinct witness IDs when no organization map is given). Every signature that counts, of a surviving holder
+     whose key `oldIdentityKeys` names or of a trusted witness signing within `signedAt` … `validUntil`, MUST use an
+     algorithm that `newEpoch.profiles.signatureAlgorithms` accepts (every one the verifier implements, when it is
+     empty; 11.1). A verifier MUST refuse the recovery otherwise, as it refuses an invalid signature of such a
+     signer, rather than not count that signature. A recovery leads into the new epoch, often because an algorithm
+     of the abandoned one no longer holds (section 11), and is bound by the algorithms of that epoch, as the commits
+     of the epoch are. Surviving holders whose identity keys use an algorithm the new epoch does not accept leave
+     their signatures out: the recovery then relies on its witnesses (`allowZeroSurvivingHolders`), or the new epoch
+     accepts that algorithm as well.
   5. **Review-before-trust output:** `verifyEpochRecovery` / `EpochRecovery.TryVerify` NEVER mutates local trust
      automatically; it returns a `VerifiedEpochRecovery` proposal (`recoveryDigest`, `newPolicyId`, `newAnchor`,
      `signedBySurvivingHolders`, `signedByWitnesses`, `contentPreserved`) that preserves all historical verification up
