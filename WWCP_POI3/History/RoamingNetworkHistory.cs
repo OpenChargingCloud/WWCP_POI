@@ -1492,9 +1492,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         return false;
                     }
 
-                // Valid by the keys of the version it is applied to, as the ones it was committed with.
-                if (!TryGetVersion(commit.ParentIds[0], out var before, out ErrorResponse))
+                // Valid by the keys of the version it is applied to, as the ones it was committed with: not held, as for the
+                // head of a snapshot, no further signature of its change set can be checked (SPECIFICATION.md, section 5.4).
+                if (!TryGetVersion(commit.ParentIds[0], out var before, out _))
+                {
+                    ErrorResponse = $"The version the change set of the commit '{CommitId}' applies to is not held here, so it takes no further signatures of its change set!";
                     return false;
+                }
 
                 if (!before.TryCheckCoSigning(changeSet, out _, out _, out var coSigningError))
                 {
@@ -1570,8 +1574,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (Commit.CoversEveryChangeSetSignature(signature) || !Commit.NamesChangeSetSignatures)
                     continue;
 
-                if (before is null && !TryGetVersion(Commit.ParentIds[0], out before, out var versionError))
-                    return versionError;
+                if (before is null && !TryGetVersion(Commit.ParentIds[0], out before, out _))
+                    return $"The version the change set of the commit '{Commit.Id}' applies to is not held here, so a signature of the commit must name every signature of its change set!";
 
                 if (!before.TryCheckOwnership(Commit.ChangeSet!.WithSignatures(covered), out var ownershipError))
                     return $"The signature of the commit '{Commit.Id}' by {signature} covers signatures of its change set that do not suffice: {ownershipError}";

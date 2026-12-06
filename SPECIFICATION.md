@@ -811,7 +811,11 @@ A commit signature names the signatures of the change set it covers, `changeSetS
 order it covers them. Its input is the commit with exactly those signatures of its change set, in that order. A
 signature counts only when the signatures it names meet the requirements of the change set (section 4), checked by
 the keys of the version the change set applies to; a server not holding that version, as for the head of a snapshot,
-takes only signatures naming every signature of the change set it holds. A server holding a commit takes further
+takes only signatures naming every signature of the change set it holds, refusing others as `The version the change
+set of the commit '<commitId>' applies to is not held here, so a signature of the commit must name every signature of
+its change set!`, and takes no further signatures of that change set, which it can not check either, also not with
+the commit taken again: `The version the change set of the commit '<commitId>' applies to is not held here, so it
+takes no further signatures of its change set!`. A server holding a commit takes further
 valid signatures of its change set, one of each key, the first, ordered as below, so that commits taken from several
 servers hold all of them and every commit signature can be checked against the ones it names: with a quorum of two
 of three, a commit signed over the signatures of A and B at one server and one signed over those of A and C at
@@ -2096,7 +2100,8 @@ names its epoch (10.1).
 - **signatureAlgorithms:** the COSE names of the signature algorithms the epoch accepts, for the
   signatures of change sets, commits, checkpoints, attestations, key statements, certificates of signing keys
   and price statements;
-  every one the implementation signs with, when empty, as in the first epoch.
+  every one the implementation signs with, when empty, as in the first epoch. An absent `signatureAlgorithms` is read
+  as `[]`, and the profiles are identified and signed as written with it: `"signatureAlgorithms": []` included.
 
 A server MUST refuse profiles it can not calculate. The `effectiveTree` ETags follow the
 `treeHashAlgorithms` of the roaming network (8.3), which its operator changes within an epoch; the

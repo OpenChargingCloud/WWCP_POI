@@ -714,6 +714,65 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
         }
 
         /// <summary>
+        /// A history started from a snapshot holds no version its head was committed onto, so it can not check signatures
+        /// of the change set of its head: it takes no further ones, also not with the commit taken again, and a signature of
+        /// the commit only when it names every signature of the change set it holds (SPECIFICATION.md, section 5.4).
+        /// </summary>
+        [Test]
+        public void A_history_started_from_a_snapshot_takes_no_further_signatures_of_the_change_set_of_its_head()
+        {
+
+            var network    = BuildQuorumNetwork(2, T0, "Alpha", "Beta", "Gamma");
+            var atAlpha    = StartAttestedHistory(network, "Alpha", "Beta", "Gamma");
+            var atBeta     = StartAttestedHistory(network, "Alpha", "Beta", "Gamma");
+
+            atAlpha.Signers = [ HolderSigner(network, "Alpha") ];
+            atBeta. Signers = [ HolderSigner(network, "Beta")  ];
+
+            var alpha      = HolderKey(network.Id, "Alpha", POIKeyKind.Signing).Public.Id;
+            var beta       = HolderKey(network.Id, "Beta",  POIKeyKind.Signing).Public.Id;
+            var gamma      = HolderKey(network.Id, "Gamma", POIKeyKind.Signing).Public.Id;
+            var gammaKey   = HolderKey(network.Id, "Gamma", POIKeyKind.Signing).Private;
+
+            var changeSet  = ChangeSetSignedBy(atAlpha.Head.RoamingNetwork, "Alpha", "Beta", "Gamma");
+            var byAB       = atAlpha.Commit(changeSet.WithSignatures([ changeSet.Signatures[0], changeSet.Signatures[1] ]));
+            var byAG       = atBeta. Commit(changeSet.WithSignatures([ changeSet.Signatures[0], changeSet.Signatures[2] ]));
+
+            Assert.That(byAB.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), byAB.ErrorResponse);
+            Assert.That(byAG.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), byAG.ErrorResponse);
+            Assert.That(RoamingNetworkHistory.TryFromSnapshot(atAlpha.ToSnapshotJSON(), out var follower, out var snapshotError), Is.True, snapshotError);
+
+            var commit     = byAB.Commit!;
+
+            // Gamma's signature of the commit, naming the given signatures of its change set.
+            RoamingNetworkCommitSignature ByGamma(params String[] Named)
+            {
+                var unsigned = new RoamingNetworkCommitSignature(RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, "Gamma", T0.AddMinutes(5), "ES256", gamma, "-", Named);
+                return new RoamingNetworkCommitSignature(unsigned.Role, unsigned.Signer, unsigned.SignedAt, unsigned.Algorithm, unsigned.KeyId,
+                                                         Convert.ToBase64String(COSEAlgorithm.ES256.Sign(commit.GetSigningBytes(unsigned), gammaKey, Deterministic: true)),
+                                                         Named);
+            }
+
+            var notAll       = follower!.TryAddSignatures(commit.Id, [ ByGamma(alpha) ], VerifyByCertifiedKeys, out _, out _, out var notAllError);
+            var all          = follower. TryAddSignatures(commit.Id, [ ByGamma(alpha, beta) ], VerifyByCertifiedKeys, out _, out _, out var allError);
+            var furtherOne   = follower. TryAddChangeSetSignatures(commit.Id, [ changeSet.Signatures[2] ], null, out _, out _, out var furtherError);
+            var takenAgain   = follower. TryAppend(byAG.Commit!, out var againError, VerifyCommitSignature: VerifyByCertifiedKeys);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(notAll,                                  Is.False);
+                Assert.That(notAllError,                             Is.EqualTo($"The version the change set of the commit '{commit.Id}' applies to is not held here, so a signature of the commit must name every signature of its change set!"));
+                Assert.That(all,                                     Is.True, allError);
+                Assert.That(furtherOne,                              Is.False);
+                Assert.That(furtherError,                            Is.EqualTo($"The version the change set of the commit '{commit.Id}' applies to is not held here, so it takes no further signatures of its change set!"));
+                Assert.That(takenAgain,                              Is.False);
+                Assert.That(againError,                              Is.EqualTo(furtherError));
+                Assert.That(ChangeSetSignedAt(follower, commit.Id),  Is.EqualTo(new[] { alpha, beta }.Order(StringComparer.Ordinal).ToArray()));
+            }
+
+        }
+
+        /// <summary>
         /// Hubs committing one change set of a quorum of two of three holders with other signatures, Alpha's and Beta's at
         /// one, Alpha's and Gamma's at the other, whether connected then or connecting afterwards: each ends up holding the
         /// commit with the signatures of its change set of all three holders and the signatures of both hubs.
