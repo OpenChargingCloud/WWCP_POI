@@ -233,7 +233,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (options.AutoCompact && CanCompactNow())
                 {
                     var rootBefore = History.Root.Id;
-                    if (History.Compact(out var compactError))
+                    if (History.Compact(out var compactError, IsCheckpointEligibleForCompaction))
                         compacted = History.Root.Id != rootBefore;
                     else
                         errorResponse ??= compactError;
@@ -271,7 +271,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     History.TryCoSignCheckpoint(Checkpoint.Id, out _, out _, out _, timeProvider.GetUtcNow());
 
                     if (options.AutoCompact && CanCompactNow())
-                        History.Compact(out _);
+                        History.Compact(out _, IsCheckpointEligibleForCompaction);
                 }
                 catch (Exception e)
                 {
@@ -292,7 +292,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 try
                 {
                     if (CanCompactNow())
-                        History.Compact(out _);
+                        History.Compact(out _, IsCheckpointEligibleForCompaction);
                 }
                 catch (Exception e)
                 {

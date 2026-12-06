@@ -665,6 +665,107 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
 
         #endregion
 
+        #region Automatic_compaction_compacts_to_a_witnessed_checkpoint_not_to_a_newer_one()
+
+        /// <summary>
+        /// Automatic compaction runs once a checkpoint carries the witness signatures asked for, and then compacts to the
+        /// commit of such a checkpoint: not to that of a newer one the retention would allow as well, which no trusted
+        /// witness signed (SPECIFICATION.md, section 10.6).
+        /// </summary>
+        [Test]
+        public async Task Automatic_compaction_compacts_to_a_witnessed_checkpoint_not_to_a_newer_one()
+        {
+
+            var network    = BuildQuorumNetworkWithGefKey(1, T0, out _, "Alpha");
+            var archive    = new RoamingNetworkHistoryMemoryArchive();
+            var history    = StartSingleHolderHistory(network,
+                                                      "Alpha",
+                                                      new RoamingNetworkHistoryMemoryStore(),
+                                                      new RoamingNetworkHistoryRetention {
+                                                          RetainCommits           = 1,
+                                                          CompactAfterLogEntries  = Int64.MaxValue
+                                                      },
+                                                      archive);
+
+            var keyA       = POIPublicKey.From(Witness1CheckpointKey);
+            var keyB       = POIPublicKey.From(Witness2ReceiptKey);
+
+            static RoamingNetworkCommitSigner WitnessSigner(Ed25519PrivateKeyParameters Key, String KeyId, String Witness)
+                => new (Key, KeyId, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.Witness, Witness);
+
+            await using var scheduler = new RoamingNetworkCheckpointScheduler(history, new RoamingNetworkCheckpointSchedulerOptions {
+                                                MakeCheckpoints                         = true,
+                                                CheckpointInterval                      = TimeSpan.FromSeconds(1),
+                                                CoSignPeerCheckpoints                   = false,
+                                                RefreshAttestations                     = false,
+                                                AutoCompact                             = true,
+                                                RequiredWitnessSignaturesForCompaction  = 2,
+                                                TrustedWitnesses                        = [
+                                                                                              new TrustedWitness("witness-a.example", keyA),
+                                                                                              new TrustedWitness("witness-b.example", keyB)
+                                                                                          ]
+                                            });
+
+            void Commit(Int32 Revision)
+            {
+                var current    = history.Head.RoamingNetwork;
+                var changeSet  = SignByHolders(
+                                     current.CreateChangeSet(
+                                         [ RoamingNetworkChange.UpdateProperty(current, "dataSource", null, $"https://rno.example/rev-{Revision}") ],
+                                         CreatedAt: Timestamp.Now.AddMinutes(-1).AddSeconds(Revision)
+                                     ),
+                                     network.Id,
+                                     "Alpha"
+                                 );
+                var result     = history.Commit(changeSet);
+                Assert.That(result.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), result.ErrorResponse);
+            }
+
+            // Checkpoint 0 at revision 1 and checkpoint 1 at revision 2, neither witnessed yet: nothing is compacted.
+            Commit(1);
+            var first      = scheduler.Tick(Timestamp.Now.AddSeconds(2));
+            Assert.That(first.CreatedCheckpoint,  Is.Not.Null, first.ErrorResponse);
+
+            Commit(2);
+            var second     = scheduler.Tick(Timestamp.Now.AddSeconds(4));
+            Assert.That(second.CreatedCheckpoint, Is.Not.Null, second.ErrorResponse);
+
+            // Revision 3: the retention now allows compacting to either checkpoint.
+            Commit(3);
+
+            var notYet     = scheduler.Tick(Timestamp.Now.AddSeconds(4));
+            var rootBefore = history.Root.Revision;
+
+            // The two trusted witnesses sign checkpoint 0 alone.
+            Assert.That(history.TryAddCheckpointSignatures(first.CreatedCheckpoint!.Id,
+                                                           [
+                                                               WitnessSigner(Witness1CheckpointKey, keyA.Id, "witness-a.example").Sign(first.CreatedCheckpoint),
+                                                               WitnessSigner(Witness2ReceiptKey,    keyB.Id, "witness-b.example").Sign(first.CreatedCheckpoint)
+                                                           ],
+                                                           (_, _) => true,
+                                                           out _,
+                                                           out _,
+                                                           out var error),
+                        Is.True,
+                        error);
+
+            var witnessed  = scheduler.Tick(Timestamp.Now.AddSeconds(4));
+            var compacted  = await Eventually(() => history.Root.Revision != 0);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(notYet.Compacted,         Is.False, "compacted to an unwitnessed checkpoint");
+                Assert.That(rootBefore,               Is.Zero);
+                Assert.That(compacted,                Is.True,  $"not compacted on the signatures of two trusted witness organizations: {witnessed.ErrorResponse}");
+                Assert.That(history.Root.Revision,    Is.EqualTo(1), "compacted beyond the witnessed checkpoint, to the commit of one no trusted witness signed");
+                Assert.That(history.Root.Id,          Is.EqualTo(first.CreatedCheckpoint.CommitId));
+                Assert.That(archive.Segments,         Has.Count.EqualTo(1));
+            }
+
+        }
+
+        #endregion
+
         #region Witness_service_refuses_split_view_checkpoint_of_same_sequence()
 
         [Test]

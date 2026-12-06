@@ -2006,8 +2006,9 @@ unquorumed branch started long ago cannot prevent compaction indefinitely; activ
 kept. A server SHOULD archive the canonical commits from the old root to the new root before dropping them: a
 checkpoint proves only what someone can still show. A server that compacts only once a checkpoint is witnessed counts
 a witness signature only where its witness is one the server trusts and it verifies under the key trusted for that
-witness, valid at its `signedAt`, and counts the witnesses of one organization once, as in 14.14: compaction drops
-commits for good, and a witness signature anybody can make must not bring it about.
+witness, valid at its `signedAt`, and counts the witnesses of one organization once, as in 14.14; it compacts to
+the commit of such a checkpoint only, not to that of a newer one the retention allows as well that lacks them:
+compaction drops commits for good, and a witness signature anybody can make must not bring it about.
 
 The **archive** of a history has one **segment** per compaction, numbered from 1, never changed once
 written: the snapshot of the root before the compaction (`commit`, `roamingNetwork`, `effectiveLastChanges`,

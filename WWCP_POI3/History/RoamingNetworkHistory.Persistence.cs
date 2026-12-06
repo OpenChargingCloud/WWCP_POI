@@ -359,8 +359,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// Without commits to drop, the log is still replaced, without its status updates.
         /// </summary>
         /// <param name="ErrorResponse">Why it failed, if it did.</param>
+        /// <param name="CompactsTo">The checkpoints whose commit may become the new root, e.g. those carrying the witness
+        /// signatures a scheduler waits for; every one when null. A history with checkpoints compacts only to the commit of
+        /// one of them, and with none of them to no commit (SPECIFICATION.md, section 10.6).</param>
         /// <returns>Whether the history was compacted.</returns>
-        public Boolean Compact([NotNullWhen(false)] out String? ErrorResponse)
+        public Boolean Compact([NotNullWhen(false)] out String?            ErrorResponse,
+                               Func<RoamingNetworkCheckpoint, Boolean>?  CompactsTo   = null)
         {
 
             lock (historyLock)
@@ -369,7 +373,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 try
                 {
 
-                    var newRoot   = FindNewRoot();
+                    var newRoot   = FindNewRoot(CompactsTo);
                     var archived  = newRoot.Id == commits[0].Id ? new HashSet<RoamingNetworkCommit_Id>() : Ancestors(newRoot.Id);
                     archived.Remove(newRoot.Id);
 
@@ -483,13 +487,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region (private) FindNewRoot()
+        #region (private) FindNewRoot(CompactsTo = null)
 
         /// <summary>
-        /// The latest commit all tips follow, at least RetainCommits revisions behind the head, that every commit kept follows;
-        /// the root so far, when there is none.
+        /// The latest commit all tips follow, at least RetainCommits revisions behind the head, that every commit kept follows,
+        /// in a history with checkpoints the commit of one of those it may compact to; the root so far, when there is none.
         /// </summary>
-        private RoamingNetworkCommit FindNewRoot()
+        /// <param name="CompactsTo">The checkpoints whose commit may become the new root; every one when null.</param>
+        private RoamingNetworkCommit FindNewRoot(Func<RoamingNetworkCheckpoint, Boolean>? CompactsTo = null)
         {
 
             var head = Head.Commit;
@@ -498,7 +503,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return commits[0];
 
             var maxRevision        = head.Revision - Retention.RetainCommits;
-            var checkpointCommits  = CheckpointCommitIds();
+            var hasCheckpoints     = checkpoints.Count > 0;
+            var checkpointCommits  = CompactsTo is null
+                                         ? CheckpointCommitIds()
+                                         : [ .. checkpoints.Where(CompactsTo).Select(checkpoint => checkpoint.CommitId) ];
             var now                = Timestamp.Now;
             var headQuorumRank     = QuorumAnchoredRevisionOf(head.Id, now);
             var headAncestors      = Ancestors(head.Id);
@@ -521,7 +529,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 // Without checkpoints, an unquorumed conflicting side branch is pruned only once its fork point is older
                 // than MaxRevisionsBehindHead (SPECIFICATION.md, sections 5.3 and 10.6).
-                if (checkpointCommits.Count == 0)
+                if (!hasCheckpoints)
                 {
                     var forkRevision = ancestors.Where(headAncestors.Contains).Max(id => commits[commitIndex[id]].Revision);
                     if (head.Revision <= forkRevision || head.Revision - forkRevision <= MaxRevisionsBehindHead)
@@ -534,7 +542,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                  Select (commitId => commits[commitIndex[commitId]]).
                                  Where  (commit   => commit.Revision <= maxRevision).
                                  // A history with checkpoints compacts only to the commit of one of them (SPECIFICATION.md, section 10.6).
-                                 Where  (commit   => checkpointCommits.Count == 0 || checkpointCommits.Contains(commit.Id)).
+                                 Where  (commit   => !hasCheckpoints || checkpointCommits.Contains(commit.Id)).
                                  ToList();
 
             candidates.Sort((commit1, commit2) => IsCanonicalOrder(commit1, commit2) ? (commit1.Id == commit2.Id ? 0 : -1) : 1);
