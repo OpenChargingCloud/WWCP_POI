@@ -86,8 +86,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                RoamingNetworkTrustAnchor  NewAnchor,
                                                ImmutableArray<Int32>      SignedBySurvivingHolderIndices,
                                                ImmutableArray<String>     SignedByWitnesses,
-                                               ImmutableArray<String>     AnchorWitnessedBy,
-                                               Boolean                    ContentPreserved);
+                                               ImmutableArray<String>     AnchorWitnessedBy);
 
 
     /// <summary>
@@ -581,7 +580,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
 
             // 2. Verify AnchorVersionJSON & RecoveryVersionJSON, both required, preserve all non-RNO infrastructure byte-for-byte!
-            var contentPreserved = false;
             RoamingNetwork? anchorVersion   = null;
             RoamingNetwork? recoveryVersion = null;
             {
@@ -630,7 +628,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                contentPreserved = true;
             }
 
             // 2a. The anchor checkpoint carries the quorum of the operator of the pre-loss trust anchor: the operator
@@ -765,8 +762,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 NewAnchor,
                 [ .. signedSurvivingHolders.Order() ],
                 [ .. recWitIds.Order(StringComparer.Ordinal) ],
-                [ .. anchorWitIds.Order(StringComparer.Ordinal) ],
-                contentPreserved
+                [ .. anchorWitIds.Order(StringComparer.Ordinal) ]
             );
             ErrorResponse = null;
             return true;

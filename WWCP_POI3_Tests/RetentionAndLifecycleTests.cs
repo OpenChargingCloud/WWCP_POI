@@ -469,8 +469,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
                                              AnchorVersionJSON:   network!.ToJSON(),
                                              RecoveryVersionJSON: recNetwork!.ToJSON()),
                         Is.True, recVerErr);
-            Assert.That(verifiedRec!.ContentPreserved, Is.True);
-            Assert.That(verifiedRec.SignedByWitnesses, Is.EquivalentTo(new[] { "WITNESS-1", "WITNESS-2" }));
+            Assert.That(verifiedRec!.SignedByWitnesses, Is.EquivalentTo(new[] { "WITNESS-1", "WITNESS-2" }));
 
         }
 

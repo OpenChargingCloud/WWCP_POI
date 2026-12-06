@@ -3564,7 +3564,8 @@ recovery ceremony**:
      only after review (point 5).
   5. **Review-before-trust output:** `verifyEpochRecovery` / `EpochRecovery.TryVerify` NEVER mutates local trust
      automatically; it returns a `VerifiedEpochRecovery` proposal (`recoveryDigest`, `newPolicyId`, `newAnchor`,
-     `signedBySurvivingHolders`, `signedByWitnesses`, `contentPreserved`) that preserves all historical verification up
+     `signedBySurvivingHolders`, `signedByWitnesses`; the content besides the operator is preserved whenever it
+     verifies, point 3) that preserves all historical verification up
      to `anchorCheckpoint` and requires explicit caller/user approval before pinning `newAnchor` for `newEpoch`.
 
 ### 14.15 Open points
