@@ -26,6 +26,7 @@ using Newtonsoft.Json.Linq;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.EdEC;
 using Org.BouncyCastle.Asn1.Nist;
+using Org.BouncyCastle.Asn1.Pkcs;
 using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Asn1.TeleTrust;
 using Org.BouncyCastle.Asn1.X509;
@@ -264,6 +265,63 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private static readonly IReadOnlyDictionary<Int32, (String Name, Int32 COSEAlgId, Int32 PublicKeyBytes, DerObjectIdentifier OID)> SupportedMLDSAByCOSEId =
             SupportedMLDSAByOID.Values.ToDictionary(entry => entry.COSEAlgId);
 
+        /// <summary>
+        /// The most certificates a certificateChain may hold (SPECIFICATION.md 14.1).
+        /// </summary>
+        public const Int32 MaxCertificateChainLength = 4;
+
+        /// <summary>
+        /// The smallest modulus, in bits, of an RSA key signing a certificate of a certificateChain (SPECIFICATION.md 14.1).
+        /// </summary>
+        public const Int32 MinRSAModulusBits = 2048;
+
+        /// <summary>
+        /// The algorithm of an RSA key signing a certificate, as named in the accepted certificate algorithms.
+        /// </summary>
+        public const String RSA = "RSA";
+
+        /// <summary>
+        /// The algorithms of the keys that may sign a certificate of a certificateChain, unless the verifier names others
+        /// (SPECIFICATION.md 14.1): no metrology curves, no secp256k1 and no brainpool curves other than P256r1, P384r1 and
+        /// P512r1 for CA keys; RSA keys of at least <see cref="MinRSAModulusBits"/> bits.
+        /// </summary>
+        public static readonly ImmutableArray<String> DefaultAcceptedCertificateAlgorithms = [
+            "ECDSA-secp256r1",       "ECDSA-secp384r1",       "ECDSA-secp521r1",
+            "ECDSA-brainpoolP256r1", "ECDSA-brainpoolP384r1", "ECDSA-brainpoolP512r1",
+            "EdDSA-Ed25519",         "EdDSA-Ed448",
+            "ML-DSA-44",             "ML-DSA-65",             "ML-DSA-87",
+            RSA
+        ];
+
+        /// <summary>
+        /// The extensions a verifier evaluates or may ignore safely, and so the only ones a certificate may mark critical:
+        /// basicConstraints, keyUsage, extendedKeyUsage, subjectAltName, subjectKeyIdentifier, authorityKeyIdentifier.
+        /// </summary>
+        private static readonly ImmutableHashSet<String> UnderstoodCriticalExtensions = [
+            "2.5.29.19", "2.5.29.15", "2.5.29.37", "2.5.29.17", "2.5.29.14", "2.5.29.35"
+        ];
+
+        private const String ExtendedKeyUsageOID     = "2.5.29.37";
+        private const String AnyExtendedKeyUsageOID  = "2.5.29.37.0";
+
+        private static readonly ImmutableHashSet<String> SHA2HashOIDs = [
+            NistObjectIdentifiers.IdSha256.Id, NistObjectIdentifiers.IdSha384.Id, NistObjectIdentifiers.IdSha512.Id
+        ];
+
+        /// <summary>
+        /// The certificate signature algorithms of SHA-256, SHA-384 or SHA-512 (or none, for EdDSA and ML-DSA), but RSASSA-PSS,
+        /// whose parameters say its hash.
+        /// </summary>
+        private static readonly ImmutableHashSet<String> PermittedCertificateSignatureOIDs = [
+            "1.2.840.10045.4.3.2", "1.2.840.10045.4.3.3", "1.2.840.10045.4.3.4",       // ecdsa-with-SHA256/384/512
+            "1.2.840.113549.1.1.11", "1.2.840.113549.1.1.12", "1.2.840.113549.1.1.13", // sha256/384/512WithRSAEncryption
+            "1.3.101.112", "1.3.101.113",                                              // Ed25519, Ed448
+            "2.16.840.1.101.3.4.3.17", "2.16.840.1.101.3.4.3.18", "2.16.840.1.101.3.4.3.19"  // ML-DSA-44/65/87
+        ];
+
+        private const String RSASSAPSSOID       = "1.2.840.113549.1.1.10";
+        private const String RSAEncryptionOID   = "1.2.840.113549.1.1.1";
+
         #endregion
 
         #region Properties
@@ -380,6 +438,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="At">When X.509 certificate validity periods must hold, if checked.</param>
         /// <param name="TrustedCertificates">Optional caller-pinned trusted CA / root certificates (canonical Base64 DER X.509).</param>
         /// <param name="RequireCertificateChain">Whether an X.509 certificateChain is required even without external CA pins.</param>
+        /// <param name="AcceptedCertificateAlgorithms">The algorithms of the keys that may sign a certificate of the chain;
+        /// <see cref="DefaultAcceptedCertificateAlgorithms"/> unless given.</param>
         public static Boolean TryParse(JToken?                                                 JSON,
                                        MeasurementKeyFormat                                    Format,
                                        [NotNullWhen(true)]  out VerifiedMeasurementPublicKey?  Key,
@@ -387,7 +447,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                        [NotNullWhen(false)] out String?                        ErrorResponse,
                                        DateTimeOffset?                                         At                        = null,
                                        IEnumerable<String>?                                    TrustedCertificates       = null,
-                                       Boolean                                                 RequireCertificateChain   = false)
+                                       Boolean                                                 RequireCertificateChain   = false,
+                                       IEnumerable<String>?                                    AcceptedCertificateAlgorithms = null)
         {
 
             Key = null;
@@ -584,6 +645,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                            At,
                                            TrustedCertificates,
                                            RequireCertificateChain,
+                                           AcceptedCertificateAlgorithms,
                                            out var chainBase64,
                                            out var chainThumbprints,
                                            out var certNotBefore,
@@ -817,6 +879,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                          DateTimeOffset?                                  At,
                                                          IEnumerable<String>?                             TrustedCertificates,
                                                          Boolean                                          RequireCertificateChain,
+                                                         IEnumerable<String>?                             AcceptedCertificateAlgorithms,
                                                          out ImmutableArray<String>                       ChainBase64,
                                                          out ImmutableArray<String>                       ChainThumbprints,
                                                          out DateTimeOffset?                              CertNotBefore,
@@ -900,6 +963,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            if (chainArray.Count > MaxCertificateChainLength)
+            {
+                Problem        = MeasurementKeyProblem.InvalidKey;
+                ErrorResponse  = $"The certificateChain of a measurement public key must not hold more than {MaxCertificateChainLength} certificates!";
+                return false;
+            }
+
+            var accepted     = AcceptedCertificateAlgorithms?.ToHashSet(StringComparer.Ordinal) ??
+                               DefaultAcceptedCertificateAlgorithms.ToHashSet(StringComparer.Ordinal);
+
             var parser       = new X509CertificateParser();
             var certificates = new List<(X509Certificate Cert, Byte[] Raw, String Base64, String Thumbprint)>(chainArray.Count);
 
@@ -911,6 +984,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 {
                     Problem        = MeasurementKeyProblem.InvalidKey;
                     ErrorResponse  = $"The certificate {i + 1} of the measurement public key must be canonical Base64!";
+                    return false;
+                }
+
+                var label = $"The certificate {i + 1} of the measurement public key";
+
+                if (!TryReadExtensions(certBytes, label, out var extensions, out var extensionError))
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = extensionError;
                     return false;
                 }
 
@@ -934,7 +1016,31 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                certificates.Add((cert, certBytes, chainArray[i]!.Value<String>()!, Convert.ToHexStringLower(SHA256.HashData(certBytes))));
+                var structureError = StructureProblemOf(cert, extensions, label);
+                if (structureError is not null)
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = structureError;
+                    return false;
+                }
+
+                var thumbprint = Convert.ToHexStringLower(SHA256.HashData(certBytes));
+                if (certificates.Any(item => item.Thumbprint == thumbprint))
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = $"{label} appears more than once in its certificateChain!";
+                    return false;
+                }
+
+                if (i == 0 && extensions.Any(extension => extension.OID == ExtendedKeyUsageOID && extension.Critical) &&
+                    !(cert.GetExtendedKeyUsage()?.Any(usage => usage.Id == AnyExtendedKeyUsageOID) ?? false))
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = "The critical extendedKeyUsage of the end-entity measurement certificate must allow anyExtendedKeyUsage!";
+                    return false;
+                }
+
+                certificates.Add((cert, certBytes, chainArray[i]!.Value<String>()!, thumbprint));
 
             }
 
@@ -970,6 +1076,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            if (leaf.GetBasicConstraints() >= 0)
+            {
+                Problem        = MeasurementKeyProblem.InvalidKey;
+                ErrorResponse  = "The end-entity measurement certificate must not be a CA certificate!";
+                return false;
+            }
+
             // 2. Validity window of every certificate in the chain
             DateTimeOffset maxNotBefore = new DateTimeOffset(DateTime.SpecifyKind(leaf.NotBefore, DateTimeKind.Utc));
             DateTimeOffset minNotAfter  = new DateTimeOffset(DateTime.SpecifyKind(leaf.NotAfter,  DateTimeKind.Utc));
@@ -1000,10 +1113,34 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 var child  = certificates[i].Cert;
                 var issuer = certificates[i + 1].Cert;
 
+                var algorithmError = SignatureAlgorithmProblemOf(child, issuer, accepted, $"The certificate {i + 1} of the measurement public key");
+                if (algorithmError is not null)
+                {
+                    Problem        = MeasurementKeyProblem.UntrustedCertificate;
+                    ErrorResponse  = algorithmError;
+                    return false;
+                }
+
                 if (!IsIssuedAndSignedByCA(child, issuer))
                 {
                     Problem        = MeasurementKeyProblem.InvalidKey;
                     ErrorResponse  = $"The certificate {i + 1} of a measurement public key is not validly issued by the CA certificate {i + 2}!";
+                    return false;
+                }
+
+            }
+
+            // 3b. pathLenConstraint (RFC 5280 6.1.4): the non-self-issued intermediate CA certificates below each CA certificate
+            for (var j = 1; j < certificates.Count; j++)
+            {
+
+                var pathLength = certificates[j].Cert.GetBasicConstraints();
+                var below      = IntermediatesBelow(certificates, j);
+
+                if (below > pathLength)
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = $"The certificate {j + 1} of the measurement public key allows {pathLength} intermediate CA certificates below it, but {below} follow!";
                     return false;
                 }
 
@@ -1027,6 +1164,28 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     {
                         Problem        = MeasurementKeyProblem.UntrustedCertificate;
                         ErrorResponse  = "The measurement certificate chain does not terminate at a caller-trusted CA certificate!";
+                        return false;
+                    }
+
+                    const String anchorLabel = "The caller-trusted CA certificate issuing the measurement certificate chain";
+
+                    var anchorError = TryReadExtensions(issuingAnchor.Raw, anchorLabel, out var anchorExtensions, out var readError)
+                                          ? StructureProblemOf(issuingAnchor.Cert, anchorExtensions, anchorLabel)
+                                          : readError;
+
+                    anchorError ??= SignatureAlgorithmProblemOf(last.Cert, issuingAnchor.Cert, accepted, $"The certificate {certificates.Count} of the measurement public key");
+
+                    if (anchorError is null)
+                    {
+                        var below = IntermediatesBelow(certificates, certificates.Count);
+                        if (below > issuingAnchor.Cert.GetBasicConstraints())
+                            anchorError = $"{anchorLabel} allows {issuingAnchor.Cert.GetBasicConstraints()} intermediate CA certificates below it, but {below} follow!";
+                    }
+
+                    if (anchorError is not null)
+                    {
+                        Problem        = MeasurementKeyProblem.UntrustedCertificate;
+                        ErrorResponse  = anchorError;
                         return false;
                     }
 
@@ -1055,6 +1214,152 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var notBefore = new DateTimeOffset(DateTime.SpecifyKind(Cert.NotBefore, DateTimeKind.Utc));
             var notAfter  = new DateTimeOffset(DateTime.SpecifyKind(Cert.NotAfter,  DateTimeKind.Utc));
             return At.Value >= notBefore && At.Value <= notAfter;
+        }
+
+        /// <summary>
+        /// The non-self-issued certificates between the end-entity certificate and the CA certificate at the given position.
+        /// </summary>
+        private static Int32 IntermediatesBelow(List<(X509Certificate Cert, Byte[] Raw, String Base64, String Thumbprint)>  Certificates,
+                                                Int32                                                                    Position)
+        {
+            var count = 0;
+            for (var k = 1; k < Position; k++)
+                if (!Certificates[k].Cert.SubjectDN.Equivalent(Certificates[k].Cert.IssuerDN))
+                    count++;
+            return count;
+        }
+
+        /// <summary>
+        /// Read the extensions of the given DER certificate, refusing one given twice, before a parser keeps only one of them.
+        /// A certificate that cannot be read is left to the parser to refuse.
+        /// </summary>
+        private static Boolean TryReadExtensions(Byte[]                                                  Raw,
+                                                 String                                                  Label,
+                                                 out List<(String OID, Boolean Critical)>                Extensions,
+                                                 [NotNullWhen(false)] out String?                        ErrorResponse)
+        {
+
+            Extensions     = [];
+            ErrorResponse  = null;
+
+            List<(String OID, Boolean Critical)> read = [];
+
+            try
+            {
+
+                var tbs = Asn1Sequence.GetInstance(Asn1Sequence.GetInstance(Asn1Object.FromByteArray(Raw))[0]);
+
+                foreach (var element in tbs)
+                {
+
+                    if (element is not Asn1TaggedObject tagged || !tagged.HasContextTag(3))
+                        continue;
+
+                    foreach (var entry in Asn1Sequence.GetInstance(tagged.GetExplicitBaseObject()))
+                    {
+                        var extension = Asn1Sequence.GetInstance(entry);
+                        read.Add((DerObjectIdentifier.GetInstance(extension[0]).Id,
+                                  extension.Count == 3 && DerBoolean.GetInstance(extension[1]).IsTrue));
+                    }
+
+                }
+
+            }
+            catch
+            {
+                return true;
+            }
+
+            foreach (var group in read.GroupBy(extension => extension.OID))
+            {
+                if (group.Count() > 1)
+                {
+                    ErrorResponse = $"{Label} repeats the extension '{group.Key}'!";
+                    return false;
+                }
+            }
+
+            Extensions = read;
+            return true;
+
+        }
+
+        /// <summary>
+        /// Why the given certificate breaks the structural rules of SPECIFICATION.md 14.1, if it does: an X.509 v3 certificate,
+        /// of one signature algorithm inside and outside its TBSCertificate, marking only understood extensions critical.
+        /// </summary>
+        private static String? StructureProblemOf(X509Certificate                       Cert,
+                                                  List<(String OID, Boolean Critical)>  Extensions,
+                                                  String                                Label)
+        {
+
+            if (Cert.Version != 3)
+                return $"{Label} must be an X.509 v3 certificate!";
+
+            if (!Cert.CertificateStructure.SignatureAlgorithm.Equals(Cert.CertificateStructure.TbsCertificate.Signature))
+                return $"{Label} names another signature algorithm inside its TBSCertificate than outside!";
+
+            foreach (var (oid, critical) in Extensions)
+                if (critical && !UnderstoodCriticalExtensions.Contains(oid))
+                    return $"{Label} marks the extension '{oid}' critical, which a verifier does not evaluate!";
+
+            return null;
+
+        }
+
+        /// <summary>
+        /// Why the signature of the given certificate by the given issuer breaks the algorithm rules of SPECIFICATION.md 14.1,
+        /// if it does: a hash of SHA-256, SHA-384 or SHA-512 (or none, for EdDSA and ML-DSA), by a key of an accepted algorithm,
+        /// an RSA key of at least <see cref="MinRSAModulusBits"/> bits.
+        /// </summary>
+        private static String? SignatureAlgorithmProblemOf(X509Certificate       Child,
+                                                           X509Certificate       Issuer,
+                                                           IReadOnlySet<String>  Accepted,
+                                                           String                Label)
+        {
+
+            var signatureOID = Child.SigAlgOid;
+
+            if (signatureOID == RSASSAPSSOID)
+            {
+                try
+                {
+                    var parameters = RsassaPssParameters.GetInstance(Asn1Object.FromByteArray(Child.GetSigAlgParams()));
+                    var hash       = parameters.HashAlgorithm.Algorithm.Id;
+                    if (!SHA2HashOIDs.Contains(hash) ||
+                        parameters.MaskGenAlgorithm.Algorithm.Id != PkcsObjectIdentifiers.IdMgf1.Id ||
+                        AlgorithmIdentifier.GetInstance(parameters.MaskGenAlgorithm.Parameters).Algorithm.Id != hash)
+                        return $"{Label} is signed with RSASSA-PSS of a hash other than SHA-256, SHA-384 or SHA-512!";
+                }
+                catch
+                {
+                    return $"{Label} is signed with RSASSA-PSS of a hash other than SHA-256, SHA-384 or SHA-512!";
+                }
+            }
+            else if (!PermittedCertificateSignatureOIDs.Contains(signatureOID))
+                return $"{Label} is signed with the signature algorithm '{signatureOID}', which is not permitted!";
+
+            String? keyAlgorithm = null;
+            var     keyOID       = Issuer.SubjectPublicKeyInfo.Algorithm.Algorithm.Id;
+
+            if (keyOID == RSAEncryptionOID || keyOID == RSASSAPSSOID)
+            {
+
+                keyAlgorithm = RSA;
+
+                var bits = Issuer.GetPublicKey() is RsaKeyParameters rsaKey ? rsaKey.Modulus.BitLength : 0;
+                if (bits < MinRSAModulusBits)
+                    return $"{Label} is signed by an RSA key of {bits} bits, fewer than {MinRSAModulusBits}!";
+
+            }
+            else if (TryParseSPKIBytes(Issuer.SubjectPublicKeyInfo.GetDerEncoded(), out _, out _, out _, out _, out var algorithm, out _, out _))
+                keyAlgorithm = algorithm;
+
+            if (keyAlgorithm is null || !Accepted.Contains(keyAlgorithm))
+                return $"{Label} is signed by a key of the algorithm '{keyAlgorithm ?? keyOID}', which the verifier does not accept!";
+
+            return null;
+
         }
 
         private static Boolean IsIssuedAndSignedByCA(X509Certificate Child, X509Certificate Issuer)
@@ -1266,7 +1571,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// the requested measurement signer ("evse-meter", "station-meter" or "charging-station") of the given EVSE: of the
         /// given serial number, of the given @id where one is given, declaring the requested signatureMethod where one is
         /// given, and exactly one key of it, with its X.509 certificateChain validated at TrustContext.EvaluatedAt (and
-        /// anchored in TrustedCertificates where given). No other EVSE, source or meter is looked at, nor a key tried until
+        /// anchored in TrustedCertificates where given, its certificates signed by keys of AcceptedCertificateAlgorithms or
+        /// else DefaultAcceptedCertificateAlgorithms). No other EVSE, source or meter is looked at, nor a key tried until
         /// one verifies, nor a signing key of the CPO or the RNO taken instead.
         /// </summary>
         public static Boolean TryVerify(RoamingNetworkTrustContext                         TrustContext,
@@ -1282,7 +1588,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                         MeasurementKeySource                               MeterSource               = MeasurementKeySource.EVSEMeter,
                                         String?                                            SignatureMethod           = null,
                                         IEnumerable<String>?                               TrustedCertificates       = null,
-                                        Boolean                                            RequireCertificateChain   = false)
+                                        Boolean                                            RequireCertificateChain   = false,
+                                        IEnumerable<String>?                               AcceptedCertificateAlgorithms = null)
         {
 
             Binding  = null;
@@ -1479,7 +1786,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                        out ErrorResponse,
                                                        At:                      TrustContext.EvaluatedAt,
                                                        TrustedCertificates:     trustedCertList,
-                                                       RequireCertificateChain: RequireCertificateChain))
+                                                       RequireCertificateChain: RequireCertificateChain,
+                                                       AcceptedCertificateAlgorithms: AcceptedCertificateAlgorithms))
             {
                 return false;
             }

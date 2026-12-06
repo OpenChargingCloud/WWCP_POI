@@ -168,7 +168,11 @@ Specified and implemented generalized measurement-key binding and historical evi
   uncompressed `"spki-der"`), `Ed25519` / `Ed448` (`OKP`), and `ML-DSA-44/65/87` (`AKP`), plus strict DER X.509
   `certificateChain` verification, validity capping (`evidence.validUntil <= cert.notAfter`), local `trustedCertificates`
   anchoring (`certificateTrust`: `"none"` / `"chain-verified"` / `"ca-anchored"`), and 22 new golden vectors in
-  `poi-verifier.json` (`POIPrices/meter-key-vectors.json`).
+  `poi-verifier.json` (`POIPrices/meter-key-vectors.json`). The chain obeys fixed X.509 rules (14.1): at most 4
+  certificates, each once, X.509 v3 of one signature algorithm and single extensions, only understood extensions
+  critical, `pathLenConstraint` (of a caller-trusted issuing CA too), no CA as end-entity certificate, SHA-2 signatures by
+  keys of the verifier's `acceptedCertificateAlgorithms` (EC P-256/384/521 and brainpool r1, EdDSA, ML-DSA, RSA of at
+  least 2048 bits by default); revocation stays with the roaming network and the caller's `revocations` (14.2).
 
 ### 3.2 ✅ Promote QI-Digital Metrological Documents (`Example A14`) to a Specified Profile & `ChargyWebApp`-Ready Verifier (Done)
 Specified and implemented the formal QI-Digital metrological companion profile and offline/online bundle verifier in

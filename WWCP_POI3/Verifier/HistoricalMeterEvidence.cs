@@ -268,7 +268,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                  MeasurementKeySource                                   MeterSource               = MeasurementKeySource.EVSEMeter,
                                  String?                                                SignatureMethod           = null,
                                  IEnumerable<String>?                                   TrustedCertificates       = null,
-                                 Boolean                                                RequireCertificateChain   = false)
+                                 Boolean                                                RequireCertificateChain   = false,
+                                 IEnumerable<String>?                                   AcceptedCertificateAlgorithms = null)
         {
 
             (Verification, ErrorResponse) = Verify(Current,
@@ -282,7 +283,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                    MeterSource,
                                                    SignatureMethod,
                                                    TrustedCertificates,
-                                                   RequireCertificateChain);
+                                                   RequireCertificateChain,
+                                                   AcceptedCertificateAlgorithms);
 
             return Verification is not null;
 
@@ -303,7 +305,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                MeasurementKeySource           MeterSource,
                                                                String?                        SignatureMethod,
                                                                IEnumerable<String>?           TrustedCertificates,
-                                                               Boolean                        RequireCertificateChain)
+                                                               Boolean                        RequireCertificateChain,
+                                                               IEnumerable<String>?           AcceptedCertificateAlgorithms)
         {
 
             static (HistoricalMeterVerification?, String?) Failed(String? Error)
@@ -356,7 +359,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                            MeterSource:             MeterSource,
                                                            SignatureMethod:         SignatureMethod,
                                                            TrustedCertificates:     TrustedCertificates,
-                                                           RequireCertificateChain: RequireCertificateChain) ||
+                                                           RequireCertificateChain: RequireCertificateChain,
+                                                           AcceptedCertificateAlgorithms: AcceptedCertificateAlgorithms) ||
                         !proof.TryVerify(context, out var verification, out error) ||
                         !RoamingNetworkOperatorTrust.TryCreate(context, operatorJSON!, out var trust, out error))
                     {

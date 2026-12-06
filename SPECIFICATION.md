@@ -2696,7 +2696,7 @@ session prices (14.4, 14.5), independent pre-start price publication receipts (1
 ### 14.1 Meter-key binding
 
 Given a current `TrustContext` (13.1), a `ChargingStationProof` (8.4) and a request
-`{ evseId, meterSerialNumber, meterId?, keyId?, keyFormat, meterSource?, signatureMethod?, trustedCertificates?, requireCertificateChain? }`,
+`{ evseId, meterSerialNumber, meterId?, keyId?, keyFormat, meterSource?, signatureMethod?, trustedCertificates?, requireCertificateChain?, acceptedCertificateAlgorithms? }`,
 a verifier binds a single measurement public key to the EVSE without searching unrelated meters, falling back across
 meter sources or party keys, or trying keys until a signature verifies:
 
@@ -2753,17 +2753,43 @@ meter sources or party keys, or trying keys until a signature verifies:
     `"sha256-cose-key-thumbprint"`).
   Any malformed encoding, hybrid/infinity/off-curve point or `@id` mismatch is refused as `invalid-key`.
 - **X.509 `certificateChain` and optional CA anchoring:** when `certificateChain` is present on the selected key, it
-  MUST be a non-empty array of canonical Base64 strings of strict DER X.509 certificates, `certificateChain[0]` MUST
-  carry the exact public key of `key` and allow `digitalSignature` (when `keyUsage` is present), every certificate MUST
-  satisfy `notBefore` ≤ `context.evaluatedAt` ≤ `notAfter`, and each `certificateChain[i]` (`i < length - 1`) MUST name
-  `certificateChain[i + 1]` as its issuer (RFC 5280 DN equivalence) and verify under `certificateChain[i + 1]`, which
-  MUST be a CA (`basicConstraints.cA == true`, `keyCertSign` allowed when `keyUsage` is present; `invalid-key`
-  otherwise). When `trustedCertificates` (caller-pinned Base64 DER X.509 certificates) is non-empty or
+  MUST be a non-empty array of at most **4** canonical Base64 strings of strict DER X.509 certificates, none of them
+  given twice (by the SHA-256 of its DER), `certificateChain[0]` MUST carry the exact public key of `key` and allow
+  `digitalSignature` (when `keyUsage` is present), every certificate MUST satisfy `notBefore` ≤ `context.evaluatedAt`
+  ≤ `notAfter`, and each `certificateChain[i]` (`i < length - 1`) MUST name `certificateChain[i + 1]` as its issuer
+  (RFC 5280 DN equivalence) and verify under `certificateChain[i + 1]`, which MUST be a CA
+  (`basicConstraints.cA == true`, `keyCertSign` allowed when `keyUsage` is present; `invalid-key` otherwise).
+  **Certificate rules** - every certificate of `certificateChain` MUST (`invalid-key` otherwise):
+  - be an X.509 **v3** certificate whose `TBSCertificate.signature` equals its outer `signatureAlgorithm`, and name
+    each extension at most once;
+  - mark no extension critical but `basicConstraints`, `keyUsage`, `extendedKeyUsage`, `subjectAltName`,
+    `subjectKeyIdentifier` and `authorityKeyIdentifier`: a verifier evaluates no other extension, so a critical
+    `nameConstraints`, `policyConstraints`, `inhibitAnyPolicy`, `certificatePolicies` or any other is refused;
+  - as a CA certificate `certificateChain[j]` (`j ≥ 1`) of `pathLenConstraint` `p`, have at most `p` certificates
+    among `certificateChain[1..j-1]` that are not self-issued (issuer equal to subject; RFC 5280 6.1.4);
+  - as `certificateChain[0]`, not be a CA (`basicConstraints.cA == true` is refused), and hold `anyExtendedKeyUsage`
+    (`2.5.29.37.0`) in an `extendedKeyUsage` it marks critical, there being no key purpose for signing measurements; a
+    non-critical `extendedKeyUsage` is not evaluated.
+  **Algorithm rules** - each certificate signature verified, of `certificateChain[i]` by `certificateChain[i + 1]` and of
+  `certificateChain[last]` by an issuing certificate of `trustedCertificates`, MUST be `ecdsa-with-SHA256/384/512`,
+  `sha256/384/512WithRSAEncryption`, `RSASSA-PSS` of SHA-256, SHA-384 or SHA-512 with MGF1 of the same hash, `Ed25519`,
+  `Ed448` or `ML-DSA-44/65/87`, made by a key whose algorithm is in `acceptedCertificateAlgorithms`, an RSA key of at
+  least 2048 bits (`untrusted-certificate` otherwise). Key algorithms are named as for measurement keys above, `RSA` for
+  an `rsaEncryption` or `RSASSA-PSS` key; `acceptedCertificateAlgorithms` is by default `ECDSA-secp256r1`,
+  `ECDSA-secp384r1`, `ECDSA-secp521r1`, `ECDSA-brainpoolP256r1`, `ECDSA-brainpoolP384r1`, `ECDSA-brainpoolP512r1`,
+  `EdDSA-Ed25519`, `EdDSA-Ed448`, `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` and `RSA`. These rules bind the keys signing
+  certificates only; the measurement key itself keeps the algorithms above, the metrology curves included.
+  **Anchoring** - when `trustedCertificates` (caller-pinned Base64 DER X.509 certificates) is non-empty or
   `requireCertificateChain` is `true`, a key without `certificateChain` is refused as `untrusted-certificate`; when
   `trustedCertificates` is non-empty, `certificateChain[last]` MUST equal a certificate in `trustedCertificates` valid
-  at `context.evaluatedAt` or be issued and signed by a valid CA certificate in `trustedCertificates`
-  (`untrusted-certificate` otherwise; `certificateTrust`: `"ca-anchored"`, `"chain-verified"` or `"none"`).
-  `evidence.validUntil` is capped by `min(notAfter)` across all verified chain and matched issuer certificates.
+  at `context.evaluatedAt`, which is pinned and whose own signature is not verified, or be issued and signed by a valid
+  CA certificate in `trustedCertificates`, which MUST satisfy the v3, single-extension and critical-extension rules
+  above and whose `pathLenConstraint` MUST allow the certificates among `certificateChain[1..last]` that are not
+  self-issued (`untrusted-certificate` otherwise; `certificateTrust`: `"ca-anchored"`, `"chain-verified"` or
+  `"none"`). `evidence.validUntil` is capped by `min(notAfter)` across all verified chain and matched issuer
+  certificates. Revocation lists and OCSP are not consulted, a verifier working offline: a measurement key or
+  certificate is withdrawn by removing it from its meter or station in the roaming network, or, for historical
+  evidence, by a caller's `revocations` entry for its `@id`, `canonicalId` or certificate thumbprint (14.2).
 - **Normalized key:** for COSE-representable keys, the canonical public `COSE_Key` of the minimal public parameters
   alone (`EC2` curve + coordinates, `OKP` curve + `x`, `AKP` algorithm + `pub`), as Base64 deterministic CBOR
   (`encodings: ["COSE_Key", "CBOR", "base64"]`), with `canonicalId` its lowercase hex RFC 9679 SHA-256 thumbprint
@@ -2818,7 +2844,7 @@ current `TrustContext` or `HistoricalTrustContext` (`current`), a `checkpoint` (
 - For each measurement timestamp `t`, a version matches when its `chargingStationProof` verifies under the
   historical operator context at `t` (13.2), binds the meter key at `t` (14.1, including `meterSource`,
   `signatureMethod`, `certificateChain` temporal validity at `t` and any caller `trustedCertificates` /
-  `requireCertificateChain`), still reaches `context.requiredConsensus` after excluding attestations whose signing key
+  `requireCertificateChain` / `acceptedCertificateAlgorithms`), still reaches `context.requiredConsensus` after excluding attestations whose signing key
   or certifying identity key was compromised at `attestation.signedAt`, and none of `key.id`, `key.canonicalId` or
   `key.certificateThumbprints` is compromised at `t`.
 - Verification MUST fail if no version matches `t`, or if matching versions bind more than one

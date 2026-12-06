@@ -483,6 +483,12 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                                                               TrustedCertificates: [ otherCABase64 ]), Is.False);
                 Assert.That(untrustedProblem, Is.EqualTo(MeasurementKeyProblem.UntrustedCertificate));
 
+                // The P-384 root signing the leaf, when the verifier accepts only P-256 keys signing certificates
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out _, out var notAcceptedProblem, out err,
+                                                              TrustedCertificates: [ caBase64 ], AcceptedCertificateAlgorithms: [ "ECDSA-secp256r1" ]), Is.False);
+                Assert.That(notAcceptedProblem, Is.EqualTo(MeasurementKeyProblem.UntrustedCertificate));
+                Assert.That(err,                Is.EqualTo("The certificate 1 of the measurement public key is signed by a key of the algorithm 'ECDSA-secp384r1', which the verifier does not accept!"));
+
                 // Original proof without certificateChain refused when RequireCertificateChain or TrustedCertificates supplied
                 Assert.That(VerifiedMeterKeyBinding.TryVerify(context, proof, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out _, out var missingChainProblem, out _,
                                                               RequireCertificateChain: true), Is.False);
