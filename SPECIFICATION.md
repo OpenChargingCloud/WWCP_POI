@@ -3475,17 +3475,25 @@ recovery ceremony**:
      `newOperator` MUST carry a valid `keyStatement` signed by at least `newAnchor.minConsensus` holders of `newAnchor`.
   2. When the full `Checkpoint` object of `anchorCheckpoint` is supplied (mandatory unless pre-verified), its `@id`,
      `epoch == abandonedEpoch`, `sequence`, `commitId`, `revision` and `eTags` MUST match `anchorCheckpoint`, AND it
-     MUST carry valid witness signatures of at least `requiredAnchorWitnesses` (default `2`) distinct locally trusted
-     witnesses (`policy.witnesses`), proving that the pre-loss history up to `anchorCheckpoint` was independently
-     witnessed and cannot be rolled back.
+     MUST carry valid `roamingNetworkOperator` signatures of at least `minConsensus` distinct holders of the pre-loss
+     `TrustAnchor`, by signing keys that `anchorVersion` (point 3) certifies for their identity keys (8.6), valid at
+     their `signedAt` and for signing as a party, AND valid witness signatures of at least `requiredAnchorWitnesses`
+     (default `2`) distinct locally trusted witnesses (`policy.witnesses`): the operator carried the anchor before the
+     loss, and independent witnesses confirmed that the pre-loss history up to `anchorCheckpoint` cannot be rolled
+     back. Witnesses alone cannot make an anchor.
   3. `recoveryGenesis` MUST be a valid genesis `Commit` of `newEpoch` (`revision == 0`, `epoch == newEpoch.epoch`,
-     `profiles == newEpoch.profiles`). When the pre-loss `anchorVersion` (`RoamingNetwork` of `anchorCheckpoint`) and
-     post-recovery `recoveryVersion` (`RoamingNetwork` of `recoveryGenesis`) are supplied, `anchorVersion` MUST match
+     `profiles == newEpoch.profiles`). The pre-loss `anchorVersion` (`RoamingNetwork` of `anchorCheckpoint`) and the
+     post-recovery `recoveryVersion` (`RoamingNetwork` of `recoveryGenesis`) MUST be supplied, `anchorVersion` MUST match
      `anchorCheckpoint.eTags`, `recoveryVersion` MUST match `recoveryGenesis.eTags`, and `recoveryVersion` MUST differ
      from `anchorVersion` **only** in `operator` (`identityKeys`, `keyStatement`, `signingKeyCertificates`,
      `minConsensus`, `lastChange`) and root `lastChange` — every CPO, pool, station, EVSE, tariff, manufacturer and
      certificate of the network MUST remain byte-for-byte identical, preventing a recovery ceremony from tampering with
-     network infrastructure or historical metering keys!
+     network infrastructure or historical metering keys! `recoveryGenesis` MUST carry `roamingNetworkOperator`
+     signatures of at least `newAnchor.minConsensus` distinct holders of `newAnchor`, by signing keys that
+     `newOperator.signingKeyCertificates` certifies for their identity keys, valid at their `signedAt` and for signing
+     as a party, in algorithms `newEpoch` accepts: its holders confirm the content the new epoch starts with, not only
+     their keys. A verifier MUST refuse the recovery when any `roamingNetworkOperator` signature of `recoveryGenesis` is
+     not such a one; signatures of it in other roles are judged where the commit is taken (5.4).
   4. Let `content` be the `epochRecovery/v1` object without `survivingHolderSignatures` and `witnessSignatures` (with
      `@context`). Each entry in `survivingHolderSignatures` signs `canonicalJSON({ ...content, "algorithm", "keyId",
      "role": "survivingHolder" })` with a distinct identity key from the verifier's pre-loss `TrustAnchor` /
@@ -3503,6 +3511,9 @@ recovery ceremony**:
      of the epoch are. Surviving holders whose identity keys use an algorithm the new epoch does not accept leave
      their signatures out: the recovery then relies on its witnesses (`allowZeroSurvivingHolders`), or the new epoch
      accepts that algorithm as well.
+     Without surviving holders, the witnesses alone decide who the holders of the new epoch are: the old operator
+     consents to nothing. A verifier trusts a recovery only as far as it trusts these witnesses, and pins `newAnchor`
+     only after review (point 5).
   5. **Review-before-trust output:** `verifyEpochRecovery` / `EpochRecovery.TryVerify` NEVER mutates local trust
      automatically; it returns a `VerifiedEpochRecovery` proposal (`recoveryDigest`, `newPolicyId`, `newAnchor`,
      `signedBySurvivingHolders`, `signedByWitnesses`, `contentPreserved`) that preserves all historical verification up

@@ -58,7 +58,10 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
 
         private sealed record Scenario(RoamingNetworkTrustAnchor    Anchor,
                                        RoamingNetworkCheckpoint     AnchorCheckpoint,
+                                       RoamingNetwork               AnchorNetwork,
                                        RoamingNetwork               RecoveryNetwork,
+                                       Signer                       NewAlpha,
+                                       Signer                       NewGamma,
                                        RoamingNetworkTrustAnchor    NewAnchor,
                                        IReadOnlyList<POIPublicKey>  OldIdentityKeys,
                                        Signer                       Alpha,
@@ -79,12 +82,12 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             return (priv, POIPublicKey.From(priv, Holder: Holder, Usages: Usages, NotAfter: T0.AddYears(1)));
         }
 
-        private static (AsymmetricKeyParameter Priv, POIPublicKey Pub) MLDsaKey(Byte SeedByte)
+        private static (AsymmetricKeyParameter Priv, POIPublicKey Pub) MLDsaKey(Byte SeedByte, String? Holder = null, String[]? Usages = null)
         {
             var seed = new Byte[32];
             Array.Fill(seed, SeedByte);
             var priv = MLDsaPrivateKeyParameters.FromSeed(COSEAlgorithm.MLDsa65.MLDsaParameterSet!, seed);
-            return (priv, POIPublicKey.From(priv, NotAfter: T0.AddYears(1)));
+            return (priv, POIPublicKey.From(priv, Holder: Holder, Usages: Usages, NotAfter: T0.AddYears(1)));
         }
 
         #endregion
@@ -94,9 +97,10 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
         /// <summary>
         /// Epoch 1 of a network whose operator Alpha and Beta hold Ed25519 identity keys, checkpointed and witnessed by
         /// WITNESS-1 and WITNESS-2 with Ed25519 keys; each witness holds an ML-DSA-65 key as well. Beta's key is lost, the
-        /// recovery hands the operator over to Alpha and Gamma.
+        /// recovery hands the operator over to Alpha and Gamma, whose new signing keys are ML-DSA-65 ones. The anchor
+        /// checkpoint is signed by both holders of the operator, or by Alpha alone.
         /// </summary>
-        private static Scenario NewScenario()
+        private static Scenario NewScenario(Boolean AnchorSignedByBothHolders = true)
         {
 
             var (alphaIdPriv, alphaIdPub) = EdKey(0x51, Holder: "Alpha");
@@ -148,14 +152,17 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             var history = RoamingNetworkHistory.Start(network!);
             history.AttestationValidity = TimeSpan.FromHours(2);
             history.AttestationSigners  = [ rnoSignerA, rnoSignerB ];
-            history.CheckpointSigners   = [ rnoSignerA, rnoSignerB, witSigner1, witSigner2 ];
+            history.CheckpointSigners   = AnchorSignedByBothHolders
+                                              ? [ rnoSignerA, rnoSignerB, witSigner1, witSigner2 ]
+                                              : [ rnoSignerA,             witSigner1, witSigner2 ];
             Assert.That(history.TryAttest(out _, out var attErr, T0.AddMinutes(1)), Is.True, attErr);
             Assert.That(history.TryMakeCheckpoint(out var checkpoint, out var cpErr, CreatedAt: T0.AddMinutes(2)), Is.True, cpErr);
 
             // The operator after the recovery: Alpha and Gamma.
             var (newAIdPriv, newAIdPub)  = EdKey(0x61, Holder: "Alpha");
             var (newGIdPriv, newGIdPub)  = EdKey(0x62, Holder: "Gamma");
-            var (_,          newGSigPub) = EdKey(0x63, Holder: "Gamma", Usages: [ POIKeyUsages.Party ]);
+            var (newASigPriv, newASigPub) = MLDsaKey(0x64, Holder: "Alpha", Usages: [ POIKeyUsages.Party ]);
+            var (newGSigPriv, newGSigPub) = MLDsaKey(0x63, Holder: "Gamma", Usages: [ POIKeyUsages.Party ]);
             var newOrderedIds = new[] { newAIdPub, newGIdPub }.OrderBy(k => k.Id, StringComparer.Ordinal).ToArray();
 
             var newKs = RoamingNetworkKeyStatement.Create(
@@ -165,7 +172,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
                             SignedAt, T0.AddDays(30));
 
             var newCerts = new[] {
-                               RoamingNetworkSigningKeyCertificate.Create(newAIdPriv, COSEAlgorithm.Ed25519, rnoId, aSignPub,   SignedAt),
+                               RoamingNetworkSigningKeyCertificate.Create(newAIdPriv, COSEAlgorithm.Ed25519, rnoId, newASigPub, SignedAt),
                                RoamingNetworkSigningKeyCertificate.Create(newGIdPriv, COSEAlgorithm.Ed25519, rnoId, newGSigPub, SignedAt)
                            }.OrderBy(c => c.SigningKey.Id, StringComparer.Ordinal).ToArray();
 
@@ -185,7 +192,10 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             return new Scenario(
                        anchor,
                        checkpoint!,
+                       network!,
                        recNetwork!,
+                       new Signer(rnoStr, newASigPriv, newASigPub, COSEAlgorithm.MLDsa65),
+                       new Signer(rnoStr, newGSigPriv, newGSigPub, COSEAlgorithm.MLDsa65),
                        newAnchor,
                        orderedIds,
                        new Signer(alphaIdPub.Id, alphaIdPriv, alphaIdPub, COSEAlgorithm.Ed25519),
@@ -203,16 +213,21 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
 
         /// <summary>
         /// The recovery of the scenario into epoch 2 accepting the given signature algorithms, signed by the given
-        /// surviving holders (their Id being their key) and witnesses.
+        /// surviving holders (their Id being their key) and witnesses, its genesis by the given new holders, by both
+        /// unless given.
         /// </summary>
         private static EpochRecovery Recovery(Scenario         Scenario,
                                               String[]         EpochAlgorithms,
                                               IList<Signer>    Holders,
-                                              IList<Signer>    Witnesses)
+                                              IList<Signer>    Witnesses,
+                                              IList<Signer>?   GenesisSigners   = null)
         {
 
             var epoch2   = new RoamingNetworkEpoch(2, new RoamingNetworkEpochProfiles(ETagHashAlgorithm.SHA512, EpochAlgorithms));
             var genesis  = RoamingNetworkCommit.Genesis(Scenario.RecoveryNetwork, epoch2);
+
+            foreach (var signer in GenesisSigners ?? [ Scenario.NewAlpha, Scenario.NewGamma ])
+                genesis = genesis.Sign(signer.PrivateKey, signer.PublicKey.Id, signer.Algorithm, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, signer.Id, SignedAt);
             var cp       = Scenario.AnchorCheckpoint;
             var anchorNa = Scenario.NewAnchor.ToJSON();
             anchorNa.Remove("@context");
@@ -279,6 +294,23 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
                     AllowZeroSurvivingHolders: NoSurvivingHolders,
                     At:                        T0.AddMinutes(15));
 
+        /// <summary>
+        /// Verify the given recovery of the scenario, with the versions of its anchor checkpoint and of its genesis.
+        /// </summary>
+        private static Boolean Verify(EpochRecovery                                   Recovery,
+                                      Scenario                                        Scenario,
+                                      EpochRecoveryPolicy                             Policy,
+                                      out VerifiedEpochRecovery?                      Verified,
+                                      out String?                                     ErrorResponse)
+
+            => Recovery.TryVerify(Scenario.Anchor,
+                                  Scenario.AnchorCheckpoint,
+                                  Policy,
+                                  out Verified,
+                                  out ErrorResponse,
+                                  AnchorVersionJSON:    Scenario.AnchorNetwork.  ToJSON(),
+                                  RecoveryVersionJSON:  Scenario.RecoveryNetwork.ToJSON());
+
         #endregion
 
 
@@ -289,7 +321,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             var scenario = NewScenario();
             var recovery = Recovery(scenario, PostQuantumOnly, [ scenario.Alpha ], [ scenario.PQWitness1, scenario.PQWitness2 ]);
 
-            Assert.That(recovery.TryVerify(scenario.Anchor, scenario.AnchorCheckpoint, Policy(scenario), out var verified, out var error), Is.False);
+            Assert.That(Verify(recovery, scenario, Policy(scenario), out var verified, out var error), Is.False);
             Assert.That(verified, Is.Null);
             Assert.That(error,    Is.EqualTo("Surviving holder signature algorithm 'Ed25519' is not permitted by newEpoch!"));
 
@@ -302,7 +334,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             var scenario = NewScenario();
             var recovery = Recovery(scenario, PostQuantumOnly, [], [ scenario.PQWitness1, scenario.Witness2 ]);
 
-            Assert.That(recovery.TryVerify(scenario.Anchor, scenario.AnchorCheckpoint, Policy(scenario, NoSurvivingHolders: true), out var verified, out var error), Is.False);
+            Assert.That(Verify(recovery, scenario, Policy(scenario, NoSurvivingHolders: true), out var verified, out var error), Is.False);
             Assert.That(verified, Is.Null);
             Assert.That(error,    Is.EqualTo("Recovery witness signature algorithm 'Ed25519' is not permitted by newEpoch!"));
 
@@ -326,7 +358,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
                                       new Signer("WITNESS-9", unknownWitPriv, unknownWitPub, COSEAlgorithm.Ed25519),
                                       scenario.Witness2 with { At = SignedAt.AddMinutes(-1) } ]);
 
-            Assert.That(recovery.TryVerify(scenario.Anchor, scenario.AnchorCheckpoint, Policy(scenario, NoSurvivingHolders: true), out var verified, out var error), Is.True, error);
+            Assert.That(Verify(recovery, scenario, Policy(scenario, NoSurvivingHolders: true), out var verified, out var error), Is.True, error);
             Assert.That(verified!.SignedBySurvivingHolderIndices, Is.Empty);
             Assert.That(verified. SignedByWitnesses,              Is.EqualTo(new[] { "WITNESS-1", "WITNESS-2" }));
 
@@ -339,11 +371,104 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             var scenario = NewScenario();
             var recovery = Recovery(scenario, [ "Ed25519", "ML-DSA-65" ], [ scenario.Alpha ], [ scenario.Witness1, scenario.PQWitness2 ]);
 
-            Assert.That(recovery.TryVerify(scenario.Anchor, scenario.AnchorCheckpoint, Policy(scenario), out var verified, out var error), Is.True, error);
+            Assert.That(Verify(recovery, scenario, Policy(scenario), out var verified, out var error), Is.True, error);
             Assert.That(verified!.SignedBySurvivingHolderIndices, Has.Length.EqualTo(1));
             Assert.That(verified. SignedByWitnesses,              Is.EqualTo(new[] { "WITNESS-1", "WITNESS-2" }));
 
         }
+
+
+        #region The operator's quorum at the anchor checkpoint and at the recovery genesis (SPECIFICATION.md 14.14, invariants 2 and 3)
+
+        [Test]
+        public void A_recovery_without_the_versions_of_its_anchor_and_its_genesis_is_refused()
+        {
+
+            var scenario = NewScenario();
+            var recovery = Recovery(scenario, [ "Ed25519", "ML-DSA-65" ], [ scenario.Alpha ], [ scenario.Witness1, scenario.Witness2 ]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(recovery.TryVerify(scenario.Anchor, scenario.AnchorCheckpoint, Policy(scenario), out var verified, out var error),  Is.False);
+                Assert.That(verified,  Is.Null);
+                Assert.That(error,     Is.EqualTo("Epoch recovery requires both anchorVersion and recoveryVersion!"));
+                Assert.That(recovery.TryVerify(scenario.Anchor, scenario.AnchorCheckpoint, Policy(scenario), out _, out error, AnchorVersionJSON: scenario.AnchorNetwork.ToJSON()),  Is.False);
+                Assert.That(error,     Is.EqualTo("Epoch recovery requires both anchorVersion and recoveryVersion!"));
+            }
+
+        }
+
+        [Test]
+        public void An_anchor_checkpoint_without_the_quorum_of_the_operator_is_refused_however_witnessed()
+        {
+
+            // Witnessed by both witnesses, but signed by Alpha alone of the two holders the operator asks for.
+            var scenario = NewScenario(AnchorSignedByBothHolders: false);
+            var recovery = Recovery(scenario, [ "Ed25519", "ML-DSA-65" ], [ scenario.Alpha ], [ scenario.Witness1, scenario.Witness2 ]);
+
+            Assert.That(Verify(recovery, scenario, Policy(scenario), out var verified, out var error), Is.False);
+            Assert.That(verified, Is.Null);
+            Assert.That(error,    Is.EqualTo("Anchor checkpoint carries roamingNetworkOperator signatures of 1 holder(s) of the pre-loss trust anchor, requiring 2!"));
+
+        }
+
+        [Test]
+        public void A_recovery_genesis_without_the_quorum_of_the_new_anchor_is_refused()
+        {
+
+            var scenario = NewScenario();
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                foreach (var signers in new Signer[][] { [], [ scenario.NewGamma ] })
+                {
+                    var recovery = Recovery(scenario, [ "Ed25519", "ML-DSA-65" ], [ scenario.Alpha ], [ scenario.Witness1, scenario.Witness2 ], signers);
+
+                    Assert.That(Verify(recovery, scenario, Policy(scenario), out var verified, out var error), Is.False);
+                    Assert.That(verified, Is.Null);
+                    Assert.That(error,    Is.EqualTo($"Recovery genesis carries roamingNetworkOperator signatures of {signers.Length} holder(s) of newAnchor, requiring 2!"));
+                }
+
+            }
+
+        }
+
+        [Test]
+        public void An_invalid_operator_signature_of_the_recovery_genesis_refuses_the_recovery()
+        {
+
+            var scenario = NewScenario();
+            var (strangerPriv, strangerPub) = MLDsaKey(0x73, Holder: "Alpha", Usages: [ POIKeyUsages.Party ]);
+
+            // Both new holders, and a key the new operator does not certify.
+            var recovery = Recovery(scenario,
+                                    [ "Ed25519", "ML-DSA-65" ],
+                                    [ scenario.Alpha ],
+                                    [ scenario.Witness1, scenario.Witness2 ],
+                                    [ scenario.NewAlpha, scenario.NewGamma, new Signer("DE*RNO", strangerPriv, strangerPub, COSEAlgorithm.MLDsa65) ]);
+
+            Assert.That(Verify(recovery, scenario, Policy(scenario), out var verified, out var error), Is.False);
+            Assert.That(verified, Is.Null);
+            Assert.That(error,    Is.EqualTo($"Invalid roamingNetworkOperator signature of the recovery genesis by '{strangerPub.Id}': its key '{strangerPub.Id}' is not certified by the operator!"));
+
+        }
+
+        [Test]
+        public void A_recovery_genesis_signed_in_an_algorithm_the_new_epoch_does_not_accept_refuses_the_recovery()
+        {
+
+            var scenario = NewScenario();
+            var recovery = Recovery(scenario, [ "Ed25519" ], [ scenario.Alpha ], [ scenario.Witness1, scenario.Witness2 ]);
+
+            Assert.That(Verify(recovery, scenario, Policy(scenario), out var verified, out var error), Is.False);
+            Assert.That(verified, Is.Null);
+            Assert.That(error,    Does.StartWith("Invalid roamingNetworkOperator signature of the recovery genesis by '").
+                                  And.EndWith("': its algorithm 'ML-DSA-65' is not permitted by newEpoch!"));
+
+        }
+
+        #endregion
 
     }
 

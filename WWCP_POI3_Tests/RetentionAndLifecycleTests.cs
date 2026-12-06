@@ -363,7 +363,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             // 3. Emergency EpochRecovery when Beta loses its identity key (1 surviving holder + 2 independent witnesses)!
             var (newAIdPriv,   newAIdPub)   = EdKey(0x41, Holder: "Alpha");
             var (newGIdPriv,   newGIdPub)   = EdKey(0x42, Holder: "Gamma");
-            var (_,            newGSigPub)  = EdKey(0x43, Holder: "Gamma", Usages: [ POIKeyUsages.Party ]);
+            var (newGSigPriv,  newGSigPub)  = EdKey(0x43, Holder: "Gamma", Usages: [ POIKeyUsages.Party ]);
             var newOrderedIds = new[] { newAIdPub, newGIdPub }.OrderBy(k => k.Id, StringComparer.Ordinal).ToArray();
 
             var newKs = RoamingNetworkKeyStatement.Create(
@@ -392,7 +392,10 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             Assert.That(RoamingNetwork.TryParse(recNetJson, out var recNetwork, out var recNetErr), Is.True, recNetErr);
 
             var ep2        = new RoamingNetworkEpoch(2, new RoamingNetworkEpochProfiles(ETagHashAlgorithm.SHA512, [ "Ed25519", "ML-DSA-65" ]));
-            var recGenesis = RoamingNetworkCommit.Genesis(recNetwork!, ep2);
+            // Its new holders, Alpha and Gamma, confirm the content the new epoch starts with.
+            var recGenesis = RoamingNetworkCommit.Genesis(recNetwork!, ep2).
+                                 Sign(pqSignPriv,  pqSignPub.Id,  COSEAlgorithm.MLDsa65, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, rnoStr, T0.AddMinutes(12)).
+                                 Sign(newGSigPriv, newGSigPub.Id, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, rnoStr, T0.AddMinutes(12));
 
             var recContent = new JObject(
                 new JProperty("@context",         EpochRecovery.JSONLDContext),

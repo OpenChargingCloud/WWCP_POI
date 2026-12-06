@@ -562,18 +562,27 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            // 2. Verify optional AnchorVersionJSON & RecoveryVersionJSON preserve all non-RNO infrastructure byte-for-byte!
+            // 2. Verify AnchorVersionJSON & RecoveryVersionJSON, both required, preserve all non-RNO infrastructure byte-for-byte!
             var contentPreserved = false;
-            if (AnchorVersionJSON is not null || RecoveryVersionJSON is not null)
+            RoamingNetwork? anchorVersion   = null;
+            RoamingNetwork? recoveryVersion = null;
             {
-                if (AnchorVersionJSON is null || RecoveryVersionJSON is null ||
-                    !RoamingNetwork.TryParse(AnchorVersionJSON,   out var anchorRn,   out ErrorResponse) ||
+                if (AnchorVersionJSON is null || RecoveryVersionJSON is null)
+                {
+                    ErrorResponse = "Epoch recovery requires both anchorVersion and recoveryVersion!";
+                    return false;
+                }
+
+                if (!RoamingNetwork.TryParse(AnchorVersionJSON,   out var anchorRn,   out ErrorResponse) ||
                     !RoamingNetwork.TryParse(RecoveryVersionJSON, out var recoveryRn, out ErrorResponse) ||
                     anchorRn is null || recoveryRn is null)
                 {
-                    ErrorResponse ??= "Both anchorVersion and recoveryVersion are required when verifying infrastructure preservation!";
+                    ErrorResponse ??= "Invalid anchorVersion or recoveryVersion of the epoch recovery!";
                     return false;
                 }
+
+                anchorVersion   = anchorRn;
+                recoveryVersion = recoveryRn;
 
                 if (!anchorRn.MatchesCommitETags(AnchorCheckpoint.ETags))
                 {
@@ -604,6 +613,43 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
 
                 contentPreserved = true;
+            }
+
+            // 2a. The anchor checkpoint carries the quorum of the operator of the pre-loss trust anchor: the operator
+            //     carried it before the loss, independent witnesses confirmed it (SPECIFICATION.md 14.14, invariant 2).
+            var anchorHolders = OperatorHoldersSigning(anchorVersion.Operator,
+                                                       OldAnchor,
+                                                       AnchorCheckpointObject.Signatures,
+                                                       (signature, key) => AnchorCheckpointObject.VerifySignature(signature, key.Key, key.Id, out _),
+                                                       null,
+                                                       out _);
+
+            if (anchorHolders!.Count < OldAnchor.MinConsensus)
+            {
+                ErrorResponse = $"Anchor checkpoint carries roamingNetworkOperator signatures of {anchorHolders.Count} holder(s) of the pre-loss trust anchor, requiring {OldAnchor.MinConsensus}!";
+                return false;
+            }
+
+            // 2b. The recovery genesis carries the quorum of newAnchor: its holders confirm the content the new epoch
+            //     starts with, not only their keys; every roamingNetworkOperator signature of it must be valid, in an
+            //     algorithm newEpoch accepts (SPECIFICATION.md 14.14, invariant 3).
+            var genesisHolders = OperatorHoldersSigning(recoveryVersion.Operator,
+                                                        NewAnchor,
+                                                        RecoveryGenesis.Signatures,
+                                                        (signature, key) => RecoveryGenesis.VerifySignature(signature, key.Key, key.Id, out _),
+                                                        NewEpoch.Profiles.AllowsSignatureAlgorithm,
+                                                        out var genesisError);
+
+            if (genesisHolders is null)
+            {
+                ErrorResponse = genesisError;
+                return false;
+            }
+
+            if (genesisHolders.Count < NewAnchor.MinConsensus)
+            {
+                ErrorResponse = $"Recovery genesis carries roamingNetworkOperator signatures of {genesisHolders.Count} holder(s) of newAnchor, requiring {NewAnchor.MinConsensus}!";
+                return false;
             }
 
             // 3. Verify surviving pre-loss holder signatures
@@ -706,6 +752,70 @@ namespace cloud.charging.open.protocols.WWCP.POI
             );
             ErrorResponse = null;
             return true;
+
+        }
+
+        /// <summary>
+        /// The holders of the given trust anchor whose roamingNetworkOperator signatures among the given ones count: by a
+        /// signing key the given operator certifies for an identity key the anchor names, valid at its signedAt, for signing
+        /// as a party, verifying, each holder once. Strict where a list of allowed algorithms is given: then every
+        /// roamingNetworkOperator signature must count, and null with the reason is returned for the first one that does not.
+        /// </summary>
+        private static HashSet<Int32>? OperatorHoldersSigning(RoamingNetworkOperator?                                    Operator,
+                                                              RoamingNetworkTrustAnchor                                  Anchor,
+                                                              IEnumerable<RoamingNetworkCommitSignature>                Signatures,
+                                                              Func<RoamingNetworkCommitSignature, POIPublicKey, Boolean>  Verifies,
+                                                              Func<String, Boolean>?                                     Allowed,
+                                                              out String?                                                ErrorResponse)
+        {
+
+            ErrorResponse = null;
+
+            var holderIndexByKey = new Dictionary<String, Int32>(StringComparer.Ordinal);
+            for (var index = 0; index < Anchor.Holders.Count; index++)
+                foreach (var keyId in Anchor.Holders[index])
+                    holderIndexByKey[keyId] = index;
+
+            var holders = new HashSet<Int32>();
+
+            foreach (var signature in Signatures)
+            {
+
+                if (signature.Role != RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator)
+                    continue;
+
+                String? why = null;
+
+                if (Operator?.SigningKeyCertificates.FirstOrDefault(certificate => certificate.SigningKey.Id == signature.KeyId) is not RoamingNetworkSigningKeyCertificate certificate)
+                    why = $"its key '{signature.KeyId}' is not certified by the operator";
+
+                else if (!certificate.TryVerify(Operator.IdentityKeys, out var identityKey, out var certificateError, Anchor.Keys))
+                    why = certificateError;
+
+                else if (!holderIndexByKey.TryGetValue(identityKey.Id, out var holder))
+                    why = $"the identity key '{identityKey.Id}' is not one of the trust anchor";
+
+                else if (!certificate.SigningKey.MaySign(POIKeyUsages.Party) || !certificate.SigningKey.IsValidAt(signature.SignedAt))
+                    why = $"its key '{signature.KeyId}' is not valid at its signedAt or not for signing as a party";
+
+                else if (Allowed is not null && !Allowed(signature.Algorithm))
+                    why = $"its algorithm '{signature.Algorithm}' is not permitted by newEpoch";
+
+                else if (!Verifies(signature, certificate.SigningKey))
+                    why = "it does not verify";
+
+                else
+                    holders.Add(holder);
+
+                if (why is not null && Allowed is not null)
+                {
+                    ErrorResponse = $"Invalid roamingNetworkOperator signature of the recovery genesis by '{signature.KeyId}': {why}!";
+                    return null;
+                }
+
+            }
+
+            return holders;
 
         }
 
