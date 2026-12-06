@@ -643,11 +643,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             };
 
+            // With the signatures of its change set held here, which the signatures of the commit name and the commit may
+            // have gained (SPECIFICATION.md, section 5.4).
             OnRoamingNetworkCommitSignaturesDelegate onCommitSignatures = (commit, newSignatures) =>
                 WebSocketServer.Push(CommitSignaturesTopic,
-                                     new JObject(
+                                     JSONObject.Create(
                                          new JProperty(RoamingNetworkCommitSignature.PropertyKeys.CommitId,    commit.Id.ToString()),
-                                         new JProperty(RoamingNetworkCommitSignature.PropertyKeys.Signatures,  new JArray(newSignatures.Select(signature => signature.ToJSON(Embedded: true))))
+                                         new JProperty(RoamingNetworkCommitSignature.PropertyKeys.Signatures,  new JArray(newSignatures.Select(signature => signature.ToJSON(Embedded: true)))),
+                                         commit.NamesChangeSetSignatures
+                                             ? new JProperty(RoamingNetworkCommitSignature.PropertyKeys.ChangeSetSignatures,
+                                                             new JArray(commit.ChangeSet!.Signatures.Select(signature => signature.ToJSON(Embedded: true))))
+                                             : null
                                      ));
 
             OnPOIStatusUpdateDelegate onStatusUpdate = statusUpdate =>

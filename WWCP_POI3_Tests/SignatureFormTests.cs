@@ -102,7 +102,8 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
                 return RoamingNetworkCommitSignature.TryParse(signature, out _, out var error) ? null : error;
             }
 
-            var context = RoamingNetworkCommitSignature.JSONLDContext;
+            var context   = RoamingNetworkCommitSignature.JSONLDContext;
+            var contextV2 = RoamingNetworkCommitSignature.JSONLDContextV2;
 
             using (Assert.EnterMultipleScope())
             {
@@ -119,7 +120,20 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
                 // Embedded without its JSON-LD context; on its own, it may name it.
                 Assert.That(CommitError    (signature => signature["@context"] = context),          Is.EqualTo("A signature of a commit must not name the property '@context'!"));
                 Assert.That(CheckpointError(signature => signature["@context"] = context),          Is.EqualTo("A signature of a checkpoint must not name the property '@context'!"));
-                Assert.That(AloneError     (signature => signature["@context"] = context),          Is.Null);
+                Assert.That(AloneError     (signature => signature["@context"] = contextV2),        Is.Null);
+
+                // A signature of the commit of a change set names the signatures of the change set it covers: commitSignature/v2.
+                Assert.That(commitSignature["changeSetSignatures"],                                 Is.Not.Null);
+                Assert.That(AloneError     (signature => signature["@context"] = context),          Is.EqualTo($"The JSON-LD context of a commit signature must be '{contextV2}'!"));
+                Assert.That(AloneError     (signature => { signature.Remove("changeSetSignatures"); signature["@context"] = contextV2; }),
+                                                                                                    Is.EqualTo($"The JSON-LD context of a commit signature must be '{context}'!"));
+                Assert.That(CommitError    (signature => signature["changeSetSignatures"] = "x"),   Is.EqualTo("The changeSetSignatures of a signature of a commit must be a JSON array of texts!"));
+                Assert.That(CommitError    (signature => signature["changeSetSignatures"] = new JArray("x", "x")),
+                                                                                                    Is.EqualTo("The changeSetSignatures of a signature of a commit must not name the key 'x' twice!"));
+                Assert.That(CommitError    (signature => signature["changeSetSignatures"] = new JArray(" ")),
+                                                                                                    Is.EqualTo("The changeSetSignatures of a signature of a commit must not name an empty key!"));
+                Assert.That(CheckpointError(signature => signature["changeSetSignatures"] = new JArray()),
+                                                                                                    Is.EqualTo("A signature of a checkpoint must not name the property 'changeSetSignatures'!"));
 
                 // Nothing else: whatever else it names is signed by nobody.
                 Assert.That(CommitError    (signature => signature["comment"]  = "unsigned"),       Is.EqualTo("A signature of a commit must not name the property 'comment'!"));

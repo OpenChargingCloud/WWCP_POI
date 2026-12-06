@@ -1015,7 +1015,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                             return false;
                         }
 
-                        if (!RoamingNetworkCommitSignature.TryParse(signatureObject, out var signature, out ErrorResponse, Embedded: true, What: "A signature of a checkpoint"))
+                        if (!RoamingNetworkCommitSignature.TryParse(signatureObject, out var signature, out ErrorResponse, Embedded: true, What: "A signature of a checkpoint", OfACheckpoint: true))
                             return false;
 
                         signatures.Add(signature);

@@ -916,11 +916,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (ChangeSetError(ChangeSet) is String changeSetError)
                     return new (RoamingNetworkCommitStatus.Refused, Head, ErrorResponse: changeSetError);
 
-                // Committed already, e.g. taken from another server committing it at the same time: signed here as well,
-                // as the commit made here would have been.
+                // Committed already, e.g. taken from another server committing it at the same time: with the signatures of
+                // the change set given here as well, and signed here as well, as the commit made here would have been.
                 if (FindCommitted(ChangeSet) is RoamingNetworkCommit committed)
                 {
-                    var signedHere = SignedHereAsWell(committed);
+                    var signedHere = SignedHereAsWell(WithChangeSetSignaturesOf(committed, ChangeSet, VerifySignature));
                     return new (RoamingNetworkCommitStatus.AlreadyCommitted, Head, signedHere);
                 }
 
@@ -1049,10 +1049,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (commitIndex.ContainsKey(Commit.Id))
                 {
 
+                    // The signatures of its change set first: those of the commit name the ones they cover (SPECIFICATION.md, section 5.4).
                     if (!Known)
-                        return TryAddSignatures(Commit.Id, Commit.Signatures, VerifyCommitSignature, out _, out _, out ErrorResponse);
+                        return TryAddChangeSetSignatures(Commit.Id, Commit.ChangeSet?.Signatures ?? [], VerifySignature, out _, out _, out ErrorResponse) &&
+                               TryAddSignatures         (Commit.Id, Commit.Signatures,                  VerifyCommitSignature, out _, out _, out ErrorResponse);
 
-                    TakeKnownSignatures(Commit.Id, Commit.Signatures);
+                    TakeKnownSignatures(Commit.Id, Commit.Signatures, Commit.ChangeSet?.Signatures);
                     ErrorResponse = null;
                     return true;
 
@@ -1159,6 +1161,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 // Its signatures by the keys of the version it leads to, a required role by a key that may sign in it.
                 if (!Known && !VerifySignatures(Commit, roamingNetwork, VerifyCommitSignature, out ErrorResponse))
                     return false;
+
+                // Each covering signatures of its change set that suffice, checked in the version it is applied to.
+                if (!Known && CoveredError(Commit, Commit.Signatures) is String coveredError)
+                {
+                    ErrorResponse = coveredError;
+                    return false;
+                }
 
                 if (!Known && RequiredRolesError(Commit, roamingNetwork, RequiredSignatureRoles) is String roleError)
                 {
@@ -1318,6 +1327,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     if (!CheckSignature(commit, version, signature, VerifyCommitSignature, out ErrorResponse))
                         return false;
 
+                if (CoveredError(commit, newSignatures) is String coveredError)
+                {
+                    ErrorResponse = coveredError;
+                    return false;
+                }
+
                 if (!TryTakeSignatures(index, commit, newSignatures, out commit, out ErrorResponse))
                     return false;
 
@@ -1342,18 +1357,20 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="NewSignatures">Its new signatures.</param>
         /// <param name="Signed">The commit with all its signatures afterwards, the given one if they can not be stored.</param>
         /// <param name="ErrorResponse">An optional error response.</param>
-        private Boolean TryTakeSignatures(Int32                                           Index,
-                                          RoamingNetworkCommit                            Commit,
-                                          IReadOnlyList<RoamingNetworkCommitSignature>    NewSignatures,
-                                          out RoamingNetworkCommit                        Signed,
-                                          [NotNullWhen(false)] out String?                ErrorResponse)
+        /// <param name="NewChangeSetSignatures">New signatures of its change set, checked already, taken before its own.</param>
+        private Boolean TryTakeSignatures(Int32                                                Index,
+                                          RoamingNetworkCommit                                 Commit,
+                                          IReadOnlyList<RoamingNetworkCommitSignature>         NewSignatures,
+                                          out RoamingNetworkCommit                             Signed,
+                                          [NotNullWhen(false)] out String?                     ErrorResponse,
+                                          IReadOnlyList<RoamingNetworkChangeSetSignature>?     NewChangeSetSignatures   = null)
         {
 
             Signed = Commit;
 
             try
             {
-                StoreAppend(RoamingNetworkHistoryLogEntry.ForSignatures(Commit.Id, NewSignatures));
+                StoreAppend(RoamingNetworkHistoryLogEntry.ForSignatures(Commit.Id, NewSignatures, NewChangeSetSignatures));
             }
             catch (Exception e)
             {
@@ -1362,7 +1379,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            var commit      = Commit.WithSignatures(NewSignatures);
+            var commit      = Commit.WithChangeSetSignatures(NewChangeSetSignatures ?? []).
+                                     WithSignatures(NewSignatures);
             commits[Index]  = commit;
             PublishReplacedCommit(Index, commit);
 
@@ -1393,6 +1411,179 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region TryAddChangeSetSignatures(CommitId, ChangeSetSignatures, VerifySignature, out Commit, out NewChangeSetSignatures, out ErrorResponse)
+
+        /// <summary>
+        /// Add the given signatures of its change set to a commit of this history, e.g. the ones another server committed it
+        /// with: a change set committed at two servers at the same time is one commit, with the signatures gathered at each
+        /// (SPECIFICATION.md, section 5.4). The commit holds those of all of them, the first of each key, so that every
+        /// signature of the commit is checked against the ones it names. Each new one must be valid by the keys of the version
+        /// its change set is applied to, as the ones it was committed with; a commit holding a signature that covers the
+        /// signatures of its change set unnamed (commitSignature/v1) takes none. The identification of the commit stays the same.
+        /// </summary>
+        /// <param name="CommitId">The identification of the commit.</param>
+        /// <param name="ChangeSetSignatures">Signatures of its change set.</param>
+        /// <param name="VerifySignature">An optional verifier of signatures of change sets using trusted keys.</param>
+        /// <param name="Commit">The commit with all its signatures afterwards.</param>
+        /// <param name="NewChangeSetSignatures">The signatures of its change set added now.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        public Boolean TryAddChangeSetSignatures(RoamingNetworkCommit_Id                                    CommitId,
+                                                 IEnumerable<RoamingNetworkChangeSetSignature>              ChangeSetSignatures,
+                                                 VerifyChangeSetSignatureDelegate?                          VerifySignature,
+                                                 [NotNullWhen(true)]  out RoamingNetworkCommit?             Commit,
+                                                 out IReadOnlyList<RoamingNetworkChangeSetSignature>        NewChangeSetSignatures,
+                                                 [NotNullWhen(false)] out String?                           ErrorResponse)
+        {
+
+            lock (historyLock)
+            {
+
+                Commit                  = null;
+                NewChangeSetSignatures  = [];
+
+                if (!commitIndex.TryGetValue(CommitId, out var index))
+                {
+                    ErrorResponse = $"The commit '{CommitId}' is unknown here!";
+                    return false;
+                }
+
+                var commit  = commits[index];
+                var held    = commit.ChangeSet?.Signatures ?? [];
+                var news    = new List<RoamingNetworkChangeSetSignature>();
+
+                foreach (var signature in ChangeSetSignatures)
+                    if (!held.Any(heldSignature => heldSignature.KeyId == signature.KeyId) &&
+                        !news.Any(newSignature  => newSignature. KeyId == signature.KeyId))
+                    {
+                        news.Add(signature);
+                    }
+
+                if (news.Count == 0)
+                {
+                    Commit         = commit;
+                    ErrorResponse  = null;
+                    return true;
+                }
+
+                if (!commit.NamesChangeSetSignatures)
+                {
+                    ErrorResponse = $"The commit '{CommitId}' has no signed change set to add signatures to!";
+                    return false;
+                }
+
+                if (!commit.TakesChangeSetSignatures)
+                {
+                    ErrorResponse = $"The commit '{CommitId}' holds a signature covering every signature of its change set unnamed (commitSignature/v1), so it takes no further ones!";
+                    return false;
+                }
+
+                var changeSet = commit.ChangeSet!.WithSignatures(RoamingNetworkCommit.InChangeSetSignatureOrder([ .. held, .. news ]));
+
+                if (ChangeSetSignatureError(changeSet) is String signatureError)
+                {
+                    ErrorResponse = signatureError;
+                    return false;
+                }
+
+                foreach (var signature in news)
+                    if (SignatureAlgorithmError(signature.Algorithm, $"a signature of the change set of the commit '{CommitId}'") is String algorithmError)
+                    {
+                        ErrorResponse = algorithmError;
+                        return false;
+                    }
+
+                // Valid by the keys of the version it is applied to, as the ones it was committed with.
+                if (!TryGetVersion(commit.ParentIds[0], out var before, out ErrorResponse))
+                    return false;
+
+                if (!before.TryCheckCoSigning(changeSet, out _, out _, out var coSigningError))
+                {
+                    ErrorResponse = $"A signature of the change set of the commit '{CommitId}' can not be taken: {coSigningError}";
+                    return false;
+                }
+
+                if (VerifySignature is not null)
+                    foreach (var signature in news)
+                        if (!VerifySignature(changeSet, signature))
+                        {
+                            ErrorResponse = $"The signature of the change set of the commit '{CommitId}' by '{signature.KeyId}' is invalid!";
+                            return false;
+                        }
+
+                if (!TryTakeSignatures(index, commit, [], out commit, out ErrorResponse, news))
+                    return false;
+
+                Commit                  = commit;
+                NewChangeSetSignatures  = news;
+                return true;
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private) WithChangeSetSignaturesOf(Committed, ChangeSet, VerifySignature)
+
+        /// <summary>
+        /// The given commit of the given change set, held here, with the signatures of the change set given here as well,
+        /// while the history is locked: a change set committed at another server with other signatures, e.g. of another
+        /// quorum of holders, is held with those of both (TryAddChangeSetSignatures). Not for another rebased version of it,
+        /// whose signatures sign other content, and not where they can not be taken.
+        /// </summary>
+        /// <param name="Committed">A commit of the change set held here.</param>
+        /// <param name="ChangeSet">The change set given here.</param>
+        /// <param name="VerifySignature">An optional verifier of signatures of change sets using trusted keys.</param>
+        private RoamingNetworkCommit WithChangeSetSignaturesOf(RoamingNetworkCommit               Committed,
+                                                               RoamingNetworkChangeSet            ChangeSet,
+                                                               VerifyChangeSetSignatureDelegate?  VerifySignature)
+
+            => Committed.ChangeSet?.Id == ChangeSet.Id &&
+               TryAddChangeSetSignatures(Committed.Id, ChangeSet.Signatures, VerifySignature, out var commit, out _, out _)
+                   ? commit
+                   : Committed;
+
+        #endregion
+
+        #region (private) CoveredError(Commit, Signatures)
+
+        /// <summary>
+        /// Why one of the given signatures of the given commit, held here or taken now, does not count, while the history is
+        /// locked: it names a signature of the change set the commit does not hold, or the ones it names do not suffice for
+        /// the change set, checked by the keys of the version it is applied to (SPECIFICATION.md, section 5.4). One covering
+        /// every signature the commit holds was checked with the commit.
+        /// </summary>
+        /// <param name="Commit">A commit.</param>
+        /// <param name="Signatures">Signatures of it.</param>
+        private String? CoveredError(RoamingNetworkCommit                         Commit,
+                                     IEnumerable<RoamingNetworkCommitSignature>   Signatures)
+        {
+
+            RoamingNetwork? before = null;
+
+            foreach (var signature in Signatures)
+            {
+
+                if (!Commit.NamedChangeSetSignatures(signature, out var covered, out var namedError))
+                    return namedError;
+
+                if (Commit.CoversEveryChangeSetSignature(signature) || !Commit.NamesChangeSetSignatures)
+                    continue;
+
+                if (before is null && !TryGetVersion(Commit.ParentIds[0], out before, out var versionError))
+                    return versionError;
+
+                if (!before.TryCheckOwnership(Commit.ChangeSet!.WithSignatures(covered), out var ownershipError))
+                    return $"The signature of the commit '{Commit.Id}' by {signature} covers signatures of its change set that do not suffice: {ownershipError}";
+
+            }
+
+            return null;
+
+        }
+
+        #endregion
+
         #region (private static) InSignatureOrder(ChangeSet)
 
         /// <summary>
@@ -1411,8 +1602,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             // What its quota counts against (PartyOfFirstSignature).
             var ordered = ChangeSet.Signatures.IsDefaultOrEmpty
                               ? ChangeSet.Signatures
-                              : [ ChangeSet.Signatures[0],
-                                  .. ChangeSet.Signatures.Skip(1).OrderBy(signature => signature.KeyId, StringComparer.Ordinal) ];
+                              : RoamingNetworkCommit.InChangeSetSignatureOrder(ChangeSet.Signatures);
 
             return ordered.SequenceEqual(ChangeSet.Signatures)
                        ? ChangeSet
@@ -1587,6 +1777,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 ErrorResponse = $"The commit '{Commit.Id}' is signed, but there is no verifier of commit signatures!";
                 return false;
             }
+
+            // One naming a signature of the change set not held here can not be checked here.
+            if (!Commit.NamedChangeSetSignatures(Signature, out _, out ErrorResponse))
+                return false;
 
             if (!VerifyCommitSignature(Commit, Version, Signature))
             {

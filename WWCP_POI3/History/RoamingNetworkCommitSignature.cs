@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 
 using Newtonsoft.Json.Linq;
@@ -103,6 +104,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
     /// A signature of a commit: who signed it, in which role and when, and the signature value.
     /// It signs the commit with the signatures of its change set, but without the other signatures of the commit,
     /// so that every party signs on its own, in any order, and later signatures do not change the commit identification.
+    /// One naming the signatures of the change set it covers (commitSignature/v2) signs the commit with exactly those, so
+    /// that a commit taken from several servers holds the signatures of its change set of all of them, and every commit
+    /// signature is checked against the ones it names (SPECIFICATION.md, section 5.4). One naming none (commitSignature/v1)
+    /// covers every signature of the change set, in the order the commit holds them.
+    /// A signature of a checkpoint names none.
     /// </summary>
     public sealed record RoamingNetworkCommitSignature
     {
@@ -110,9 +116,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region Data
 
         /// <summary>
-        /// The JSON-LD context of the object.
+        /// The JSON-LD context of a signature naming no signatures of the change set: of every checkpoint signature, and of
+        /// a commit signature covering every signature of the change set of its commit.
         /// </summary>
-        public const String JSONLDContext = "https://open.charging.cloud/contexts/wwcp/roamingNetwork/commitSignature/v1";
+        public const String JSONLDContext    = "https://open.charging.cloud/contexts/wwcp/roamingNetwork/commitSignature/v1";
+
+        /// <summary>
+        /// The JSON-LD context of a commit signature naming the signatures of the change set it covers.
+        /// </summary>
+        public const String JSONLDContextV2  = "https://open.charging.cloud/contexts/wwcp/roamingNetwork/commitSignature/v2";
 
         #endregion
 
@@ -155,6 +167,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
             /// The property of the identification of its key.
             /// </summary>
             public const String  KeyId       = "keyId";
+
+            /// <summary>
+            /// The property of the key identifications of the signatures of the change set a commit signature covers,
+            /// in the order it covers them; and of the signatures of the change set a commit holds, sent with the signatures
+            /// of the commit, { commitId, signatures, changeSetSignatures }.
+            /// </summary>
+            public const String  ChangeSetSignatures  = "changeSetSignatures";
 
             /// <summary>
             /// The property of its signature value.
@@ -206,6 +225,22 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public String          Value        { get; }
 
+        /// <summary>
+        /// The key identifications of the signatures of the change set this commit signature covers, in the order it covers
+        /// them (commitSignature/v2); null for one covering every signature of the change set of its commit, in the order
+        /// the commit holds them (commitSignature/v1), and for every signature of a checkpoint.
+        /// </summary>
+        public ImmutableArray<String>?  ChangeSetSignatures    { get; }
+
+        /// <summary>
+        /// The JSON-LD context of this signature, which names what it signs: commitSignature/v2 when it names the signatures
+        /// of the change set it covers, commitSignature/v1 otherwise.
+        /// </summary>
+        public String          Context
+            => ChangeSetSignatures is null
+                   ? JSONLDContext
+                   : JSONLDContextV2;
+
         #endregion
 
         #region Constructor(s)
@@ -219,12 +254,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="Algorithm">The canonical Styx COSE algorithm name.</param>
         /// <param name="KeyId">The application identifier used to resolve a trusted public key.</param>
         /// <param name="Value">The signature bytes, as canonical standard Base64.</param>
-        public RoamingNetworkCommitSignature(String          Role,
-                                             String?         Signer,
-                                             DateTimeOffset  SignedAt,
-                                             String          Algorithm,
-                                             String          KeyId,
-                                             String          Value)
+        /// <param name="ChangeSetSignatures">The key identifications of the signatures of the change set it covers, in that order; null for one covering every one of them (commitSignature/v1).</param>
+        public RoamingNetworkCommitSignature(String                Role,
+                                             String?               Signer,
+                                             DateTimeOffset        SignedAt,
+                                             String                Algorithm,
+                                             String                KeyId,
+                                             String                Value,
+                                             IEnumerable<String>?  ChangeSetSignatures   = null)
         {
 
             this.Role       = Required(Role,      nameof(Role));
@@ -233,6 +270,18 @@ namespace cloud.charging.open.protocols.WWCP.POI
             this.Algorithm  = Required(Algorithm, nameof(Algorithm));
             this.KeyId      = Required(KeyId,     nameof(KeyId));
             this.Value      = Required(Value,     nameof(Value));
+
+            if (ChangeSetSignatures is not null)
+            {
+
+                var keyIds = ChangeSetSignatures.ToImmutableArray();
+
+                if (ChangeSetSignatureKeyIdsError(keyIds, "the commit signature") is String error)
+                    throw new ArgumentException(error, nameof(ChangeSetSignatures));
+
+                this.ChangeSetSignatures = keyIds;
+
+            }
 
         }
 
@@ -255,11 +304,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="ErrorResponse">An optional error response.</param>
         /// <param name="Embedded">Whether it is embedded in a commit or a checkpoint, without its JSON-LD context.</param>
         /// <param name="What">What it is called in an error response, e.g. "A signature of a commit".</param>
+        /// <param name="OfACheckpoint">Whether it is a signature of a checkpoint, which names no signatures of a change set.</param>
         public static Boolean TryParse(JObject                                                  JSON,
                                        [NotNullWhen(true)]  out RoamingNetworkCommitSignature?  Signature,
                                        [NotNullWhen(false)] out String?                         ErrorResponse,
-                                       Boolean                                                  Embedded   = false,
-                                       String                                                   What       = "A commit signature")
+                                       Boolean                                                  Embedded        = false,
+                                       String                                                   What            = "A commit signature",
+                                       Boolean                                                  OfACheckpoint   = false)
         {
 
             Signature = null;
@@ -275,16 +326,44 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 foreach (var property in JSON.Properties())
                     if (!(property.Name is PropertyKeys.Role      or PropertyKeys.Signer or PropertyKeys.SignedAt or
                                            PropertyKeys.Algorithm or PropertyKeys.KeyId  or PropertyKeys.Value ||
+                          property.Name == PropertyKeys.ChangeSetSignatures && !OfACheckpoint ||
                           property.Name == PropertyKeys.Context && !Embedded))
                     {
                         ErrorResponse = $"{What} must not name the property '{property.Name}'!";
                         return false;
                     }
 
-                if (JSON[PropertyKeys.Context] is JToken context &&
-                    !(context.Type == JTokenType.String && context.Value<String>() == JSONLDContext))
+                // The signatures of the change set it covers, by their keys, in their order: commitSignature/v2.
+                ImmutableArray<String>? changeSetSignatures = null;
+
+                if (JSON[PropertyKeys.ChangeSetSignatures] is JToken changeSetSignaturesJSON)
                 {
-                    ErrorResponse = $"The JSON-LD context of {of} must be '{JSONLDContext}'!";
+
+                    if (changeSetSignaturesJSON is not JArray changeSetSignaturesArray ||
+                        changeSetSignaturesArray.Any(keyId => keyId.Type != JTokenType.String))
+                    {
+                        ErrorResponse = $"The {PropertyKeys.ChangeSetSignatures} of {of} must be a JSON array of texts!";
+                        return false;
+                    }
+
+                    var keyIds = changeSetSignaturesArray.Select(keyId => keyId.Value<String>()!).ToImmutableArray();
+
+                    if (ChangeSetSignatureKeyIdsError(keyIds, of) is String keyIdsError)
+                    {
+                        ErrorResponse = keyIdsError;
+                        return false;
+                    }
+
+                    changeSetSignatures = keyIds;
+
+                }
+
+                var expectedContext = changeSetSignatures is null ? JSONLDContext : JSONLDContextV2;
+
+                if (JSON[PropertyKeys.Context] is JToken context &&
+                    !(context.Type == JTokenType.String && context.Value<String>() == expectedContext))
+                {
+                    ErrorResponse = $"The JSON-LD context of {of} must be '{expectedContext}'!";
                     return false;
                 }
 
@@ -345,7 +424,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                 signedAtTimestamp,
                                 algorithm,
                                 keyId,
-                                value
+                                value,
+                                changeSetSignatures
                             );
 
                 ErrorResponse = null;
@@ -391,6 +471,37 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region (private static) ChangeSetSignatureKeyIdsError(KeyIds, Of)
+
+        /// <summary>
+        /// Why the given key identifications of the signatures of a change set a commit signature covers can not be taken:
+        /// one of them is no text, empty, or named twice, as a key signs a change set once.
+        /// </summary>
+        /// <param name="KeyIds">The key identifications.</param>
+        /// <param name="Of">What the signature is called in an error response.</param>
+        private static String? ChangeSetSignatureKeyIdsError(ImmutableArray<String>  KeyIds,
+                                                             String                  Of)
+        {
+
+            var seen = new HashSet<String>(StringComparer.Ordinal);
+
+            foreach (var keyId in KeyIds)
+            {
+
+                if (String.IsNullOrWhiteSpace(keyId))
+                    return $"The {PropertyKeys.ChangeSetSignatures} of {Of} must not name an empty key!";
+
+                if (!seen.Add(keyId))
+                    return $"The {PropertyKeys.ChangeSetSignatures} of {Of} must not name the key '{keyId}' twice!";
+
+            }
+
+            return null;
+
+        }
+
+        #endregion
+
         #region (private static) IsWrittenAsTimestamp(Text)
 
         /// <summary>
@@ -414,23 +525,63 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region TryParseCommitSignatures(JSON, out CommitId, out Signatures, out ErrorResponse)
+        #region TryParseCommitSignatures(JSON, out CommitId, out Signatures, out ErrorResponse, OfACheckpoint = false)
 
         /// <summary>
         /// Try to parse the signatures of a commit, { commitId, signatures: [ … ] },
-        /// as the command signCommit takes them and the topic commitSignatures pushes them.
+        /// as the command signCommit takes them; or of a checkpoint, as the ones of a checkpoint are taken.
         /// </summary>
         /// <param name="JSON">The JSON to parse.</param>
         /// <param name="CommitId">The identification of the commit.</param>
         /// <param name="Signatures">The signatures, at least one.</param>
         /// <param name="ErrorResponse">An optional error response.</param>
+        /// <param name="OfACheckpoint">Whether they are signatures of a checkpoint, which name no signatures of a change set.</param>
         public static Boolean TryParseCommitSignatures(JObject                                                                 JSON,
                                                        out RoamingNetworkCommit_Id                                             CommitId,
                                                        [NotNullWhen(true)]  out IReadOnlyList<RoamingNetworkCommitSignature>?  Signatures,
-                                                       [NotNullWhen(false)] out String?                                        ErrorResponse)
+                                                       [NotNullWhen(false)] out String?                                        ErrorResponse,
+                                                       Boolean                                                                 OfACheckpoint   = false)
+
+            => TryParseCommitSignatures(JSON, false, OfACheckpoint, out CommitId, out Signatures, out _, out ErrorResponse);
+
+        #endregion
+
+        #region TryParseCommitSignatures(JSON, out CommitId, out Signatures, out ChangeSetSignatures, out ErrorResponse)
+
+        /// <summary>
+        /// Try to parse the signatures of a commit with the signatures of its change set the sender holds,
+        /// { commitId, signatures: [ … ], changeSetSignatures?: [ … ] }, as the topic commitSignatures pushes them and the
+        /// log of a store keeps them: a commit signature naming signatures of the change set is checked against those, so
+        /// they come along; with them, there may be no new commit signature (SPECIFICATION.md, section 5.4).
+        /// </summary>
+        /// <param name="JSON">The JSON to parse.</param>
+        /// <param name="CommitId">The identification of the commit.</param>
+        /// <param name="Signatures">The signatures of the commit.</param>
+        /// <param name="ChangeSetSignatures">The signatures of its change set, maybe none.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        public static Boolean TryParseCommitSignatures(JObject                                                                    JSON,
+                                                       out RoamingNetworkCommit_Id                                                CommitId,
+                                                       [NotNullWhen(true)]  out IReadOnlyList<RoamingNetworkCommitSignature>?     Signatures,
+                                                       [NotNullWhen(true)]  out IReadOnlyList<RoamingNetworkChangeSetSignature>?  ChangeSetSignatures,
+                                                       [NotNullWhen(false)] out String?                                           ErrorResponse)
+
+            => TryParseCommitSignatures(JSON, true, false, out CommitId, out Signatures, out ChangeSetSignatures, out ErrorResponse);
+
+        #endregion
+
+        #region (private static) TryParseCommitSignatures(JSON, WithChangeSetSignatures, OfACheckpoint, out CommitId, out Signatures, out ChangeSetSignatures, out ErrorResponse)
+
+        private static Boolean TryParseCommitSignatures(JObject                                                                    JSON,
+                                                        Boolean                                                                    WithChangeSetSignatures,
+                                                        Boolean                                                                    OfACheckpoint,
+                                                        out RoamingNetworkCommit_Id                                                CommitId,
+                                                        [NotNullWhen(true)]  out IReadOnlyList<RoamingNetworkCommitSignature>?     Signatures,
+                                                        [NotNullWhen(true)]  out IReadOnlyList<RoamingNetworkChangeSetSignature>?  ChangeSetSignatures,
+                                                        [NotNullWhen(false)] out String?                                           ErrorResponse)
         {
 
-            Signatures = null;
+            Signatures           = null;
+            ChangeSetSignatures  = null;
 
             if (!JSON.ParseMandatory(PropertyKeys.CommitId,
                                      "commit identification",
@@ -441,7 +592,36 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (JSON[PropertyKeys.Signatures] is not JArray signaturesJSON || signaturesJSON.Count == 0)
+            var changeSetSignatures = new List<RoamingNetworkChangeSetSignature>();
+
+            if (WithChangeSetSignatures && JSON[PropertyKeys.ChangeSetSignatures] is JToken changeSetSignaturesJSON)
+            {
+
+                if (changeSetSignaturesJSON is not JArray changeSetSignaturesArray ||
+                    changeSetSignaturesArray.Count > RoamingNetworkChangeSetLimits.Default.MaxSignatures)
+                {
+                    ErrorResponse = $"The signatures of the change set must be a JSON array of at most {RoamingNetworkChangeSetLimits.Default.MaxSignatures} signatures!";
+                    return false;
+                }
+
+                foreach (var changeSetSignatureJSON in changeSetSignaturesArray)
+                {
+
+                    if (changeSetSignatureJSON is not JObject changeSetSignatureObject ||
+                        !RoamingNetworkChangeSetSignature.TryParse(changeSetSignatureObject, out var changeSetSignature, out var changeSetSignatureError))
+                    {
+                        ErrorResponse = $"Invalid signature {changeSetSignatures.Count} of the change set!";
+                        return false;
+                    }
+
+                    changeSetSignatures.Add(changeSetSignature);
+
+                }
+
+            }
+
+            if (JSON[PropertyKeys.Signatures] is not JArray signaturesJSON ||
+                signaturesJSON.Count == 0 && changeSetSignatures.Count == 0)
             {
                 ErrorResponse = "The signatures must be a JSON array of at least one signature!";
                 return false;
@@ -458,7 +638,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                if (!TryParse(signatureObject, out var signature, out var signatureError))
+                if (!TryParse(signatureObject, out var signature, out var signatureError, OfACheckpoint: OfACheckpoint))
                 {
                     ErrorResponse = $"Invalid signature {signatures.Count}: " + signatureError;
                     return false;
@@ -468,8 +648,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             }
 
-            Signatures     = signatures;
-            ErrorResponse  = null;
+            Signatures           = signatures;
+            ChangeSetSignatures  = changeSetSignatures;
+            ErrorResponse        = null;
             return true;
 
         }
@@ -490,7 +671,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var json = new JObject();
 
             if (!Embedded)
-                json.Add(PropertyKeys.Context,    JSONLDContext);
+                json.Add(PropertyKeys.Context,    Context);
 
             json.Add(PropertyKeys.Role,           Role);
 
@@ -498,6 +679,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 json.Add(PropertyKeys.Signer,     Signer);
 
             json.Add(PropertyKeys.SignedAt,       SignedAt.ToISO8601());
+
+            if (ChangeSetSignatures is ImmutableArray<String> changeSetSignatures)
+                json.Add(PropertyKeys.ChangeSetSignatures, new JArray(changeSetSignatures));
             json.Add(PropertyKeys.Algorithm,      Algorithm);
             json.Add(PropertyKeys.KeyId,          KeyId);
             json.Add(PropertyKeys.Value,          Value);
@@ -510,6 +694,28 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+
+        #region Equals(Other) / GetHashCode()
+
+        /// <summary>
+        /// Whether the given signature is this one: the same signed fields, the same signatures of the change set named in
+        /// the same order, and the same value.
+        /// </summary>
+        public Boolean Equals(RoamingNetworkCommitSignature? Other)
+
+            => Other is not null &&
+               SignsTheSameAs(Other) &&
+               Value == Other.Value;
+
+        /// <summary>
+        /// The hash code of this signature.
+        /// </summary>
+        public override Int32 GetHashCode()
+
+            => HashCode.Combine(Role, Signer, SignedAt, Algorithm, KeyId, Value,
+                                ChangeSetSignatures is ImmutableArray<String> keyIds ? String.Join(" ", keyIds) : null);
+
+        #endregion
 
         #region SignsTheSameAs(Other)
 
@@ -524,7 +730,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                Signer    == Other.Signer    &&
                SignedAt  == Other.SignedAt  &&
                Algorithm == Other.Algorithm &&
-               KeyId     == Other.KeyId;
+               KeyId     == Other.KeyId     &&
+               (ChangeSetSignatures is null
+                    ? Other.ChangeSetSignatures is null
+                    : Other.ChangeSetSignatures is ImmutableArray<String> others && others.SequenceEqual(ChangeSetSignatures.Value));
 
         #endregion
 

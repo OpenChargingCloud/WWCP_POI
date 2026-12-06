@@ -242,7 +242,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                 break;
 
                             case RoamingNetworkHistoryLogEntryType.Signatures:
-                                history.TakeKnownSignatures(entry.CommitId!.Value, entry.Signatures);
+                                history.TakeKnownSignatures(entry.CommitId!.Value, entry.Signatures, entry.ChangeSetSignatures);
                                 break;
 
                             case RoamingNetworkHistoryLogEntryType.Checkpoint:
@@ -679,16 +679,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region (private) TakeKnownSignatures(CommitId, Signatures)
 
         /// <summary>
-        /// Take signatures of a commit checked before, e.g. from the log of the store.
+        /// Take signatures of a commit checked before, e.g. from the log of the store, after the signatures of its change set
+        /// checked with them.
         /// </summary>
-        private void TakeKnownSignatures(RoamingNetworkCommit_Id                     CommitId,
-                                         IEnumerable<RoamingNetworkCommitSignature>  Signatures)
+        private void TakeKnownSignatures(RoamingNetworkCommit_Id                          CommitId,
+                                         IEnumerable<RoamingNetworkCommitSignature>       Signatures,
+                                         IEnumerable<RoamingNetworkChangeSetSignature>?   ChangeSetSignatures = null)
         {
 
             if (!commitIndex.TryGetValue(CommitId, out var index))
                 return;
 
-            var commit = commits[index].WithSignatures(Signatures);
+            var commit = commits[index].WithChangeSetSignatures(ChangeSetSignatures ?? []).
+                                        WithSignatures(Signatures);
 
             commits[index] = commit;
             PublishReplacedCommit(index, commit);

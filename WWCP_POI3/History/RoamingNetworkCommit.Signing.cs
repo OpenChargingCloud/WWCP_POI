@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 
 using Newtonsoft.Json.Linq;
@@ -54,9 +55,159 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region Data
 
         /// <summary>
-        /// The JSON-LD context of the signature input of a commit signature, which names what it signs and in which version.
+        /// The JSON-LD context of the signature input of a commit signature covering every signature of the change set of
+        /// its commit, in the order the commit holds them (commitSignature/v1).
         /// </summary>
-        public const String SignatureContext = RoamingNetworkCommitSignature.JSONLDContext;
+        public const String SignatureContext    = RoamingNetworkCommitSignature.JSONLDContext;
+
+        /// <summary>
+        /// The JSON-LD context of the signature input of a commit signature naming the signatures of the change set it
+        /// covers (commitSignature/v2).
+        /// </summary>
+        public const String SignatureContextV2  = RoamingNetworkCommitSignature.JSONLDContextV2;
+
+        #endregion
+
+
+        #region NamesChangeSetSignatures
+
+        /// <summary>
+        /// Whether a signature made of this commit names the signatures of its change set it covers (commitSignature/v2):
+        /// the commit of a change set, which is signed; neither a genesis commit, which has no change set, nor a merge,
+        /// whose change set is never signed.
+        /// </summary>
+        public Boolean NamesChangeSetSignatures
+            => ChangeSet is not null && !IsMerge;
+
+        #endregion
+
+        #region TakesChangeSetSignatures
+
+        /// <summary>
+        /// Whether this commit may take further signatures of its change set (WithChangeSetSignatures): it is the commit of
+        /// a change set, and none of its signatures covers every signature of its change set as it holds them
+        /// (commitSignature/v1), which would no longer check (SPECIFICATION.md, section 5.4).
+        /// </summary>
+        public Boolean TakesChangeSetSignatures
+            => NamesChangeSetSignatures &&
+               Signatures.All(signature => signature.ChangeSetSignatures is not null);
+
+        #endregion
+
+        #region WithChangeSetSignatures(ChangeSetSignatures)
+
+        /// <summary>
+        /// Return this commit with the given signatures of its change set added where it lacks a signature of their key,
+        /// the first of each key, in their order: the first signature of its change set first, the others by their keys
+        /// (ordinal). The identification stays the same, and so do its signatures, each covering the ones it names
+        /// (SPECIFICATION.md, section 5.4). Unless it takes none (TakesChangeSetSignatures), or there is none new.
+        /// </summary>
+        /// <param name="ChangeSetSignatures">Signatures of the change set of this commit, checked already.</param>
+        public RoamingNetworkCommit WithChangeSetSignatures(IEnumerable<RoamingNetworkChangeSetSignature> ChangeSetSignatures)
+        {
+
+            if (ChangeSet is null || !TakesChangeSetSignatures)
+                return this;
+
+            var held = ChangeSet.Signatures.ToList();
+
+            foreach (var signature in ChangeSetSignatures)
+                if (!held.Any(heldSignature => heldSignature.KeyId == signature.KeyId))
+                    held.Add(signature);
+
+            if (held.Count == ChangeSet.Signatures.Length)
+                return this;
+
+            return new RoamingNetworkCommit(ParentIds,
+                                            RoamingNetworkId,
+                                            Revision,
+                                            ETags,
+                                            ChangeSet.WithSignatures(InChangeSetSignatureOrder(held)),
+                                            Epoch,
+                                            IdentificationHash,
+                                            Profiles,
+                                            Signatures);
+
+        }
+
+        #endregion
+
+        #region (static) InChangeSetSignatureOrder(Signatures)
+
+        /// <summary>
+        /// The given signatures of a change set in the order a commit holds them, gathered from several servers or while it
+        /// waited: the first one, of whoever gave it to be signed, first, the others ordered by their keys (ordinal), so
+        /// that servers holding the same signatures hold them in the same order (SPECIFICATION.md, section 5.4).
+        /// </summary>
+        /// <param name="Signatures">Signatures of a change set.</param>
+        public static ImmutableArray<RoamingNetworkChangeSetSignature> InChangeSetSignatureOrder(IReadOnlyList<RoamingNetworkChangeSetSignature> Signatures)
+
+            => Signatures.Count == 0
+                   ? []
+                   : [ Signatures[0],
+                       .. Signatures.Skip(1).OrderBy(signature => signature.KeyId, StringComparer.Ordinal) ];
+
+        #endregion
+
+        #region NamedChangeSetSignatures(Signature, out ChangeSetSignatures, out ErrorResponse)
+
+        /// <summary>
+        /// The signatures of the change set of this commit the given signature covers, in the order it covers them: those it
+        /// names (commitSignature/v2), every one in the order this commit holds them otherwise (commitSignature/v1). A
+        /// signature naming one this commit does not hold can not be checked here.
+        /// </summary>
+        /// <param name="Signature">A signature of this commit.</param>
+        /// <param name="ChangeSetSignatures">The signatures of the change set it covers.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        public Boolean NamedChangeSetSignatures(RoamingNetworkCommitSignature                                       Signature,
+                                                out ImmutableArray<RoamingNetworkChangeSetSignature>                ChangeSetSignatures,
+                                                [NotNullWhen(false)] out String?                                    ErrorResponse)
+        {
+
+            var held = ChangeSet?.Signatures ?? [];
+
+            if (Signature.ChangeSetSignatures is not ImmutableArray<String> keyIds)
+            {
+                ChangeSetSignatures  = held;
+                ErrorResponse        = null;
+                return true;
+            }
+
+            var named = ImmutableArray.CreateBuilder<RoamingNetworkChangeSetSignature>(keyIds.Length);
+
+            foreach (var keyId in keyIds)
+            {
+
+                if (held.FirstOrDefault(signature => signature.KeyId == keyId) is not RoamingNetworkChangeSetSignature changeSetSignature)
+                {
+                    ChangeSetSignatures  = [];
+                    ErrorResponse        = $"The signature of the commit '{Id}' by '{Signature.KeyId}' covers a signature of its change set by '{keyId}', which the commit does not hold here!";
+                    return false;
+                }
+
+                named.Add(changeSetSignature);
+
+            }
+
+            ChangeSetSignatures  = named.MoveToImmutable();
+            ErrorResponse        = null;
+            return true;
+
+        }
+
+        #endregion
+
+        #region CoversEveryChangeSetSignature(Signature)
+
+        /// <summary>
+        /// Whether the given signature of this commit covers every signature of its change set it holds, in any order.
+        /// </summary>
+        /// <param name="Signature">A signature of this commit.</param>
+        public Boolean CoversEveryChangeSetSignature(RoamingNetworkCommitSignature Signature)
+
+            => Signature.ChangeSetSignatures is not ImmutableArray<String> keyIds ||
+               keyIds.Length == (ChangeSet?.Signatures.Length ?? 0) &&
+               (ChangeSet?.Signatures ?? []).All(signature => keyIds.Contains(signature.KeyId));
 
         #endregion
 
@@ -93,6 +244,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// Create a signature of this commit, e.g. to send it to the leading server; the commit stays unchanged.
+        /// The signature of the commit of a change set names the signatures of the change set it covers, every one this
+        /// commit holds, in their order (commitSignature/v2, NamesChangeSetSignatures), unless told to cover them unnamed
+        /// (commitSignature/v1).
         /// Deterministic ECDSA uses RFC 6979; private keys are never retained.
         /// </summary>
         /// <param name="PrivateKey">The private key.</param>
@@ -102,13 +256,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="Signer">The optional name of the signer.</param>
         /// <param name="SignedAt">When the commit is signed, now otherwise.</param>
         /// <param name="Deterministic">Whether to sign deterministically.</param>
+        /// <param name="NameChangeSetSignatures">Whether to name the signatures of the change set it covers, where there are any to name.</param>
         public RoamingNetworkCommitSignature CreateSignature(AsymmetricKeyParameter  PrivateKey,
                                                              String                  KeyId,
                                                              COSEAlgorithm           Algorithm,
                                                              String                  Role,
-                                                             String?                 Signer          = null,
-                                                             DateTimeOffset?         SignedAt        = null,
-                                                             Boolean                 Deterministic   = true)
+                                                             String?                 Signer                    = null,
+                                                             DateTimeOffset?         SignedAt                  = null,
+                                                             Boolean                 Deterministic             = true,
+                                                             Boolean                 NameChangeSetSignatures   = true)
         {
 
             ArgumentNullException.ThrowIfNull(PrivateKey);
@@ -116,8 +272,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!PrivateKey.IsPrivate)
                 throw new ArgumentException("Signing requires a private asymmetric key.", nameof(PrivateKey));
 
+            var named     = NameChangeSetSignatures && NamesChangeSetSignatures
+                                ? ChangeSet!.Signatures.Select(signature => signature.KeyId)
+                                : null;
+
             // Without a value yet, only to get the signed fields exactly as they will be written.
-            var unsigned  = new RoamingNetworkCommitSignature(Role, Signer, SignedAt ?? Timestamp.Now, Algorithm.Name, KeyId, "-");
+            var unsigned  = new RoamingNetworkCommitSignature(Role, Signer, SignedAt ?? Timestamp.Now, Algorithm.Name, KeyId, "-", named);
             var value     = Algorithm.Sign(GetSigningBytes(unsigned), PrivateKey, Deterministic: Deterministic);
 
             return new RoamingNetworkCommitSignature(unsigned.Role,
@@ -125,7 +285,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                      unsigned.SignedAt,
                                                      unsigned.Algorithm,
                                                      unsigned.KeyId,
-                                                     Convert.ToBase64String(value));
+                                                     Convert.ToBase64String(value),
+                                                     unsigned.ChangeSetSignatures);
 
         }
 
@@ -143,13 +304,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="SignedAt">When the commit is signed, now otherwise.</param>
         /// <param name="Algorithm">The signature algorithm, the one of the key otherwise.</param>
         /// <param name="Deterministic">Whether to sign deterministically.</param>
+        /// <param name="NameChangeSetSignatures">Whether to name the signatures of the change set it covers, where there are any to name.</param>
         public RoamingNetworkCommitSignature CreateSignature(COSEKey          PrivateKey,
                                                              String           KeyId,
                                                              String           Role,
-                                                             String?          Signer          = null,
-                                                             DateTimeOffset?  SignedAt        = null,
-                                                             COSEAlgorithm?   Algorithm       = null,
-                                                             Boolean          Deterministic   = true)
+                                                             String?          Signer                    = null,
+                                                             DateTimeOffset?  SignedAt                  = null,
+                                                             COSEAlgorithm?   Algorithm                 = null,
+                                                             Boolean          Deterministic             = true,
+                                                             Boolean          NameChangeSetSignatures   = true)
         {
 
             ArgumentNullException.ThrowIfNull(PrivateKey);
@@ -160,7 +323,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (PrivateKey.Algorithm is { } restricted && restricted != selected)
                 throw new ArgumentException("The selected algorithm differs from the key's algorithm restriction.", nameof(Algorithm));
 
-            return CreateSignature(PrivateKey.ToPrivateKey(), KeyId, selected, Role, Signer, SignedAt, Deterministic);
+            return CreateSignature(PrivateKey.ToPrivateKey(), KeyId, selected, Role, Signer, SignedAt, Deterministic, NameChangeSetSignatures);
 
         }
 
@@ -178,15 +341,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="Signer">The optional name of the signer.</param>
         /// <param name="SignedAt">When the commit is signed, now otherwise.</param>
         /// <param name="Deterministic">Whether to sign deterministically.</param>
+        /// <param name="NameChangeSetSignatures">Whether to name the signatures of the change set it covers, where there are any to name.</param>
         public RoamingNetworkCommit Sign(AsymmetricKeyParameter  PrivateKey,
                                          String                  KeyId,
                                          COSEAlgorithm           Algorithm,
                                          String                  Role,
-                                         String?                 Signer          = null,
-                                         DateTimeOffset?         SignedAt        = null,
-                                         Boolean                 Deterministic   = true)
+                                         String?                 Signer                    = null,
+                                         DateTimeOffset?         SignedAt                  = null,
+                                         Boolean                 Deterministic             = true,
+                                         Boolean                 NameChangeSetSignatures   = true)
 
-            => WithSignatures([ CreateSignature(PrivateKey, KeyId, Algorithm, Role, Signer, SignedAt, Deterministic) ]);
+            => WithSignatures([ CreateSignature(PrivateKey, KeyId, Algorithm, Role, Signer, SignedAt, Deterministic, NameChangeSetSignatures) ]);
 
         #endregion
 
@@ -291,7 +456,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// The signature input of the given signature of this commit, as Styx canonical JSON: the JSON-LD context of a
         /// commit signature, the signed fields of the signature and the JSON representation of this commit with its own
-        /// context and the signatures of its change set, but without the signatures of this commit.
+        /// context and the signatures of its change set, but without the signatures of this commit. A signature naming the
+        /// signatures of the change set it covers (commitSignature/v2) signs the commit with exactly those, in the order it
+        /// names them, and the names as well (SPECIFICATION.md, section 5.4).
         /// </summary>
         /// <param name="Signature">A signature of this commit; its value is not part of the input.</param>
         public Byte[] GetSigningBytes(RoamingNetworkCommitSignature Signature)
@@ -300,8 +467,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!COSEAlgorithm.TryParse(Signature.Algorithm, out var algorithm) || !algorithm.IsSupportedForSigning)
                 throw new ArgumentException("The algorithm is not supported for asymmetric signing.", nameof(Signature));
 
+            if (!NamedChangeSetSignatures(Signature, out var covered, out var coveredError))
+                throw new ArgumentException(coveredError, nameof(Signature));
+
             var json = new JObject(
-                           new JProperty(RoamingNetworkCommitSignature.PropertyKeys.Context,    SignatureContext),
+                           new JProperty(RoamingNetworkCommitSignature.PropertyKeys.Context,    Signature.Context),
                            new JProperty(RoamingNetworkCommitSignature.PropertyKeys.Algorithm,  Signature.Algorithm),
                            new JProperty(RoamingNetworkCommitSignature.PropertyKeys.KeyId,      Signature.KeyId),
                            new JProperty(RoamingNetworkCommitSignature.PropertyKeys.Role,       Signature.Role),
@@ -311,7 +481,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (Signature.Signer is not null)
                 json.Add(RoamingNetworkCommitSignature.PropertyKeys.Signer, Signature.Signer);
 
-            json.Add(PropertyKeys.Commit, ToJSON(Embedded: false, IncludeSignatures: false));
+            if (Signature.ChangeSetSignatures is ImmutableArray<String> keyIds)
+                json.Add(RoamingNetworkCommitSignature.PropertyKeys.ChangeSetSignatures, new JArray(keyIds));
+
+            var commit = ToJSON(Embedded: false, IncludeSignatures: false);
+
+            // The commit with the signatures of its change set the signature covers, as the change set writes them.
+            if (Signature.ChangeSetSignatures is not null && ChangeSet is not null)
+                commit[PropertyKeys.ChangeSet] = ChangeSet.WithSignatures(covered).ToJSON(Embedded: true, IncludeSignatures: true);
+
+            json.Add(PropertyKeys.Commit, commit);
 
             return CanonicalJSON.ToUTF8Bytes(json);
 

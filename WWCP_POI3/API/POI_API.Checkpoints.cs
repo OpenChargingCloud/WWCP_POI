@@ -717,7 +717,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                         ),
                                                                         out _,
                                                                         out var signatures,
-                                                                        out ErrorResponse))
+                                                                        out ErrorResponse,
+                                                                        OfACheckpoint: true))
             {
                 return false;
             }

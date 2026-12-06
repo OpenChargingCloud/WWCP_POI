@@ -354,9 +354,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (ChangeSetError(ChangeSet) is String changeSetError)
                     return Refused(changeSetError);
 
-                // Committed already, e.g. taken from another server: signed here as well (SignedHereAsWell).
+                // Committed already, e.g. taken from another server: with the signatures given here as well, and signed
+                // here as well (WithChangeSetSignaturesOf, SignedHereAsWell).
                 if (FindCommitted(ChangeSet) is RoamingNetworkCommit committed)
-                    return new (RoamingNetworkCoSigningStatus.AlreadyCommitted, ChangeSet, Commit: SignedHereAsWell(committed));
+                    return new (RoamingNetworkCoSigningStatus.AlreadyCommitted, ChangeSet, Commit: SignedHereAsWell(WithChangeSetSignaturesOf(committed, ChangeSet, VerifySignature)));
 
                 if (WithdrawnError(ChangeSet) is String withdrawnError)
                     return Refused(withdrawnError);

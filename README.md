@@ -951,7 +951,7 @@ JSON in text frames, CBOR in binary frames; every request is answered in its own
   commitId?, description?}`.
 - **Subscriptions:** `topics` lists them, `subscribe`/`unsubscribe {topics: […]}` change them:
   `commitAnnouncements`, `commits` (complete; above `MaxPushedCommitSize` only announced),
-  `commitSignatures` (`{commitId, signatures}` added later), `checkpoints`, `checkpointSignatures`, `attestations`, `adminStatusUpdates`,
+  `commitSignatures` (`{commitId, signatures, changeSetSignatures?}` added later), `checkpoints`, `checkpointSignatures`, `attestations`, `adminStatusUpdates`,
   `statusUpdates`, `energyStatusUpdates`, `priceStatusUpdates`, `priceStatements`, `pendingChangeSets`, and those whoever runs the API added to the WebSocket of
   every history (`POI_API.AddHistoryTopic`, pushed with `PushToHistorySubscribers`). Pushes are sends, `[6, "p1", action, payload]`,
   in the format of the last `subscribe`. They end with the connection; a client that falls more than

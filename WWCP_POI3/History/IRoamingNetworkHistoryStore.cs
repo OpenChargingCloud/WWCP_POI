@@ -317,6 +317,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public IReadOnlyList<RoamingNetworkCommitSignature>     Signatures      { get; }
 
         /// <summary>
+        /// The signatures of the change set of the commit of a Signatures entry, taken before its own (SPECIFICATION.md, section 5.4).
+        /// </summary>
+        public IReadOnlyList<RoamingNetworkChangeSetSignature>  ChangeSetSignatures  { get; }
+
+        /// <summary>
         /// The status update of a Status entry.
         /// </summary>
         public POIStatusUpdate?                                 StatusUpdate    { get; }
@@ -402,12 +407,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                               RoamingNetworkKeyStatement?                   KeyStatement     = null,
                                               String?                                       StatementId      = null,
                                               RoamingNetworkStatusStatement?                StatusStatement  = null,
-                                              IReadOnlyList<RoamingNetworkStatusStatement>? StatusStatements = null)
+                                              IReadOnlyList<RoamingNetworkStatusStatement>? StatusStatements = null,
+                                              IReadOnlyList<RoamingNetworkChangeSetSignature>? ChangeSetSignatures = null)
         {
             this.Type              = Type;
             this.Commit            = Commit;
             this.CommitId          = CommitId;
             this.Signatures        = Signatures ?? [];
+            this.ChangeSetSignatures = ChangeSetSignatures ?? [];
             this.StatusUpdate      = StatusUpdate;
             this.Checkpoint        = Checkpoint;
             this.CheckpointId      = CheckpointId;
@@ -432,9 +439,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// The entry of the given signatures added to the given commit.
         /// </summary>
-        public static RoamingNetworkHistoryLogEntry ForSignatures(RoamingNetworkCommit_Id                       CommitId,
-                                                                  IReadOnlyList<RoamingNetworkCommitSignature>  Signatures)
-            => new (RoamingNetworkHistoryLogEntryType.Signatures, CommitId: CommitId, Signatures: Signatures);
+        public static RoamingNetworkHistoryLogEntry ForSignatures(RoamingNetworkCommit_Id                            CommitId,
+                                                                  IReadOnlyList<RoamingNetworkCommitSignature>       Signatures,
+                                                                  IReadOnlyList<RoamingNetworkChangeSetSignature>?   ChangeSetSignatures = null)
+            => new (RoamingNetworkHistoryLogEntryType.Signatures, CommitId: CommitId, Signatures: Signatures, ChangeSetSignatures: ChangeSetSignatures);
 
         /// <summary>
         /// The entry of the given status update.
@@ -554,10 +562,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                                 new JProperty(PropertyKeys.Commit,        Commit!.ToJSON(Embedded: true))
                                                                             ),
 
-                           RoamingNetworkHistoryLogEntryType.Signatures  => new JObject(
+                           RoamingNetworkHistoryLogEntryType.Signatures  => JSONObject.Create(
                                                                                 new JProperty(PropertyKeys.Type,          "signatures"),
                                                                                 new JProperty(PropertyKeys.CommitId,      CommitId!.Value.ToString()),
-                                                                                new JProperty(PropertyKeys.Signatures,    new JArray(Signatures.Select(signature => signature.ToJSON(Embedded: true))))
+                                                                                new JProperty(PropertyKeys.Signatures,    new JArray(Signatures.Select(signature => signature.ToJSON(Embedded: true)))),
+                                                                                ChangeSetSignatures.Count > 0
+                                                                                    ? new JProperty(RoamingNetworkCommitSignature.PropertyKeys.ChangeSetSignatures,
+                                                                                                    new JArray(ChangeSetSignatures.Select(signature => signature.ToJSON(Embedded: true))))
+                                                                                    : null
                                                                             ),
 
                            RoamingNetworkHistoryLogEntryType.Checkpoint  => new JObject(
@@ -715,10 +727,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 case "signatures":
 
-                    if (!RoamingNetworkCommitSignature.TryParseCommitSignatures(JSON, out var commitId, out var signatures, out ErrorResponse))
+                    if (!RoamingNetworkCommitSignature.TryParseCommitSignatures(JSON, out var commitId, out var signatures, out var changeSetSignatures, out ErrorResponse))
                         return false;
 
-                    Entry = ForSignatures(commitId, signatures);
+                    Entry = ForSignatures(commitId, signatures, changeSetSignatures);
                     return true;
 
                 case "status":
@@ -760,7 +772,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                                 ),
                                                                                 out _,
                                                                                 out var checkpointSignatures,
-                                                                                out ErrorResponse))
+                                                                                out ErrorResponse,
+                                                                                OfACheckpoint: true))
                     {
                         return false;
                     }

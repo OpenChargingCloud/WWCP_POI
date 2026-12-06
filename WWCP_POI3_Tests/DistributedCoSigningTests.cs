@@ -541,6 +541,234 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
 
         #endregion
 
+        #region Commits of one change set with other signatures (commitSignature/v2)
+
+        /// <summary>
+        /// The signer of the given holder, signing commits with its signing key in the role of the roaming network operator.
+        /// </summary>
+        private static RoamingNetworkCommitSigner HolderSigner(RoamingNetwork  Network,
+                                                               String          Holder)
+
+            => new (HolderKey(Network.Id, Holder, POIKeyKind.Signing).Private,
+                    HolderKey(Network.Id, Holder, POIKeyKind.Signing).Public.Id,
+                    COSEAlgorithm.ES256,
+                    RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator,
+                    Holder);
+
+        /// <summary>
+        /// The key identifications of the signatures of the change set of the given commit at the given history, ordered.
+        /// </summary>
+        private static String[] ChangeSetSignedAt(RoamingNetworkHistory    History,
+                                                  RoamingNetworkCommit_Id  CommitId)
+
+            => History.TryGetCommit(CommitId, out var commit)
+                   ? [ .. (commit.ChangeSet?.Signatures ?? []).Select(signature => signature.KeyId).Order(StringComparer.Ordinal) ]
+                   : [];
+
+        /// <summary>
+        /// The key identifications of the signatures of the change set the signature of the given key covers, as it names them.
+        /// </summary>
+        private static String[] NamedBy(RoamingNetworkCommit  Commit,
+                                        String                KeyId)
+
+            => [ .. Commit.Signatures.Single(signature => signature.KeyId == KeyId).ChangeSetSignatures ?? [] ];
+
+        /// <summary>
+        /// A change set of a quorum of two of three holders, committed at one server with the signatures of Alpha and Beta
+        /// and at another one with those of Alpha and Gamma: one commit, as signatures are not part of its identification,
+        /// whose signature at each server names the signatures of the change set it covers (commitSignature/v2). Each
+        /// server taking the commit of the other one takes the signatures of its change set it lacks, and then the
+        /// signature of the other server, checked against the ones it names: both end up with the commit signed by the
+        /// signatures of its change set of all three holders and by both servers, also read again from their store
+        /// (SPECIFICATION.md, section 5.4).
+        /// </summary>
+        [Test]
+        public void Commits_of_one_change_set_with_other_signatures_are_held_with_all_of_them()
+        {
+
+            var network    = BuildQuorumNetwork(2, T0, "Alpha", "Beta", "Gamma");
+            var atAlpha    = StartAttestedHistory(network, "Alpha", "Beta", "Gamma");
+            var atBeta     = StartAttestedHistory(network, "Alpha", "Beta", "Gamma");
+            var store      = new RoamingNetworkHistoryMemoryStore();
+
+            atAlpha.AttachStore(store);
+            atAlpha.Signers = [ HolderSigner(network, "Alpha") ];
+            atBeta. Signers = [ HolderSigner(network, "Beta")  ];
+
+            var alpha      = HolderKey(network.Id, "Alpha", POIKeyKind.Signing).Public.Id;
+            var beta       = HolderKey(network.Id, "Beta",  POIKeyKind.Signing).Public.Id;
+            var gamma      = HolderKey(network.Id, "Gamma", POIKeyKind.Signing).Public.Id;
+
+            var changeSet  = ChangeSetSignedBy(atAlpha.Head.RoamingNetwork, "Alpha", "Beta", "Gamma");
+            var byAB       = atAlpha.Commit(changeSet.WithSignatures([ changeSet.Signatures[0], changeSet.Signatures[1] ]));
+            var byAG       = atBeta. Commit(changeSet.WithSignatures([ changeSet.Signatures[0], changeSet.Signatures[2] ]));
+
+            Assert.That(byAB.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), byAB.ErrorResponse);
+            Assert.That(byAG.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), byAG.ErrorResponse);
+
+            var commitId   = byAB.Commit!.Id;
+            var all        = new[] { alpha, beta, gamma }.Order(StringComparer.Ordinal).ToArray();
+            var servers    = new[] { alpha, beta }.Order(StringComparer.Ordinal).ToArray();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(byAG.Commit!.Id,              Is.EqualTo(commitId), "not one commit");
+                Assert.That(NamedBy(byAB.Commit, alpha),  Is.EqualTo(new[] { alpha, beta  }));
+                Assert.That(NamedBy(byAG.Commit, beta),   Is.EqualTo(new[] { alpha, gamma }));
+            }
+
+            // Each takes the commit of the other: the signatures of its change set first, then the commit signature naming them.
+            Assert.That(atAlpha.TryAppend(byAG.Commit, out var alphaError, VerifyCommitSignature: VerifyByCertifiedKeys), Is.True, alphaError);
+            Assert.That(atBeta. TryAppend(byAB.Commit, out var betaError,  VerifyCommitSignature: VerifyByCertifiedKeys), Is.True, betaError);
+
+            Assert.That(RoamingNetworkHistory.TryLoad(store, out var loaded, out var loadError), Is.True, loadError);
+
+            foreach (var (name, history) in new[] { ("Alpha", atAlpha), ("Beta", atBeta), ("Alpha, loaded again", loaded!) })
+            {
+
+                Assert.That(history.TryGetCommit(commitId, out var held), Is.True, name);
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(ChangeSetSignedAt(history, commitId),                     Is.EqualTo(all),     name);
+                    Assert.That(held!.ChangeSet!.Signatures[0].KeyId,                    Is.EqualTo(alpha),   $"{name}: whoever gave it to be signed first");
+                    Assert.That(SignedAt(history, commitId),                             Is.EqualTo(servers), name);
+                    Assert.That(NamedBy(held, alpha),                                    Is.EqualTo(new[] { alpha, beta  }), name);
+                    Assert.That(NamedBy(held, beta),                                     Is.EqualTo(new[] { alpha, gamma }), name);
+                    Assert.That(held.Signatures.All(signature => VerifyByCertifiedKeys(held, history.Head.RoamingNetwork, signature)), Is.True, $"{name}: every signature checks against the ones it names");
+                }
+
+            }
+
+        }
+
+        /// <summary>
+        /// The identifications of the keys the given commit is signed with at the given history, ordered.
+        /// </summary>
+        private static String[] SignedAt(RoamingNetworkHistory    History,
+                                         RoamingNetworkCommit_Id  CommitId)
+
+            => History.TryGetCommit(CommitId, out var commit)
+                   ? [ .. commit.Signatures.Select(signature => signature.KeyId).Order(StringComparer.Ordinal) ]
+                   : [];
+
+        /// <summary>
+        /// A commit signature counts only by the signatures of the change set it names: one naming a signature the commit
+        /// does not hold can not be checked, one naming fewer than the quorum asks for does not suffice, and a commit
+        /// holding a signature that covers the signatures of its change set unnamed (commitSignature/v1) takes no further
+        /// signatures of its change set, as that one would not check any more (SPECIFICATION.md, section 5.4).
+        /// </summary>
+        [Test]
+        public void A_commit_signature_counts_only_by_the_signatures_of_the_change_set_it_names()
+        {
+
+            var network    = BuildQuorumNetwork(2, T0, "Alpha", "Beta", "Gamma");
+            var history    = StartAttestedHistory(network, "Alpha", "Beta", "Gamma");
+            var other      = StartAttestedHistory(network, "Alpha", "Beta", "Gamma");
+
+            history.Signers = [ HolderSigner(network, "Alpha") ];
+            other.  Signers = [ HolderSigner(network, "Beta")  ];
+
+            var alpha      = HolderKey(network.Id, "Alpha", POIKeyKind.Signing).Public.Id;
+            var gamma      = HolderKey(network.Id, "Gamma", POIKeyKind.Signing).Public.Id;
+            var gammaKey   = HolderKey(network.Id, "Gamma", POIKeyKind.Signing).Private;
+
+            var changeSet  = ChangeSetSignedBy(history.Head.RoamingNetwork, "Alpha", "Beta", "Gamma");
+            var committed  = history.Commit(changeSet.WithSignatures([ changeSet.Signatures[0], changeSet.Signatures[1] ]));
+
+            Assert.That(committed.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), committed.ErrorResponse);
+
+            var commit     = committed.Commit!;
+
+            // Gamma's signature of the commit, naming the given signatures of its change set.
+            RoamingNetworkCommitSignature ByGamma(params String[] Named)
+            {
+                var unsigned = new RoamingNetworkCommitSignature(RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, "Gamma", T0.AddMinutes(5), "ES256", gamma, "-", Named);
+                return new RoamingNetworkCommitSignature(unsigned.Role, unsigned.Signer, unsigned.SignedAt, unsigned.Algorithm, unsigned.KeyId,
+                                                         Convert.ToBase64String(COSEAlgorithm.ES256.Sign(commit.GetSigningBytes(unsigned), gammaKey, Deterministic: true)),
+                                                         Named);
+            }
+
+            var notHeld      = new RoamingNetworkCommitSignature(RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, "Gamma", T0.AddMinutes(5), "ES256", gamma, "AAAA", [ alpha, gamma ]);
+            var tooFew       = history.TryAddSignatures(commit.Id, [ ByGamma(alpha) ],            VerifyByCertifiedKeys, out _, out _, out var tooFewError);
+            var notHeldHere  = history.TryAddSignatures(commit.Id, [ notHeld ],                   VerifyByCertifiedKeys, out _, out _, out var notHeldError);
+
+            // Unnamed, Gamma's signature covers Alpha's and Beta's in their order: then the commit takes no further ones.
+            var unnamed      = history.TryAddSignatures(commit.Id, [ commit.CreateSignature(gammaKey, gamma, COSEAlgorithm.ES256, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, "Gamma", T0.AddMinutes(5), NameChangeSetSignatures: false) ],
+                                                        VerifyByCertifiedKeys, out _, out _, out var unnamedError);
+            var byAG         = other.Commit(changeSet.WithSignatures([ changeSet.Signatures[0], changeSet.Signatures[2] ]));
+            var refused      = history.TryAppend(byAG.Commit!, out var refusedError, VerifyCommitSignature: VerifyByCertifiedKeys);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tooFew,         Is.False);
+                Assert.That(tooFewError,    Does.Contain("covers signatures of its change set that do not suffice"));
+                Assert.That(notHeldHere,    Is.False);
+                Assert.That(notHeldError,   Does.Contain($"covers a signature of its change set by '{gamma}', which the commit does not hold here"));
+                Assert.That(unnamed,        Is.True, unnamedError);
+                Assert.That(byAG.Status,    Is.EqualTo(RoamingNetworkCommitStatus.Committed), byAG.ErrorResponse);
+                Assert.That(refused,        Is.False);
+                Assert.That(refusedError,   Does.Contain("commitSignature/v1"));
+            }
+
+        }
+
+        /// <summary>
+        /// Hubs committing one change set of a quorum of two of three holders with other signatures, Alpha's and Beta's at
+        /// one, Alpha's and Gamma's at the other, whether connected then or connecting afterwards: each ends up holding the
+        /// commit with the signatures of its change set of all three holders and the signatures of both hubs.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task Hubs_committing_one_change_set_with_other_signatures_end_up_with_all_of_them(Boolean ConnectedBefore)
+        {
+
+            var network  = BuildQuorumNetwork(2, T0, "Alpha", "Beta", "Gamma");
+            var anchor   = AnchorOf(network);
+
+            await using var hubA = new HubNode("Alpha", StartAttestedHistory(network, "Alpha", "Beta", "Gamma"));
+            await using var hubB = new HubNode("Beta",  StartAttestedHistory(network, "Alpha", "Beta", "Gamma"));
+
+            SignsAsHolder(hubA, network);
+            SignsAsHolder(hubB, network);
+
+            var alpha      = HolderKey(network.Id, "Alpha", POIKeyKind.Signing).Public.Id;
+            var beta       = HolderKey(network.Id, "Beta",  POIKeyKind.Signing).Public.Id;
+            var gamma      = HolderKey(network.Id, "Gamma", POIKeyKind.Signing).Public.Id;
+
+            if (ConnectedBefore)
+                await hubB.ConnectToAsync(hubA, anchor, VerifyCommitSignature: VerifyByCertifiedKeys);
+
+            var changeSet  = ChangeSetSignedBy(hubA.History.Head.RoamingNetwork, "Alpha", "Beta", "Gamma");
+            var atA        = hubA.History.Commit(changeSet.WithSignatures([ changeSet.Signatures[0], changeSet.Signatures[1] ]));
+            var atB        = hubB.History.Commit(changeSet.WithSignatures([ changeSet.Signatures[0], changeSet.Signatures[2] ]));
+
+            Assert.That(atA.IsCommitted || atA.Status == RoamingNetworkCommitStatus.AlreadyCommitted, Is.True, atA.ErrorResponse);
+            Assert.That(atB.IsCommitted || atB.Status == RoamingNetworkCommitStatus.AlreadyCommitted, Is.True, atB.ErrorResponse);
+
+            var commitId   = atA.Commit!.Id;
+
+            if (!ConnectedBefore)
+                await hubB.ConnectToAsync(hubA, anchor, VerifyCommitSignature: VerifyByCertifiedKeys);
+
+            var all        = new[] { alpha, beta, gamma }.Order(StringComparer.Ordinal).ToArray();
+            var hubs       = new[] { alpha, beta }.Order(StringComparer.Ordinal).ToArray();
+            var together   = await Eventually(() => ChangeSetSignedAt(hubA.History, commitId).SequenceEqual(all) &&
+                                                    ChangeSetSignedAt(hubB.History, commitId).SequenceEqual(all) &&
+                                                    SignedAt(hubA, commitId).SequenceEqual(hubs) &&
+                                                    SignedAt(hubB, commitId).SequenceEqual(hubs));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(atB.Commit!.Id, Is.EqualTo(commitId), "not one commit");
+                Assert.That(together,       Is.True, $"Alpha holds [{String.Join(", ", SignedAt(hubA, commitId))}] over [{String.Join(", ", ChangeSetSignedAt(hubA.History, commitId))}], " +
+                                                     $"Beta [{String.Join(", ", SignedAt(hubB, commitId))}] over [{String.Join(", ", ChangeSetSignedAt(hubB.History, commitId))}]");
+            }
+
+        }
+
+        #endregion
+
         #region Signed_withdrawals_replicate_live_and_across_offline_reconnects_without_reviving()
 
         [Test]

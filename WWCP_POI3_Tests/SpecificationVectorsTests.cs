@@ -179,6 +179,73 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region A_commit_signature_naming_the_signatures_of_its_change_set()
+
+        /// <summary>
+        /// The commit of a change set of the example network, signed by alpha, beta and gamma, and a leader signature of it
+        /// naming the signatures of alpha and gamma (commitSignature/v2): its input holds exactly those two, in that order,
+        /// whether the commit holds the signature of beta as well or not (SPECIFICATION.md, sections 5.4 and 6).
+        /// </summary>
+        [Test]
+        public void A_commit_signature_naming_the_signatures_of_its_change_set()
+        {
+
+            const String ChangeSetId  = "c4ec27782f88544d59e3a778cd3fd165b0cef76eaf868132aebe1c426c1367f1";
+            const String Id           = "80556c12545e408a7e3ae2dc1e67fd678775d8fc92458d9b6a5b5c20de005476";
+            const String Input        = "{\"@context\":\"https://open.charging.cloud/contexts/wwcp/roamingNetwork/commitSignature/v2\",\"algorithm\":\"Ed25519\",\"changeSetSignatures\":[\"alpha\",\"gamma\"],\"commit\":{\"@context\":\"https://open.charging.cloud/contexts/wwcp/roamingNetwork/commit/v3\",\"@id\":\"80556c12545e408a7e3ae2dc1e67fd678775d8fc92458d9b6a5b5c20de005476\",\"changeSet\":{\"@id\":\"c4ec27782f88544d59e3a778cd3fd165b0cef76eaf868132aebe1c426c1367f1\",\"afterETags\":[[\"json\",\"sha256\",\"hex\",\"e1dd51bdced17d4e18f61fa384ba3a80b1c50348a51d1bda5726ce391cd59dda\"],[\"cbor\",\"sha256\",\"hex\",\"860d40352dbd5e159c29632854d0f3b728fc9519105b64f9eb564defe1ed2838\"]],\"beforeETags\":[[\"json\",\"sha256\",\"hex\",\"5592afaf5dfcceebc17c8a29f4493e061406f648b76a6fee8b6fe15d553c7108\"],[\"cbor\",\"sha256\",\"hex\",\"567697f19947efa4679a0e401e1e7c5f528ffb7ca0d3d7928d3b2ed02abef52d\"]],\"changes\":[{\"entityId\":\"rn1\",\"entityType\":\"RoamingNetwork\",\"kind\":\"UpdateProperty\",\"newValue\":\"https://rno.example/data\",\"oldValue\":null,\"propertyName\":\"dataSource\"}],\"createdAt\":\"2026-10-12T12:30:00.000Z\",\"roamingNetworkId\":\"rn1\",\"signatures\":[{\"algorithm\":\"Ed25519\",\"keyId\":\"alpha\",\"value\":\"QkFJ/W4Yy4JK0/mQupdWfXkcpCHUtFOu/yA8sVxyrh0D8UlZZGnV/7j8/Xc82OkT+N/hThojdwU9c0zHBvgjBw==\"},{\"algorithm\":\"Ed25519\",\"keyId\":\"gamma\",\"value\":\"55NArhj/en7gWw91ZOxGjzMvu+FqIDf4ch7qluaFGcMO/v2ZdwjISGUIlX69wEzNwSoovu3ChfwVU9bs7HHDCQ==\"}]},\"eTags\":[[\"json\",\"sha256\",\"hex\",\"e1dd51bdced17d4e18f61fa384ba3a80b1c50348a51d1bda5726ce391cd59dda\"],[\"cbor\",\"sha256\",\"hex\",\"860d40352dbd5e159c29632854d0f3b728fc9519105b64f9eb564defe1ed2838\"],[\"effectiveTree\",\"sha256\",\"hex\",\"7c1904731924aa204a337b38bc0c3bbd5ed19fe063b7ea997bcbaeb6ed8bdb07\"]],\"parentIds\":[\"498e076a90b8d71254c017a80d164442abaa99b4d11d4deb9b8c86576917c29a\"],\"revision\":1,\"roamingNetworkId\":\"rn1\"},\"keyId\":\"leader\",\"role\":\"leader\",\"signedAt\":\"2026-10-12T13:00:00.000Z\",\"signer\":\"leader.example.org\"}";
+            const String Value        = "HbXICPFSojEsAljuUhBFu/ap1DMjdt02m91TBpBaW1lScuIcdlWVDIfyqNIbAcbdsDg8zD/fuwYPVnkMiuDrCA==";
+
+            var network    = Network();
+            var genesis    = RoamingNetworkCommit.Genesis(network);
+            var leaderKey  = new Ed25519PrivateKeyParameters(Convert.FromHexString("101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"), 0);
+            var alphaKey   = new Ed25519PrivateKeyParameters(Convert.FromHexString("606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"), 0);
+            var betaKey    = new Ed25519PrivateKeyParameters(Convert.FromHexString("707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f"), 0);
+            var gammaKey   = new Ed25519PrivateKeyParameters(Convert.FromHexString("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"), 0);
+
+            var changeSet  = network.CreateChangeSet([ RoamingNetworkChange.UpdateProperty(network, "dataSource", null, "https://rno.example/data") ],
+                                                     CreatedAt: DateTimeOffset.Parse("2026-10-12T12:30:00Z")).
+                                     Sign(alphaKey, "alpha", COSEAlgorithm.Ed25519).
+                                     Sign(betaKey,  "beta",  COSEAlgorithm.Ed25519).
+                                     Sign(gammaKey, "gamma", COSEAlgorithm.Ed25519);
+
+            Assert.That(network.TryApplyPendingChangeSet(changeSet, out var next, out var applyError), Is.True, applyError);
+
+            // Committed where only the signatures of alpha and gamma came in, and signed there.
+            var byAG       = RoamingNetworkCommit.Next(genesis, changeSet.WithSignatures([ changeSet.Signatures[0], changeSet.Signatures[2] ]), next!);
+            var signature  = byAG.CreateSignature(leaderKey,
+                                                  "leader",
+                                                  COSEAlgorithm.Ed25519,
+                                                  RoamingNetworkCommitSignatureRoles.Leader,
+                                                  "leader.example.org",
+                                                  DateTimeOffset.Parse("2026-10-12T13:00:00Z"));
+
+            // The same commit, holding the signature of beta as well.
+            var held       = byAG.WithChangeSetSignatures([ changeSet.Signatures[1] ]);
+            var publicKey  = new Ed25519PublicKeyParameters(Convert.FromBase64String(PublicKey), 0);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(changeSet.Id.ToString(),                                                Is.EqualTo(ChangeSetId));
+                Assert.That(byAG.Id.ToString(),                                                     Is.EqualTo(Id));
+                Assert.That(held.Id,                                                                Is.EqualTo(byAG.Id), "signatures are not part of the identification");
+                Assert.That(held.ChangeSet!.Signatures.Select(s => s.KeyId),                        Is.EqualTo(new[] { "alpha", "beta", "gamma" }));
+
+                Assert.That(signature.ChangeSetSignatures,                                          Is.EqualTo(new[] { "alpha", "gamma" }));
+                Assert.That(signature.Context,                                                      Is.EqualTo(RoamingNetworkCommitSignature.JSONLDContextV2));
+                Assert.That(Encoding.UTF8.GetString(byAG.GetSigningBytes(signature)),               Is.EqualTo(Input));
+                Assert.That(Encoding.UTF8.GetString(held.GetSigningBytes(signature)),               Is.EqualTo(Input));
+                Assert.That(signature.Value,                                                        Is.EqualTo(Value));
+
+                Assert.That(byAG.VerifySignature(signature, publicKey, "leader", out var error),    Is.True, error);
+                Assert.That(held.VerifySignature(signature, publicKey, "leader", out error),        Is.True, error);
+
+            }
+
+        }
+
+        #endregion
+
         #region The_genesis_of_a_second_epoch()
 
         [Test]

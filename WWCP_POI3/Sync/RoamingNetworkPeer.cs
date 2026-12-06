@@ -929,7 +929,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     // Held here with signatures it lacks there, e.g. committed here at the same time: pushed back with them.
                     if (options.PushCommits &&
                         currentHistory.TryGetCommit(commit.Id, out var held) &&
-                        RoamingNetworkCommitSignature.NotYetIn(commit.Signatures, held.Signatures).Length > 0)
+                        HasSignaturesLackingIn(held, commit))
                     {
                         Volatile.Read(ref outgoing)?.Writer.TryWrite(held);
                     }
@@ -950,13 +950,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region (private) TakeCommitSignatures(SignaturesJSON)
 
         /// <summary>
-        /// Take the new signatures of a commit, e.g. of a roaming network operator.
+        /// Take the new signatures of a commit, e.g. of a roaming network operator, after the signatures of its change set
+        /// the other server holds, which they name (SPECIFICATION.md, section 5.4).
         /// A commit not held yet brings them along when it is fetched.
         /// </summary>
         private void TakeCommitSignatures(JObject SignaturesJSON)
         {
 
-            if (!RoamingNetworkCommitSignature.TryParseCommitSignatures(SignaturesJSON, out var commitId, out var signatures, out var errorResponse))
+            if (!RoamingNetworkCommitSignature.TryParseCommitSignatures(SignaturesJSON, out var commitId, out var signatures, out var changeSetSignatures, out var errorResponse))
             {
                 RaiseError("Invalid commit signatures: " + errorResponse, null);
                 return;
@@ -965,7 +966,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var currentHistory = History!;
 
             if (currentHistory.Contains(commitId) &&
-                !Taking(() => currentHistory.TryAddSignatures(commitId, signatures, options.VerifyCommitSignature, out _, out _, out errorResponse)))
+                !Taking(() => currentHistory.TryAddChangeSetSignatures(commitId, changeSetSignatures, options.VerifyChangeSetSignature, out _, out _, out errorResponse) &&
+                              currentHistory.TryAddSignatures         (commitId, signatures,          options.VerifyCommitSignature, out _, out _, out errorResponse)))
             {
                 RaiseError("The commit signatures of the leader can not be taken: " + errorResponse, null);
             }
@@ -1495,15 +1497,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     continue;
                 }
 
-                if (RoamingNetworkCommitSignature.NotYetIn(held.Signatures, there.Signatures).Length > 0 &&
-                    !Taking(() => currentHistory.TryAddSignatures(commitId, there.Signatures, options.VerifyCommitSignature, out held, out _, out var signaturesError)
-                                      || Refused(signaturesError)))
+                // The signatures of its change set first, which those of the commit name (SPECIFICATION.md, section 5.4).
+                if (HasSignaturesLackingIn(there, held) &&
+                    !Taking(() => currentHistory.TryAddChangeSetSignatures(commitId, there.ChangeSet?.Signatures ?? [], options.VerifyChangeSetSignature, out _, out _, out var changeSetSignaturesError) &&
+                                  currentHistory.TryAddSignatures         (commitId, there.Signatures,                   options.VerifyCommitSignature,    out held, out _, out changeSetSignaturesError)
+                                      || Refused(changeSetSignaturesError)))
                 {
                     continue;
                 }
 
-                if (RoamingNetworkCommitSignature.NotYetIn(there.Signatures, held!.Signatures).Length > 0)
-                    push.Add(held);
+                if (HasSignaturesLackingIn(held!, there))
+                    push.Add(held!);
 
             }
 
@@ -1519,6 +1523,20 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
 
         }
+
+        #endregion
+
+        #region (private static) HasSignaturesLackingIn(Commit, Other)
+
+        /// <summary>
+        /// Whether the given commit has signatures the other one of it lacks: of a key in a role it has none of, or of its
+        /// change set by a key it has none of (SPECIFICATION.md, section 5.4).
+        /// </summary>
+        private static Boolean HasSignaturesLackingIn(RoamingNetworkCommit  Commit,
+                                                      RoamingNetworkCommit  Other)
+
+            => RoamingNetworkCommitSignature.NotYetIn(Other.Signatures, Commit.Signatures).Length > 0 ||
+               (Commit.ChangeSet?.Signatures ?? []).Any(signature => !(Other.ChangeSet?.Signatures ?? []).Any(otherSignature => otherSignature.KeyId == signature.KeyId));
 
         #endregion
 

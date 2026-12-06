@@ -770,17 +770,32 @@ it, the charging station operator itself, or others.
 
 ```json
 { "role": "roamingNetworkOperator", "signer": "DE*RNO", "signedAt": "2026-10-12T13:00:00.000Z",
-  "algorithm": "Ed25519", "keyId": "rno", "value": "<Base64>" }
+  "algorithm": "Ed25519", "keyId": "rno", "changeSetSignatures": [ "alpha", "beta" ], "value": "<Base64>" }
 ```
 
 - **role:** `leader`, `roamingNetworkOperator`, `chargingStationOperator` or another one.
 - **signer:** optional, e.g. the identification of an operator, a text.
 - **signedAt:** MUST be written as `yyyy-MM-ddTHH:mm:ss.fffZ`, as it is signed as text.
+- **changeSetSignatures:** the signatures of the change set the signature covers, by their `keyId`s, in the order it
+  covers them (`commitSignature/v2`). A signature of a commit without a change set (a genesis) or of a merge, and
+  every signature of a checkpoint, names none (`commitSignature/v1`).
 
 A reader MUST refuse a signature naming another property, whatever else it names being signed by nobody, a `signer`
-that is not a text, and, embedded in a commit or a checkpoint, a signature naming its `@context`.
+that is not a text, `changeSetSignatures` that are no array of texts, name an empty `keyId` or one twice, or belong
+to a signature of a checkpoint, and, embedded in a commit or a checkpoint, a signature naming its `@context`. Written
+alone, a signature naming `changeSetSignatures` has the `@context` `commitSignature/v2`, one naming none
+`commitSignature/v1`.
 
-The signature input is the canonical JSON of
+The signature input of a signature naming `changeSetSignatures` is the canonical JSON of
+
+```json
+{ "@context": "https://open.charging.cloud/contexts/wwcp/roamingNetwork/commitSignature/v2", "algorithm": "…", "keyId": "…",
+  "role": "…", "signer": "…", "signedAt": "…", "changeSetSignatures": [ "…", … ],
+  "commit": <the commit with its @context, its @id and exactly the signatures of its change set named, in that order,
+             without the signatures of the commit> }
+```
+
+and of one naming none
 
 ```json
 { "@context": "https://open.charging.cloud/contexts/wwcp/roamingNetwork/commitSignature/v1", "algorithm": "…", "keyId": "…",
@@ -791,6 +806,18 @@ The signature input is the canonical JSON of
 So every signature covers the commit identification, the ETags of the resulting version, the
 change set and **the signatures of the change set**: whoever signs a commit confirms the data
 together with who signed it. The verification rules of section 4 apply.
+
+A commit signature names the signatures of the change set it covers, `changeSetSignatures`: their `keyId`s, in the
+order it covers them. Its input is the commit with exactly those signatures of its change set, in that order. A
+signature counts only when the signatures it names meet the requirements of the change set (section 4), checked by
+the keys of the version the change set applies to; a server not holding that version, as for the head of a snapshot,
+takes only signatures naming every signature of the change set it holds. A server holding a commit takes further
+valid signatures of its change set, one of each key, the first, ordered as below, so that commits taken from several
+servers hold all of them and every commit signature can be checked against the ones it names: with a quorum of two
+of three, a commit signed over the signatures of A and B at one server and one signed over those of A and C at
+another end up as one commit holding A, B and C, each commit signature checked against the two it names. A signature
+not naming them (`commitSignature/v1`) covers every signature of the change set in the order the commit holds them,
+and a server adds none to a commit holding such a signature.
 
 A server MUST verify every signature of a commit before it takes the commit,
 and MAY require signatures in certain roles. Signatures added to a commit or a checkpoint a server holds are taken one
@@ -805,19 +832,21 @@ verified by the keys of the version
 the commit leads to: for the head of a snapshot the version of the snapshot, as an attestation is
 verified in the version it attests; a signature added later to a commit, in the version of that
 commit. Signatures added later are sent with
-`signCommit` over the WebSocket or `POST …/history/commits/{commitId}/signatures`, and pushed
-on the topic `commitSignatures`.
+`signCommit` over the WebSocket or `POST …/history/commits/{commitId}/signatures`, naming only signatures of the change
+set the server holds, and pushed on the topic `commitSignatures`, together with the signatures of the change set the
+commit holds (`changeSetSignatures`), which the receiving server takes first.
 
 A change set committed at two servers at the same time is one commit, as its identification leaves the signatures
-out, held at each with the signatures made there. As a commit signature covers the signatures of the change set in
-their order, a server MUST commit a change set whose signatures it gathered while it waited (4.2) with the first
+out, held at each with the signatures made there. As a commit signature covers the signatures of the change set it
+names in their order, a server MUST commit a change set whose signatures it gathered while it waited (4.2) with the first
 one, of whoever gave it to be signed, first and the others ordered by `keyId` (ordinal): servers holding the same
 signatures, gathered in another order, so sign the same commit; a change set given complete at once keeps its order.
 A server SHOULD sign the commit it holds of a change set it commits, also when taken from another one first, as it
 signs its own; and servers following one another SHOULD exchange the signatures of the commits both hold: those added
 later as they come, sending the commit with them along to the other server, which takes the ones it lacks, and once
 connected those of the latest commits both hold (POI3: the 16 latest each of them names,
-`ExchangeSignaturesOfLatestCommits`), so that each ends up with all of them.
+`ExchangeSignaturesOfLatestCommits`), the signatures of their change sets included, so that each ends up with all
+of them.
 
 ### 5.5 The commits missing elsewhere, and what a read may cost
 
@@ -892,6 +921,27 @@ Signature value:
 
 ```
 x/h7//+MgkH18ljzmyXAIoirilwduHRjK9j/9/vKZIOPyO2Ir1eSbvfFkj1kSy9TwTIeMdqLAU22aOj7g1cGAA==
+```
+
+**A commit signature naming the signatures of its change set** (`commitSignature/v2`, section 5.4). A change set
+setting the `dataSource` of `rn1` to `https://rno.example/data`, created at 2026-10-12T12:30:00.000Z, identification
+`c4ec27782f88544d59e3a778cd3fd165b0cef76eaf868132aebe1c426c1367f1`, signed with the Ed25519 keys of the private seeds
+`606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f` (`alpha`),
+`707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f` (`beta`) and
+`808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f` (`gamma`), in that order, is committed on the
+genesis commit as `80556c12545e408a7e3ae2dc1e67fd678775d8fc92458d9b6a5b5c20de005476`. A leader signs it, with the key above, signed at
+2026-10-12T13:00:00.000Z, where only the signatures of `alpha` and `gamma` came in: it names them,
+`"changeSetSignatures":["alpha","gamma"]`. Signature input, the same whether the commit holds the signature of
+`beta` as well or not:
+
+```json
+{"@context":"https://open.charging.cloud/contexts/wwcp/roamingNetwork/commitSignature/v2","algorithm":"Ed25519","changeSetSignatures":["alpha","gamma"],"commit":{"@context":"https://open.charging.cloud/contexts/wwcp/roamingNetwork/commit/v3","@id":"80556c12545e408a7e3ae2dc1e67fd678775d8fc92458d9b6a5b5c20de005476","changeSet":{"@id":"c4ec27782f88544d59e3a778cd3fd165b0cef76eaf868132aebe1c426c1367f1","afterETags":[["json","sha256","hex","e1dd51bdced17d4e18f61fa384ba3a80b1c50348a51d1bda5726ce391cd59dda"],["cbor","sha256","hex","860d40352dbd5e159c29632854d0f3b728fc9519105b64f9eb564defe1ed2838"]],"beforeETags":[["json","sha256","hex","5592afaf5dfcceebc17c8a29f4493e061406f648b76a6fee8b6fe15d553c7108"],["cbor","sha256","hex","567697f19947efa4679a0e401e1e7c5f528ffb7ca0d3d7928d3b2ed02abef52d"]],"changes":[{"entityId":"rn1","entityType":"RoamingNetwork","kind":"UpdateProperty","newValue":"https://rno.example/data","oldValue":null,"propertyName":"dataSource"}],"createdAt":"2026-10-12T12:30:00.000Z","roamingNetworkId":"rn1","signatures":[{"algorithm":"Ed25519","keyId":"alpha","value":"QkFJ/W4Yy4JK0/mQupdWfXkcpCHUtFOu/yA8sVxyrh0D8UlZZGnV/7j8/Xc82OkT+N/hThojdwU9c0zHBvgjBw=="},{"algorithm":"Ed25519","keyId":"gamma","value":"55NArhj/en7gWw91ZOxGjzMvu+FqIDf4ch7qluaFGcMO/v2ZdwjISGUIlX69wEzNwSoovu3ChfwVU9bs7HHDCQ=="}]},"eTags":[["json","sha256","hex","e1dd51bdced17d4e18f61fa384ba3a80b1c50348a51d1bda5726ce391cd59dda"],["cbor","sha256","hex","860d40352dbd5e159c29632854d0f3b728fc9519105b64f9eb564defe1ed2838"],["effectiveTree","sha256","hex","7c1904731924aa204a337b38bc0c3bbd5ed19fe063b7ea997bcbaeb6ed8bdb07"]],"parentIds":["498e076a90b8d71254c017a80d164442abaa99b4d11d4deb9b8c86576917c29a"],"revision":1,"roamingNetworkId":"rn1"},"keyId":"leader","role":"leader","signedAt":"2026-10-12T13:00:00.000Z","signer":"leader.example.org"}
+```
+
+Signature value:
+
+```
+HbXICPFSojEsAljuUhBFu/ap1DMjdt02m91TBpBaW1lScuIcdlWVDIfyqNIbAcbdsDg8zD/fuwYPVnkMiuDrCA==
 ```
 
 **Effective tree** (section 8.2). The EVSE names no templates, so the effective content is the content.

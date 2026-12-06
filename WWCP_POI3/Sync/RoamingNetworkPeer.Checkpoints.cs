@@ -438,7 +438,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                         ),
                                                                         out _,
                                                                         out var signatures,
-                                                                        out var errorResponse))
+                                                                        out var errorResponse,
+                                                                        OfACheckpoint: true))
             {
                 RaiseError("Invalid checkpoint signatures!", null);
                 return;
