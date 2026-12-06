@@ -54,13 +54,34 @@ namespace cloud.charging.open.protocols.WWCP.POI
     /// <summary>
     /// Verification policy for <see cref="CheckpointEvidenceRecord.TryVerify"/>.
     /// </summary>
+    /// <param name="RequireOperatorQuorum">Whether the record needs signatures of the RNO quorum.</param>
+    /// <param name="Witnesses">The witnesses the verifier trusts.</param>
+    /// <param name="RequiredWitnesses">How many trusted witnesses the record needs.</param>
+    /// <param name="Revocations">Keys revoked from a point in time on.</param>
+    /// <param name="AcceptedAlgorithms">The signature algorithms the verifier counts signatures of, besides the record
+    /// listing them; <see cref="DefaultAcceptedAlgorithms"/> unless given (SPECIFICATION.md 14.13).</param>
     public sealed record CheckpointEvidencePolicy(Boolean                        RequireOperatorQuorum = true,
                                                   IReadOnlyList<TrustedWitness>? Witnesses             = null,
                                                   UInt32                         RequiredWitnesses     = 0,
-                                                  IReadOnlyList<KeyRevocation>?  Revocations           = null)
+                                                  IReadOnlyList<KeyRevocation>?  Revocations           = null,
+                                                  IReadOnlyCollection<String>?   AcceptedAlgorithms    = null)
     {
+
+        /// <summary>
+        /// The signature algorithms a verifier counts signatures of unless told otherwise: post-quantum ones only, as
+        /// an evidence record outlives the classical algorithms it was made against (SPECIFICATION.md 14.13).
+        /// </summary>
+        public static readonly ImmutableArray<String> DefaultAcceptedAlgorithms = [ "ML-DSA-65", "ML-DSA-87" ];
+
         public Boolean IsRevoked(String KeyId, DateTimeOffset At)
             => Revocations?.Any(r => r.KeyId == KeyId && At >= r.InvalidFrom) == true;
+
+        /// <summary>
+        /// Whether the verifier counts signatures of the given algorithm.
+        /// </summary>
+        public Boolean Accepts(String Algorithm)
+            => (AcceptedAlgorithms ?? DefaultAcceptedAlgorithms).Contains(Algorithm);
+
     }
 
     /// <summary>
@@ -86,6 +107,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public const String JSONLDContext          = "https://open.charging.cloud/contexts/wwcp/roamingNetwork/checkpointEvidenceRecord/v1";
         public const String SignatureJSONLDContext = "https://open.charging.cloud/contexts/wwcp/roamingNetwork/checkpointEvidenceRecordSignature/v1";
         public const Int32  MaxSize                = 2 * 1024 * 1024;
+
+        /// <summary>
+        /// The post-quantum signature algorithms, one of which the signatureAlgorithms of every record names
+        /// (SPECIFICATION.md 14.13).
+        /// </summary>
+        public static readonly ImmutableArray<String> PostQuantumAlgorithms = [ "ML-DSA-44", "ML-DSA-44-Ed25519", "ML-DSA-65", "ML-DSA-87" ];
 
         private String? digest;
 
@@ -393,6 +420,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 sigAlgsBuilder.Add(algName);
             }
 
+            if (!sigAlgsBuilder.Any(PostQuantumAlgorithms.Contains))
+            {
+                ErrorResponse = $"Checkpoint evidence record signatureAlgorithms must name a post-quantum algorithm ({String.Join(", ", PostQuantumAlgorithms)})!";
+                return false;
+            }
+
             if (json["checkpoints"] is not JArray cpArr || cpArr.Count is < 1 or > 1024)
             {
                 ErrorResponse = "Checkpoint evidence record checkpoints must hold 1 to 1024 entries!";
@@ -562,6 +595,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            if (!SignatureAlgorithms.Any(policy.Accepts))
+            {
+                ErrorResponse = $"Checkpoint evidence record accepts none of the signature algorithms of the verifier ({String.Join(", ", (policy.AcceptedAlgorithms ?? CheckpointEvidencePolicy.DefaultAcceptedAlgorithms).Order(StringComparer.Ordinal))})!";
+                return false;
+            }
+
             if (Sequence > 0)
             {
                 if (PreviousRecord is null)
@@ -624,6 +663,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             foreach (var sig in Signatures)
             {
                 if (!SignatureAlgorithms.Contains(sig.Algorithm) ||
+                    !policy.Accepts(sig.Algorithm)               ||
                     sig.SignedAt < CreatedAt                     ||
                     sig.SignedAt > Authority.EvaluatedAt         ||
                     policy.IsRevoked(sig.KeyId, sig.SignedAt))

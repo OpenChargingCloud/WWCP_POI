@@ -232,6 +232,8 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             var (edSignPriv,  edSignPub)  = EdKey(0x34, Holder: "Beta",  Usages: [ POIKeyUsages.Party ]);
             var (wit1Priv,    wit1Pub)    = EdKey(0x35);
             var (wit2Priv,    wit2Pub)    = EdKey(0x36);
+            var (pqBetaPriv,  pqBetaPub)  = MLDsaKey(0x37, Holder: "Beta", Usages: [ POIKeyUsages.Party ]);
+            var (pqWit1Priv,  pqWit1Pub)  = MLDsaKey(0x38);
 
             var baseNet = StationProofTests.NewNetwork();
             var rnId    = baseNet.Id;
@@ -245,9 +247,10 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
                          2, rnId, rnoId, orderedIds,
                          T0, T0.AddDays(30));
 
-            var certAlpha = RoamingNetworkSigningKeyCertificate.Create(alphaIdPriv, COSEAlgorithm.Ed25519, rnoId, pqSignPub, T0);
-            var certBeta  = RoamingNetworkSigningKeyCertificate.Create(betaIdPriv,  COSEAlgorithm.Ed25519, rnoId, edSignPub, T0);
-            var orderedCerts = new RoamingNetworkSigningKeyCertificate[] { certAlpha, certBeta }.OrderBy(c => c.SigningKey.Id, StringComparer.Ordinal).ToArray();
+            var certAlpha  = RoamingNetworkSigningKeyCertificate.Create(alphaIdPriv, COSEAlgorithm.Ed25519, rnoId, pqSignPub, T0);
+            var certBeta   = RoamingNetworkSigningKeyCertificate.Create(betaIdPriv,  COSEAlgorithm.Ed25519, rnoId, edSignPub, T0);
+            var certBetaPQ = RoamingNetworkSigningKeyCertificate.Create(betaIdPriv,  COSEAlgorithm.Ed25519, rnoId, pqBetaPub, T0);
+            var orderedCerts = new RoamingNetworkSigningKeyCertificate[] { certAlpha, certBeta, certBetaPQ }.OrderBy(c => c.SigningKey.Id, StringComparer.Ordinal).ToArray();
 
             var netJson = baseNet.ToJSON(IncludeETags: false);
             var opJson  = (JObject) netJson["operator"]!;
@@ -316,7 +319,8 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
                 await httpServer.DisposeAsync();
             }
 
-            // 2. Post-Quantum CheckpointEvidenceRecord (sha512 + ML-DSA-65 + Ed25519 + renewal chain)!
+            // 2. Post-Quantum CheckpointEvidenceRecord (sha512 + ML-DSA-65 + Ed25519 + renewal chain)! Only the
+            //    ML-DSA-65 signatures count by default, the Ed25519 ones are passed over (14.13).
             Assert.That(RoamingNetworkTrustContext.TryCreate(anchor, ks, orderedIds.Select(k => k.Id), out var trustCtx, out var tcErr, At: T0.AddMinutes(10)),
                         Is.True, tcErr);
 
@@ -329,14 +333,17 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             var er0Json = (JObject) er0Unsigned.DeepClone();
             er0Json["signatures"] = new JArray(
                 CheckpointEvidenceRecord.Sign(er0Unsigned, pqSignPriv, pqSignPub.Id, COSEAlgorithm.MLDsa65, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, rnoStr, T0.AddMinutes(5)),
+                CheckpointEvidenceRecord.Sign(er0Unsigned, pqBetaPriv, pqBetaPub.Id, COSEAlgorithm.MLDsa65, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, rnoStr, T0.AddMinutes(5)),
                 CheckpointEvidenceRecord.Sign(er0Unsigned, edSignPriv, edSignPub.Id, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, rnoStr, T0.AddMinutes(5)),
+                CheckpointEvidenceRecord.Sign(er0Unsigned, pqWit1Priv, pqWit1Pub.Id, COSEAlgorithm.MLDsa65, RoamingNetworkCommitSignatureRoles.Witness,                "WITNESS-1", T0.AddMinutes(5)),
                 CheckpointEvidenceRecord.Sign(er0Unsigned, wit1Priv,   wit1Pub.Id,   COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.Witness,                "WITNESS-1", T0.AddMinutes(5))
             );
 
             Assert.That(CheckpointEvidenceRecord.TryParse(er0Json, out var er0, out var er0ParseErr), Is.True, er0ParseErr);
             var erPolicy = new CheckpointEvidencePolicy(
                                RequireOperatorQuorum: true,
-                               Witnesses:             [ new TrustedWitness("WITNESS-1", wit1Pub) ],
+                               Witnesses:             [ new TrustedWitness("WITNESS-1", wit1Pub),
+                                                        new TrustedWitness("WITNESS-1", pqWit1Pub) ],
                                RequiredWitnesses:     1);
             Assert.That(er0!.TryVerify(trustCtx!, (JObject) netJson["operator"]!, [ cp0! ], erPolicy, out var verEr0, out var er0VerErr),
                         Is.True, er0VerErr);
@@ -353,7 +360,9 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             var er1Json = (JObject) er1Unsigned.DeepClone();
             er1Json["signatures"] = new JArray(
                 CheckpointEvidenceRecord.Sign(er1Unsigned, pqSignPriv, pqSignPub.Id, COSEAlgorithm.MLDsa65, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, rnoStr, T0.AddMinutes(8)),
+                CheckpointEvidenceRecord.Sign(er1Unsigned, pqBetaPriv, pqBetaPub.Id, COSEAlgorithm.MLDsa65, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, rnoStr, T0.AddMinutes(8)),
                 CheckpointEvidenceRecord.Sign(er1Unsigned, edSignPriv, edSignPub.Id, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, rnoStr, T0.AddMinutes(8)),
+                CheckpointEvidenceRecord.Sign(er1Unsigned, pqWit1Priv, pqWit1Pub.Id, COSEAlgorithm.MLDsa65, RoamingNetworkCommitSignatureRoles.Witness,                "WITNESS-1", T0.AddMinutes(8)),
                 CheckpointEvidenceRecord.Sign(er1Unsigned, wit1Priv,   wit1Pub.Id,   COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.Witness,                "WITNESS-1", T0.AddMinutes(8))
             );
             Assert.That(CheckpointEvidenceRecord.TryParse(er1Json, out var er1, out _), Is.True);

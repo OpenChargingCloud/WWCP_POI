@@ -247,7 +247,8 @@ Specified and implemented long-term retention across compaction, GDPR erasure, a
   cryptographically verifiable.
 * **Post-quantum checkpoint evidence records & emergency epoch recovery (`11.6` points 1 & 2, `14.13`, `14.14`):**
   Implements RFC 4998-style `CheckpointEvidenceRecord` (`checkpointEvidenceRecord/v1`, `sha384` / `sha512`, renewal
-  chaining via `previousRecordDigest`) and witness-anchored `EpochRecovery` (`epochRecovery/v1`, surviving holder +
+  chaining via `previousRecordDigest`, counting only signatures in algorithms the verifier accepts, post-quantum ones by
+  default) and witness-anchored `EpochRecovery` (`epochRecovery/v1`, surviving holder +
   independent witness organization quorums, byte-for-byte infrastructure preservation check, review-before-trust output).
 * **General proofs of absence (`8.4`, `8.8` point 5, `14.12`):** Generalizes ordinal bounding-leaf non-inclusion proofs
   (`empty-array`, `complete-array`, `before-first`, `after-last`, `between-adjacent`, and `absentAncestor`) across all

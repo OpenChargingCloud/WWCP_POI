@@ -2184,6 +2184,8 @@ GET ~/RNs/{RN_Id}/history/epochs/{epoch}/commits/{commitId}[/proof]    a commit,
 3. **Price and status statement digests** stay SHA-256 (`https://open.charging.cloud/contexts/wwcp/roamingNetwork/priceStatement/v1`
    and `https://open.charging.cloud/contexts/wwcp/roamingNetwork/statusStatement/v1`); later contexts change them.
 4. **Archived epochs:** when a server drops an old epoch, and where it is kept then.
+5. **Anchored signing times:** `signedAt` of evidence records (14.13) and of other signatures is stated by the signer;
+   a time stamp of an independent authority (RFC 3161) or a witness log would prove when a signature was made.
 
 ## 12. Prices at runtime
 
@@ -3411,7 +3413,8 @@ re-attest historical checkpoints in a **checkpoint evidence record** (after RFC 
 - **Hash agility & deterministic Merkle binding:**
   - `hashAlgorithm` MUST be `"sha384"` or `"sha512"` (never `"sha256"`, so every evidence record upgrades hash strength
     to at least 384 bits). `signatureAlgorithms` (1 to 8 distinct canonical COSE algorithm names in ordinal order)
-    declares the signature algorithms accepted on this record.
+    declares the signature algorithms accepted on this record, and MUST name at least one post-quantum algorithm
+    (`ML-DSA-44`, `ML-DSA-44-Ed25519`, `ML-DSA-65`, `ML-DSA-87`): a record naming classical algorithms only is refused.
   - `checkpoints` holds 1 to 1,024 entries of `sourceEpoch` (`1 ≤ sourceEpoch ≤ targetEpoch`), strictly ordered by
     checkpoint `sequence` without duplicates. For each actual `Checkpoint` verified against the record, its
     `roamingNetworkId`, `epoch == sourceEpoch`, `@id == checkpointId`, `sequence`, `commitId`, `eTags`, and
@@ -3427,6 +3430,15 @@ re-attest historical checkpoints in a **checkpoint evidence record** (after RFC 
   - Each signature signs the canonical JSON of
     `{ "@context": "https://open.charging.cloud/contexts/wwcp/roamingNetwork/checkpointEvidenceRecordSignature/v1", "algorithm", "keyId", "role", "signer"?, "signedAt", "evidenceRecord": <record without signatures, with @context> }`
     using an algorithm listed in `signatureAlgorithms`, with `signedAt ≥ createdAt` (and `≤ evaluatedAt`).
+  - Which algorithms count is the verifier's choice, not the record's: a signature counts only when its algorithm is
+    also one of the verifier's `acceptedAlgorithms`, by default `ML-DSA-65` and `ML-DSA-87`, for the RNO quorum and for
+    witnesses alike. A record outlives the classical algorithms it was made against, and once they are broken anybody
+    could make a classical signature. Signatures in other algorithms may stand on the record (hybrid) and are passed
+    over. A verifier refuses a record whose `signatureAlgorithms` name none of its `acceptedAlgorithms`. A verifier MAY
+    accept classical algorithms explicitly, as long as they are not weak; the record then proves no more than they do.
+  - `signedAt` is stated by the signer: it says at which time keys are checked (validity, `revocations`), it does not
+    prove when the signature was made. A revocation whose `invalidFrom` is the time of a compromise refuses signatures
+    a compromised key backdates; a time anchored independently of the signer is an open point (11.6 point 5).
   - RNO signatures (`role == "roamingNetworkOperator"`) are verified under a current or historical `TrustContext` /
     `OperatorTrust` at `sig.signedAt` (`requiredConsensus` distinct RNO holders when `requireOperatorQuorum` is `true`,
     the default); witness signatures (`role == "witness"`) are verified against locally trusted `TrustedWitness` keys
