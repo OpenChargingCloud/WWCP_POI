@@ -75,6 +75,21 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public RoamingNetworkHistoryRetention   Retention    { get; set; } = RoamingNetworkHistoryRetention.KeepEverything;
 
         /// <summary>
+        /// The checkpoints whose commit this history may compact to, whether compacted by the size of its log, by a
+        /// scheduler or when told to: by default those carrying the quorum of the roaming network operator, every one where
+        /// the version of its commit names no operator with signing keys, so no quorum to ask for; a scheduler sets its own
+        /// check. Without such a checkpoint, a history with checkpoints drops no commits and only writes its log anew
+        /// (SPECIFICATION.md, section 10.6).
+        /// </summary>
+        public Func<RoamingNetworkCheckpoint, Boolean>  CompactsTo
+        {
+            get => Volatile.Read(ref compactsTo) ?? CarriesTheOperatorQuorumAskedFor;
+            set => Volatile.Write(ref compactsTo, value);
+        }
+
+        private Func<RoamingNetworkCheckpoint, Boolean>? compactsTo;
+
+        /// <summary>
         /// The number of entries of the log of the store since its base.
         /// </summary>
         public Int64                            LogEntries
@@ -360,8 +375,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         /// <param name="ErrorResponse">Why it failed, if it did.</param>
         /// <param name="CompactsTo">The checkpoints whose commit may become the new root, e.g. those carrying the witness
-        /// signatures a scheduler waits for; every one when null. A history with checkpoints compacts only to the commit of
-        /// one of them, and with none of them to no commit (SPECIFICATION.md, section 10.6).</param>
+        /// signatures a scheduler waits for; those of the property CompactsTo when null. A history with checkpoints compacts
+        /// only to the commit of one of them, and with none of them to no commit (SPECIFICATION.md, section 10.6).</param>
         /// <returns>Whether the history was compacted.</returns>
         public Boolean Compact([NotNullWhen(false)] out String?            ErrorResponse,
                                Func<RoamingNetworkCheckpoint, Boolean>?  CompactsTo   = null)
@@ -373,7 +388,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 try
                 {
 
-                    var newRoot   = FindNewRoot(CompactsTo);
+                    var newRoot   = FindNewRoot(CompactsTo ?? this.CompactsTo);
                     var archived  = newRoot.Id == commits[0].Id ? new HashSet<RoamingNetworkCommit_Id>() : Ancestors(newRoot.Id);
                     archived.Remove(newRoot.Id);
 

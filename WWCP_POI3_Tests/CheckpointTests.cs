@@ -720,6 +720,9 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
                                                   CompactAfterLogEntries     = Int64.MaxValue
                                               });
 
+            // Where the history compacts to is checked here, not the quorum: compacted to any checkpoint.
+            history.CompactsTo = _ => true;
+
             Commit(history, "v1");
             Commit(history, "v2");
             var cp0      = Checkpoint(history, 10);

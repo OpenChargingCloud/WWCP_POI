@@ -114,6 +114,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region Data
 
         private readonly RoamingNetworkCheckpointSchedulerOptions  options;
+        private readonly Func<RoamingNetworkCheckpoint, Boolean>    compactsTo;
+        private readonly Func<RoamingNetworkCheckpoint, Boolean>    compactedToBefore;
         private readonly TimeProvider                              timeProvider;
         private readonly Lock                                      tickLock = new ();
         private          CancellationTokenSource?                  cts;
@@ -148,6 +150,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
             this.options       = Options ?? new RoamingNetworkCheckpointSchedulerOptions();
             this.timeProvider  = this.options.TimeProvider ?? TimeProvider.System;
             this.startedAt     = this.timeProvider.GetUtcNow();
+
+            // The history compacts by the size of its log to the checkpoints this scheduler compacts to, too
+            // (SPECIFICATION.md, section 10.6).
+            this.compactedToBefore    = this.History.CompactsTo;
+            this.compactsTo           = IsCheckpointEligibleForCompaction;
+            this.History.CompactsTo   = this.compactsTo;
 
             if (this.options.CoSignPeerCheckpoints)
             {
@@ -428,6 +436,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             History.OnCheckpoint           -= OnCheckpointTaken;
             History.OnCheckpointSignatures -= OnCheckpointSignaturesTaken;
+
+            if (History.CompactsTo == compactsTo)
+                History.CompactsTo = compactedToBefore;
 
             CancellationTokenSource? toCancel;
             Task?                    toWait;

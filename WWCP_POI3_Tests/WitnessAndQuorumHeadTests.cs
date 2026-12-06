@@ -766,6 +766,152 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
 
         #endregion
 
+        #region Compaction_by_the_size_of_its_log_drops_commits_only_to_a_checkpoint_with_the_operator_quorum()
+
+        /// <summary>
+        /// A history compacting by the size of its log drops commits only before the commit of a checkpoint carrying the
+        /// quorum of the roaming network operator: signed by one of two holders, it keeps every commit; once the second
+        /// one signed, it compacts to its commit (SPECIFICATION.md, section 10.6).
+        /// </summary>
+        [Test]
+        public async Task Compaction_by_the_size_of_its_log_drops_commits_only_to_a_checkpoint_with_the_operator_quorum()
+        {
+
+            var network    = BuildQuorumNetworkWithGefKey(2, T0, out _, "Alpha", "Beta");
+            var archive    = new RoamingNetworkHistoryMemoryArchive();
+            var history    = StartSingleHolderHistory(network,
+                                                      "Alpha",
+                                                      new RoamingNetworkHistoryMemoryStore(),
+                                                      new RoamingNetworkHistoryRetention {
+                                                          RetainCommits           = 1,
+                                                          CompactAfterLogEntries  = 4
+                                                      },
+                                                      archive);
+
+            void Commit(Int32 Revision)
+            {
+                var current    = history.Head.RoamingNetwork;
+                var changeSet  = SignByHolders(
+                                     current.CreateChangeSet(
+                                         [ RoamingNetworkChange.UpdateProperty(current, "dataSource", null, $"https://rno.example/rev-{Revision}") ],
+                                         CreatedAt: Timestamp.Now.AddMinutes(-1).AddSeconds(Revision)
+                                     ),
+                                     network.Id,
+                                     "Alpha", "Beta"
+                                 );
+                var result     = history.Commit(changeSet);
+                Assert.That(result.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), result.ErrorResponse);
+            }
+
+            Commit(1);
+            Assert.That(history.TryMakeCheckpoint(out var checkpoint, out var checkpointError), Is.True, checkpointError);
+
+            // The log is long enough after these, but the checkpoint is signed by Alpha alone.
+            Commit(2);
+            Commit(3);
+            Commit(4);
+
+            var compactedEarly  = await Eventually(() => history.Root.Revision != 0, Attempts: 40);
+
+            Assert.That(history.TryAddCheckpointSignatures(checkpoint!.Id,
+                                                           [ HolderPartySigner(network.Id, "Beta").Sign(checkpoint) ],
+                                                           (_, _) => true,
+                                                           out _,
+                                                           out _,
+                                                           out var error),
+                        Is.True,
+                        error);
+
+            Commit(5);
+
+            var compacted       = await Eventually(() => history.Root.Revision != 0);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(compactedEarly,          Is.False, "commits dropped before a checkpoint without the quorum of the operator");
+                Assert.That(compacted,               Is.True,  "not compacted to the checkpoint carrying the quorum");
+                Assert.That(history.Root.Id,         Is.EqualTo(checkpoint.CommitId));
+                Assert.That(archive.Segments,        Has.Count.EqualTo(1));
+            }
+
+        }
+
+        #endregion
+
+        #region A_scheduler_asking_for_witnesses_bounds_the_compaction_by_the_size_of_the_log_too()
+
+        /// <summary>
+        /// A scheduler asking for the signatures of trusted witnesses before compacting sets its check for the compaction
+        /// by the size of the log, too, also when it does not compact itself: no commits are dropped before a checkpoint no
+        /// trusted witness signed. Disposed, it gives the check back (SPECIFICATION.md, section 10.6).
+        /// </summary>
+        [Test]
+        public async Task A_scheduler_asking_for_witnesses_bounds_the_compaction_by_the_size_of_the_log_too()
+        {
+
+            var network    = BuildQuorumNetworkWithGefKey(1, T0, out _, "Alpha");
+            var history    = StartSingleHolderHistory(network,
+                                                      "Alpha",
+                                                      new RoamingNetworkHistoryMemoryStore(),
+                                                      new RoamingNetworkHistoryRetention {
+                                                          RetainCommits           = 1,
+                                                          CompactAfterLogEntries  = 4
+                                                      },
+                                                      new RoamingNetworkHistoryMemoryArchive());
+
+            var scheduler  = new RoamingNetworkCheckpointScheduler(history, new RoamingNetworkCheckpointSchedulerOptions {
+                                 MakeCheckpoints                         = false,
+                                 CoSignPeerCheckpoints                   = false,
+                                 RefreshAttestations                     = false,
+                                 AutoCompact                             = false,
+                                 RequiredWitnessSignaturesForCompaction  = 1,
+                                 TrustedWitnesses                        = [ new TrustedWitness("witness-a.example", POIPublicKey.From(Witness1CheckpointKey)) ]
+                             });
+
+            void Commit(Int32 Revision)
+            {
+                var current    = history.Head.RoamingNetwork;
+                var changeSet  = SignByHolders(
+                                     current.CreateChangeSet(
+                                         [ RoamingNetworkChange.UpdateProperty(current, "dataSource", null, $"https://rno.example/rev-{Revision}") ],
+                                         CreatedAt: Timestamp.Now.AddMinutes(-1).AddSeconds(Revision)
+                                     ),
+                                     network.Id,
+                                     "Alpha"
+                                 );
+                var result     = history.Commit(changeSet);
+                Assert.That(result.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), result.ErrorResponse);
+            }
+
+            Commit(1);
+            Assert.That(history.TryMakeCheckpoint(out var checkpoint, out var checkpointError), Is.True, checkpointError);
+
+            // The quorum of the operator, but no witness.
+            Assert.That(history.HasOperatorQuorumOnCheckpoint(checkpoint!), Is.True);
+
+            Commit(2);
+            Commit(3);
+            Commit(4);
+
+            var compactedEarly  = await Eventually(() => history.Root.Revision != 0, Attempts: 40);
+
+            await scheduler.DisposeAsync();
+
+            Commit(5);
+
+            var compacted       = await Eventually(() => history.Root.Revision != 0);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(compactedEarly,          Is.False, "commits dropped before a checkpoint no trusted witness signed");
+                Assert.That(compacted,               Is.True,  "the check of the scheduler stayed after it was disposed");
+                Assert.That(history.Root.Id,         Is.EqualTo(checkpoint.CommitId));
+            }
+
+        }
+
+        #endregion
+
         #region Witness_service_refuses_split_view_checkpoint_of_same_sequence()
 
         [Test]

@@ -70,6 +70,9 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
 
             history.CheckpointSigners = [ CheckpointTests.RNOSigner ];
 
+            // The archive is what is checked here, not the quorum: compacted to any checkpoint.
+            history.CompactsTo        = _ => true;
+
             return history;
 
         }

@@ -235,6 +235,9 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
                                                                          },
                                                              Archive:    new RoamingNetworkHistoryMemoryArchive());
 
+            // The readers are checked here, not the quorum: compacted to any checkpoint.
+            history.CompactsTo = _ => true;
+
             RoamingNetworkCommit Commit(String DataSource)
             {
                 var result = history.Commit(CoSigningTests.SignedBy(CoSigningTests.ChangeSet(history.Head.RoamingNetwork, DataSource), network, "Alpha", "Gamma"));

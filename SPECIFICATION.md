@@ -2008,7 +2008,10 @@ checkpoint proves only what someone can still show. A server that compacts only 
 a witness signature only where its witness is one the server trusts and it verifies under the key trusted for that
 witness, valid at its `signedAt`, and counts the witnesses of one organization once, as in 14.14; it compacts to
 the commit of such a checkpoint only, not to that of a newer one the retention allows as well that lacks them:
-compaction drops commits for good, and a witness signature anybody can make must not bring it about.
+compaction drops commits for good, and a witness signature anybody can make must not bring it about. A server
+compacting by the size of its log follows the same rule. Asking for no witnesses, it drops commits only before the
+commit of a checkpoint carrying the quorum of the operator (10.2), or of any checkpoint where the version of its commit
+names no operator with signing keys; with no such checkpoint, it only writes its log anew.
 
 The **archive** of a history has one **segment** per compaction, numbered from 1, never changed once
 written: the snapshot of the root before the compaction (`commit`, `roamingNetwork`, `effectiveLastChanges`,

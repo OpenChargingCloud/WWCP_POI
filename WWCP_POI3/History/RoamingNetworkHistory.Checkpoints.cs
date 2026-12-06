@@ -659,6 +659,31 @@ namespace cloud.charging.open.protocols.WWCP.POI
         }
 
         /// <summary>
+        /// Whether the given checkpoint carries the quorum of the operator of the version of its commit, or that version
+        /// names no operator with signing keys, so no quorum to ask for: the checkpoints a history compacts to by default
+        /// (SPECIFICATION.md, section 10.6).
+        /// </summary>
+        /// <param name="Checkpoint">A checkpoint.</param>
+        private Boolean CarriesTheOperatorQuorumAskedFor(RoamingNetworkCheckpoint Checkpoint)
+        {
+
+            lock (historyLock)
+            {
+
+                if (Checkpoint.RoamingNetworkId == RoamingNetworkId                 &&
+                    TryGetVersion(Checkpoint.CommitId, out var version, out _)      &&
+                    (version.Operator is not RoamingNetworkOperator op || OperatorPartySigningKeys(op).Count == 0))
+                {
+                    return true;
+                }
+
+                return HasOperatorQuorumOnCheckpoint(Checkpoint);
+
+            }
+
+        }
+
+        /// <summary>
         /// Whether the given checkpoint carries valid roamingNetworkOperator signatures of at least minConsensus distinct
         /// holders of the operator in the version of its commit (SPECIFICATION.md, sections 10.2 and 10.5).
         /// </summary>
