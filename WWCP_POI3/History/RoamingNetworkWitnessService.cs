@@ -127,7 +127,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         /// <param name="CheckpointWitness">Checkpoint witness credentials and durable journal (section 10.2).</param>
         /// <param name="PublicationSigner">Price-publication receipt signer (section 14.6).</param>
-        /// <param name="HttpClient">Optional HTTP client used when retrieving public price statements and station proofs.</param>
+        /// <param name="HttpClient">Optional HTTP client used when retrieving public price statements and station proofs; without
+        /// it, one asking whether the certificate of a server is revoked (<see cref="ServerCertificateRevocation"/>).</param>
         /// <param name="PublicURLResolver">Optional transport resolver mapping a public HTTPS source URL to a local test endpoint in unit tests.</param>
         /// <param name="TimeProvider">Optional time provider.</param>
         public RoamingNetworkWitnessService(RoamingNetworkWitness?                   CheckpointWitness   = null,
@@ -143,7 +144,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             this.CheckpointWitness  = CheckpointWitness;
             this.PublicationSigner  = PublicationSigner;
             this.ownsHttpClient     = HttpClient is null;
-            this.httpClient         = HttpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            this.httpClient         = HttpClient ?? new HttpClient(ServerCertificateRevocation.NewHandler()) { Timeout = TimeSpan.FromSeconds(15) };
             this.publicURLResolver  = PublicURLResolver;
             this.timeProvider       = TimeProvider ?? System.TimeProvider.System;
 

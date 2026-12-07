@@ -1911,6 +1911,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 try
                 {
 
+                    // Revocation asked, unless the caller judges the other server itself.
+                    connection.webSocket.Options.RemoteCertificateValidationCallback = ServerCertificateRevocation.Validate;
+
                     Follower.options.ConfigureWebSocket?.Invoke(connection.webSocket.Options);
 
                     await connection.webSocket.ConnectAsync(Follower.PeerURL, CancellationToken);

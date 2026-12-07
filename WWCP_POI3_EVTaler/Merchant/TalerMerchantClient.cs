@@ -78,7 +78,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         /// <param name="InstanceBaseURL">The base URL of the instance, ending in '/'.</param>
         /// <param name="AccessToken">An access token of the instance, as GNU Taler writes it ("secret-token:…").</param>
-        /// <param name="Handler">An optional HTTP message handler, e.g. one of a test; the client then leaves it open.</param>
+        /// <param name="Handler">An optional HTTP message handler, e.g. one of a test; the client then leaves it open. Without
+        /// it, one asking whether the certificate of the backend is revoked (<see cref="ServerCertificateRevocation"/>).</param>
         /// <param name="RequestTimeout">How long a request waits for its answer, beyond the time a long poll asked for.</param>
         public TalerMerchantClient(URL                  InstanceBaseURL,
                                    String               AccessToken,
@@ -97,7 +98,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             this.accessToken      = AccessToken.StartsWith("secret-token:", StringComparison.Ordinal)
                                         ? AccessToken
                                         : "secret-token:" + AccessToken;
-            this.httpClient       = new HttpClient(Handler ?? new SocketsHttpHandler(), disposeHandler: Handler is null) {
+            this.httpClient       = new HttpClient(Handler ?? ServerCertificateRevocation.NewHandler(), disposeHandler: Handler is null) {
                                         Timeout = Timeout.InfiniteTimeSpan
                                     };
 

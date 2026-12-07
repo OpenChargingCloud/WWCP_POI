@@ -134,7 +134,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public Int64                               MaxMessageBytes             { get; init; } = 64 * 1024 * 1024;
 
         /// <summary>
-        /// Configure the WebSocket before it connects, e.g. with credentials or a client certificate.
+        /// Configure the WebSocket before it connects, e.g. with credentials or a client certificate. Its certificate
+        /// validation is <see cref="ServerCertificateRevocation.Validate"/> unless set here: trusted by this machine,
+        /// and not revoked.
         /// </summary>
         public Action<ClientWebSocketOptions>?     ConfigureWebSocket          { get; init; }
 
