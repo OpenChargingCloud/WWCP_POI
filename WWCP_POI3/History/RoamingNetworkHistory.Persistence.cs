@@ -98,6 +98,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         }
 
         private Func<RoamingNetworkCheckpoint, Boolean>? compactsTo;
+        internal CompactionWitnesses?                    SchedulerWitnesses;
 
         /// <summary>
         /// Whether the last compaction kept commits it would have dropped but for the witnesses of the retention: a checkpoint
@@ -538,31 +539,52 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         private Boolean CompactsToByDefault(RoamingNetworkCheckpoint Checkpoint)
 
-            => CarriesTheOperatorQuorumAskedFor(Checkpoint) &&
-               (Retention.Witnesses?.Suffice(Checkpoint) ?? true);
+            => CarriesTheOperatorQuorumAskedFor(Checkpoint)           &&
+               (Retention.Witnesses?.Suffice(Checkpoint)               ?? true) &&
+               (Volatile.Read(ref SchedulerWitnesses)?.Suffice(Checkpoint) ?? true);
+
+        /// <summary>
+        /// Check whether compaction currently waits for witness signatures on an eligible operator-quorum checkpoint.
+        /// </summary>
+        internal void RefreshCompactionWitnesses()
+        {
+            lock (historyLock)
+            {
+                NoteCompactionWitnesses(Volatile.Read(ref compactsTo) is null, commits[0]);
+            }
+        }
 
         /// <summary>
         /// Note whether this compaction, to the given new root by default, kept commits only for the witnesses of the
-        /// retention, and say so when that changed.
+        /// retention or attached scheduler, and say so when that changed.
         /// </summary>
         private void NoteCompactionWitnesses(Boolean ByDefault, RoamingNetworkCommit NewRoot)
         {
 
             var waits      = false;
             var witnessed  = 0;
+            var retWitness = Retention.Witnesses;
+            var schWitness = Volatile.Read(ref SchedulerWitnesses);
 
-            if (ByDefault && Retention.Witnesses is CompactionWitnesses witnesses && witnesses.Required > 0)
+            if (ByDefault && ((retWitness?.Required ?? 0) > 0 || (schWitness?.Required ?? 0) > 0))
             {
 
                 var unwitnessedRoot = FindNewRoot(CarriesTheOperatorQuorumAskedFor);
 
                 if (unwitnessedRoot.Revision > NewRoot.Revision)
                 {
-                    waits     = true;
-                    witnessed = checkpoints.Where(checkpoint => checkpoint.CommitId == unwitnessedRoot.Id).
-                                            Select(witnesses.OrganizationsOn).
-                                            DefaultIfEmpty(0).
-                                            Max();
+                    waits = true;
+                    var rootCheckpoints = checkpoints.Where(checkpoint => checkpoint.CommitId == unwitnessedRoot.Id).ToArray();
+                    var active = retWitness is { Required: > 0 } && !rootCheckpoints.Any(retWitness.Suffice)
+                                     ? retWitness
+                                     : schWitness is { Required: > 0 }
+                                           ? schWitness
+                                           : retWitness!;
+
+                    witnessed = rootCheckpoints.
+                                    Select(active.OrganizationsOn).
+                                    DefaultIfEmpty(0).
+                                    Max();
                 }
 
             }

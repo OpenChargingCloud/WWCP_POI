@@ -602,6 +602,18 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            foreach (var signature in Commit.Signatures)
+            {
+                if (!Commit.NamedChangeSetSignatures(signature, out _, out ErrorResponse))
+                    return false;
+
+                if (Commit.NamesChangeSetSignatures && signature.ChangeSetSignatures is { IsEmpty: true })
+                {
+                    ErrorResponse = $"The signature of the commit '{Commit.Id}' by {signature} covers signatures of its change set that do not suffice: no signature of the change set is named!";
+                    return false;
+                }
+            }
+
             if (PreviousEpoch is not null && PreviousEpoch.Epoch != epoch.Number - 1)
             {
                 ErrorResponse = $"The epoch before the epoch {epoch.Number} is not the epoch {PreviousEpoch.Epoch}!";
@@ -662,6 +674,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (epoch.Number > 1)
                 json.Add(EpochJSONProperty, EpochJSON(epoch, previousEpoch, PreviousEpochProfiles));
 
+            if (RetainedKeyStatementsJSON() is JArray retainedKeyStatementsJSON)
+                json.Add(KeyStatementsJSONProperty, retainedKeyStatementsJSON);
+
             if (IncludeRuntimeStatus)
                 json.Add(PropertyKeys.RuntimeStatus, new JArray(RoamingNetworkRuntimeStatus.Of(head.RoamingNetwork).Select(status => status.ToJSON(Embedded: true))));
 
@@ -701,6 +716,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (head.RoamingNetwork.EffectiveFloorsJSON() is JArray effectiveLastChanges)
                 entries.Add(new (CBORValue.FromText(PropertyKeys.EffectiveLastChanges), CBORJSON.ToCBOR(effectiveLastChanges)));
+
+            if (epoch.Number > 1)
+                entries.Add(new (CBORValue.FromText(EpochJSONProperty), CBORJSON.ToCBOR(EpochJSON(epoch, previousEpoch, PreviousEpochProfiles))));
+
+            if (RetainedKeyStatementsJSON() is JArray retainedKeyStatementsJSON)
+                entries.Add(new (CBORValue.FromText(KeyStatementsJSONProperty), CBORJSON.ToCBOR(retainedKeyStatementsJSON)));
 
             if (IncludeRuntimeStatus)
                 entries.Add(new (CBORValue.FromText(PropertyKeys.RuntimeStatus),
@@ -777,16 +798,55 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
+                RoamingNetworkEpoch?          epoch             = null;
+                RoamingNetworkEpochLink?      previousEpoch     = null;
+                RoamingNetworkEpochProfiles?  previousProfiles  = null;
+
+                if (Snapshot.TryGetValue(CBORValue.FromText(EpochJSONProperty), out var epochCBOR))
+                {
+
+                    var epochJSON = CBORJSON.ToJSON(epochCBOR);
+
+                    if (!RoamingNetworkEpoch.TryParse(epochJSON, out epoch, out var epochError))
+                    {
+                        ErrorResponse = "Invalid epoch of the snapshot: " + epochError;
+                        return false;
+                    }
+
+                    if (epochJSON[RoamingNetworkEpochLink.JSONProperty] is JToken previousEpochJSON &&
+                        !RoamingNetworkEpochLink.TryParse(previousEpochJSON, out previousEpoch, out var previousEpochError))
+                    {
+                        ErrorResponse = "Invalid epoch of the snapshot: " + previousEpochError;
+                        return false;
+                    }
+
+                    if (epochJSON[PreviousProfilesJSONProperty] is JToken previousProfilesJSON &&
+                        !RoamingNetworkEpochProfiles.TryParse(previousProfilesJSON, out previousProfiles, out var previousProfilesError))
+                    {
+                        ErrorResponse = "Invalid epoch of the snapshot: " + previousProfilesError;
+                        return false;
+                    }
+
+                }
+
                 return TryFromSnapshot(roamingNetwork,
                                        commit,
                                        out History,
-                                       out ErrorResponse) &&
+                                       out ErrorResponse,
+                                       epoch,
+                                       previousEpoch,
+                                       previousProfiles) &&
 
                        TryTakeRuntimeStatus(ref History,
                                             Snapshot.TryGetValue(CBORValue.FromText(PropertyKeys.RuntimeStatus), out var runtimeStatusCBOR)
                                                 ? CBORJSON.ToJSON(runtimeStatusCBOR)
                                                 : null,
-                                            out ErrorResponse);
+                                            out ErrorResponse) &&
+
+                       History!.TryTakeRetainedKeyStatements(Snapshot.TryGetValue(CBORValue.FromText(KeyStatementsJSONProperty), out var keyStatementsCBOR)
+                                                                 ? CBORJSON.ToJSON(keyStatementsCBOR)
+                                                                 : null,
+                                                             out ErrorResponse);
 
             }
             catch (Exception e)
@@ -1684,6 +1744,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (!VerifySignatures(Commit, Version, VerifyCommitSignature, out ErrorResponse))
                 return false;
+
+            if (Commit.NamesChangeSetSignatures)
+                foreach (var signature in Commit.Signatures)
+                    if (signature.ChangeSetSignatures is { IsEmpty: true })
+                    {
+                        ErrorResponse = $"The signature of the commit '{Commit.Id}' by {signature} covers signatures of its change set that do not suffice: no signature of the change set is named!";
+                        return false;
+                    }
 
             ErrorResponse = RequiredRolesError(Commit, Version, RequiredSignatureRoles);
             return ErrorResponse is null;

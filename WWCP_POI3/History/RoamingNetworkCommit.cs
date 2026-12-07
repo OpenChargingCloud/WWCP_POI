@@ -620,6 +620,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         if (!RoamingNetworkCommitSignature.TryParse(signatureObject, out var signature, out ErrorResponse, Embedded: true, What: "A signature of a commit"))
                             return false;
 
+                        if (signature.ChangeSetSignatures is not null && (parentIds.Count != 1 || changeSet is null))
+                        {
+                            ErrorResponse = parentIds.Count == 0
+                                                ? "A signature of a genesis commit must not name the property 'changeSetSignatures'!"
+                                                : "A signature of a merge commit must not name the property 'changeSetSignatures'!";
+                            return false;
+                        }
+
                         signatures.Add(signature);
 
                     }

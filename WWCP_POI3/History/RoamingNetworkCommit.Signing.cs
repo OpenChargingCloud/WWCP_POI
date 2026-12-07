@@ -173,6 +173,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return true;
             }
 
+            if (!NamesChangeSetSignatures)
+            {
+                ChangeSetSignatures  = [];
+                ErrorResponse        = ParentIds.IsEmpty
+                                           ? "A signature of a genesis commit must not name the property 'changeSetSignatures'!"
+                                           : "A signature of a merge commit must not name the property 'changeSetSignatures'!";
+                return false;
+            }
+
             var named = ImmutableArray.CreateBuilder<RoamingNetworkChangeSetSignature>(keyIds.Length);
 
             foreach (var keyId in keyIds)

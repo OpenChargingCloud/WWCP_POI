@@ -307,7 +307,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
 
             if (json["@context"]?.Type != JTokenType.String || json["@context"]!.Value<String>() != JSONLDContext ||
-                Encoding.UTF8.GetByteCount(json.ToString(Formatting.Indented)) > MaxSize)
+                CanonicalJSON.ToUTF8Bytes(json).Length > MaxSize)
             {
                 ErrorResponse = "Unsupported or excessive trust transition!";
                 return false;

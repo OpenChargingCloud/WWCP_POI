@@ -197,6 +197,15 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             Assert.That(RoamingNetworkKeyStatement.TryVerifyChain(epoch2.KeyStatements(), [ [ alphaId1Pub.Id ] ], out _, out _, out var ep2ChainErr, At: cpBaseTime.AddSeconds(45)),
                         Is.True, ep2ChainErr);
 
+            // 3b. JSON, CBOR and checkpoint snapshots also preserve retained keyStatements across epochs!
+            Assert.That(RoamingNetworkHistory.TryFromSnapshot(epoch2.ToSnapshotJSON(), out var fromJsonSnap, out var jsonSnapErr), Is.True, jsonSnapErr);
+            Assert.That(fromJsonSnap!.KeyStatements().Count, Is.EqualTo(2));
+            Assert.That(RoamingNetworkHistory.TryFromSnapshot(epoch2.ToSnapshotCBOR(), out var fromCborSnap, out var cborSnapErr), Is.True, cborSnapErr);
+            Assert.That(fromCborSnap!.KeyStatements().Count, Is.EqualTo(2));
+            Assert.That(reloaded.TryGetCheckpointSnapshotJSON(cp1!.Id, out var cpSnapJson, out var cpSnapErr), Is.True, cpSnapErr);
+            Assert.That(RoamingNetworkHistory.TryFromCheckpointSnapshot(cpSnapJson!, out var fromCpSnap, out var fromCpSnapErr, VerifyCheckpointSignature: (_, _) => true), Is.True, fromCpSnapErr);
+            Assert.That(fromCpSnap!.KeyStatements().Count, Is.EqualTo(2));
+
             // 4. GDPR archive redaction on Segment 1: erase ChargingStation DE*GEF*S1 while keeping checkpoint Merkle proofs verifiable!
             var seg1 = archive.Load(1)!;
             var seg1Json = seg1.ToJSON();
@@ -470,6 +479,83 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
                                              RecoveryVersionJSON: recNetwork!.ToJSON()),
                         Is.True, recVerErr);
             Assert.That(verifiedRec!.SignedByWitnesses, Is.EquivalentTo(new[] { "WITNESS-1", "WITNESS-2" }));
+
+        }
+
+
+        [Test]
+        public async Task Scheduler_Tracks_CompactionWitnesses_And_Compacts_Keyless_Operator_History()
+        {
+
+            var (witPriv, witPub) = EdKey(0x41, Usages: [ POIKeyUsages.Party ]);
+            var (gefPriv, gefPub) = EdKey(0x42, Usages: [ POIKeyUsages.Party ]);
+
+            var baseNet = StationProofTests.NewNetwork();
+            var netJson = baseNet.ToJSON(IncludeETags: false);
+            var opJson  = (JObject) netJson["operator"]!;
+            opJson.Remove("signingKeys");
+            opJson.Remove("signingKeyCertificates");
+            opJson.Remove("keyStatement");
+            opJson.Remove("identityKeys");
+            opJson.Remove("minConsensus");
+            var gefObj = netJson["chargingStationOperators"]!.Children<JObject>().Single(o => o["@id"]!.Value<String>() == "DE*GEF");
+            gefObj["signingKeys"] = new JArray(gefPub.ToJSON(Embedded: true));
+
+            Assert.That(RoamingNetwork.TryParse(netJson, out var keylessNet, out var netErr), Is.True, netErr);
+
+            var store     = new RoamingNetworkHistoryMemoryStore();
+            var retention = new RoamingNetworkHistoryRetention { RetainCommits = 1, CompactAfterLogEntries = 1000 };
+            var history   = RoamingNetworkHistory.Start(keylessNet!, Store: store, Retention: retention);
+
+            var events = new List<(Boolean Waits, Int32 Witnessed)>();
+            history.OnCompactionWitnesses += (_, waits, witnessed) => events.Add((waits, witnessed));
+
+            await using var scheduler = new RoamingNetworkCheckpointScheduler(
+                                            history,
+                                            new RoamingNetworkCheckpointSchedulerOptions {
+                                                MakeCheckpoints                       = true,
+                                                CheckpointInterval                    = TimeSpan.FromMinutes(1),
+                                                AutoCompact                           = true,
+                                                RequiredWitnessSignaturesForCompaction = 1,
+                                                TrustedWitnesses                      = [
+                                                    new TrustedWitness("WIT-1", witPub)
+                                                ],
+                                                WitnessOrganizations                  = new Dictionary<String, String> {
+                                                    ["WIT-1"] = "PTB"
+                                                }
+                                            });
+
+            // Commit 1 and Commit 2 on keyless-operator network
+            RoamingNetworkCommit_Id? commit1Id = null;
+            for (var rev = 1; rev <= 2; rev++)
+            {
+                var cso = history.Head.RoamingNetwork.ChargingStationOperators.Single(o => o.Id.ToString() == "DE*GEF");
+                var cs  = history.Head.RoamingNetwork.CreateChangeSet([
+                              RoamingNetworkChange.UpdateProperty(cso, "homepage", null, $"https://gef-{rev}.example")
+                          ], CreatedAt: T0.AddMinutes(rev)).Sign(gefPriv, gefPub.Id, COSEAlgorithm.Ed25519);
+                var res = history.Commit(cs, At: T0.AddMinutes(rev));
+                Assert.That(res.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed));
+                if (rev == 1)
+                    commit1Id = res.Commit!.Id;
+            }
+
+            Assert.That(history.TryMakeCheckpoint(out var cp1, out var cpErr, CommitId: commit1Id, CreatedAt: T0.AddMinutes(3)), Is.True, cpErr);
+
+            // Tick before witness signs: cannot compact yet, WaitsForCompactionWitnesses becomes true and fires OnCompactionWitnesses!
+            var tick1 = scheduler.Tick(T0.AddMinutes(4));
+            Assert.That(tick1.Compacted,                     Is.False);
+            Assert.That(history.WaitsForCompactionWitnesses, Is.True);
+            Assert.That(events,                              Is.EqualTo(new[] { (true, 0) }));
+
+            // Witness signs cp1 -> next Tick compacts keyless-operator history to cp1 and clears WaitsForCompactionWitnesses!
+            var witSigner = new RoamingNetworkCommitSigner(witPriv, witPub.Id, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.Witness, "WIT-1");
+            Assert.That(history.TryAddCheckpointSignatures(cp1!.Id, [ witSigner.Sign(cp1, T0.AddMinutes(5)) ], (_, _) => true, out _, out _, out var sigErr), Is.True, sigErr);
+
+            var tick2 = scheduler.Tick(T0.AddMinutes(6));
+            Assert.That(tick2.Compacted,                     Is.True, tick2.ErrorResponse);
+            Assert.That(history.Root.Id,                     Is.EqualTo(cp1.CommitId));
+            Assert.That(history.WaitsForCompactionWitnesses, Is.False);
+            Assert.That(events,                              Is.EqualTo(new[] { (true, 0), (false, 0) }));
 
         }
 

@@ -664,7 +664,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// (SPECIFICATION.md, section 10.6).
         /// </summary>
         /// <param name="Checkpoint">A checkpoint.</param>
-        private Boolean CarriesTheOperatorQuorumAskedFor(RoamingNetworkCheckpoint Checkpoint)
+        internal Boolean CarriesTheOperatorQuorumAskedFor(RoamingNetworkCheckpoint Checkpoint)
         {
 
             lock (historyLock)
@@ -966,6 +966,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (Snapshot[EpochJSONProperty] is JToken epochOfSnapshot)
                 version.Add(EpochJSONProperty, epochOfSnapshot);
+
+            if (Snapshot[KeyStatementsJSONProperty] is JToken keyStatementsOfSnapshot)
+                version.Add(KeyStatementsJSONProperty, keyStatementsOfSnapshot);
 
             if (!TryFromSnapshot(version, out var history, out var snapshotError, Limits))
             {

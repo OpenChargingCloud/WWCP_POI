@@ -460,23 +460,38 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
             var meter   = (JObject) changed["roamingNetwork"]!["chargingStationOperators"]![0]!["chargingPools"]![0]!["chargingStations"]!["@leaves"]![0]!["@entity"]!["EVSEs"]![0]!["energyMeter"]!;
             meter["publicKeys"] = new JArray(new JObject(new JProperty("@id",              Convert.ToHexStringLower(SHA256.HashData(leafSPKI))),
                                                          new JProperty("key",              Convert.ToBase64String(leafSPKI)),
-                                                         new JProperty("certificateChain", new JArray(leafBase64))));
+                                                         new JProperty("certificateChain", new JArray(leafBase64, caBase64))));
 
             var reattested = Reattest(changed);
+
+            var leafOnlyChanged = (JObject) raw["poiEvidence"]!["chargingStationProof"]!.DeepClone();
+            var leafOnlyMeter   = (JObject) leafOnlyChanged["roamingNetwork"]!["chargingStationOperators"]![0]!["chargingPools"]![0]!["chargingStations"]!["@leaves"]![0]!["@entity"]!["EVSEs"]![0]!["energyMeter"]!;
+            leafOnlyMeter["publicKeys"] = new JArray(new JObject(new JProperty("@id",              Convert.ToHexStringLower(SHA256.HashData(leafSPKI))),
+                                                                 new JProperty("key",              Convert.ToBase64String(leafSPKI)),
+                                                                 new JProperty("certificateChain", new JArray(leafBase64))));
+            var leafOnlyReattested = Reattest(leafOnlyChanged);
 
             using (Assert.EnterMultipleScope())
             {
 
-                // Without caller CA pins: chain-verified, ValidUntil capped by leaf NotAfter (5 min < 23 h attestation)
+                // Without caller CA pins: 2-cert chain is chain-verified, ValidUntil capped by leaf NotAfter (5 min < 23 h attestation)
                 Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out var chainVerified, out _, out var err), Is.True, err);
                 Assert.That(chainVerified!.CertificateTrust,       Is.EqualTo(VerifiedMeterKeyBinding.ChainVerifiedTrust));
                 Assert.That(chainVerified.Evidence.ValidUntil,     Is.EqualTo(shortNotAfter));
-                Assert.That(chainVerified.Key.CertificateChain,    Has.Length.EqualTo(1));
+                Assert.That(chainVerified.Key.CertificateChain,    Has.Length.EqualTo(2));
 
-                // With matching caller CA pin: ca-anchored
+                // A 1-certificate leaf-only chain without caller CA pins is refused as UntrustedCertificate, and succeeds when CA-anchored
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, leafOnlyReattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out _, out var unanchoredLeafProblem, out _), Is.False);
+                Assert.That(unanchoredLeafProblem,                 Is.EqualTo(MeasurementKeyProblem.UntrustedCertificate));
+
+                // With matching caller CA pin: ca-anchored (both 2-cert chain and 1-cert leaf-only chain)
                 Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out var caAnchored, out _, out err,
                                                               TrustedCertificates: [ caBase64 ]), Is.True, err);
                 Assert.That(caAnchored!.CertificateTrust,          Is.EqualTo(VerifiedMeterKeyBinding.CAAnchoredCertificateTrust));
+
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, leafOnlyReattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out var leafCaAnchored, out _, out err,
+                                                              TrustedCertificates: [ caBase64 ]), Is.True, err);
+                Assert.That(leafCaAnchored!.CertificateTrust,      Is.EqualTo(VerifiedMeterKeyBinding.CAAnchoredCertificateTrust));
 
                 // With non-matching caller CA pin: UntrustedCertificate
                 Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out _, out var untrustedProblem, out _,
@@ -484,7 +499,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                 Assert.That(untrustedProblem, Is.EqualTo(MeasurementKeyProblem.UntrustedCertificate));
 
                 // The P-384 root signing the leaf, when the verifier accepts only P-256 keys signing certificates
-                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, reattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out _, out var notAcceptedProblem, out err,
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, leafOnlyReattested, EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out _, out var notAcceptedProblem, out err,
                                                               TrustedCertificates: [ caBase64 ], AcceptedCertificateAlgorithms: [ "ECDSA-secp256r1" ]), Is.False);
                 Assert.That(notAcceptedProblem, Is.EqualTo(MeasurementKeyProblem.UntrustedCertificate));
                 Assert.That(err,                Is.EqualTo("The certificate 1 of the measurement public key is signed by a key of the algorithm 'ECDSA-secp384r1', which the verifier does not accept!"));

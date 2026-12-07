@@ -566,6 +566,25 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
             Accepted(KeyJSON(leafKey, Leaf(leafKey, rootKey)), Trusted: [ Root(rootKey) ]);
 
+            // 1a. Unanchored 1-certificate chain is refused
+            Refused(KeyJSON(leafKey, Leaf(leafKey, rootKey)),
+                    MeasurementKeyProblem.UntrustedCertificate,
+                    "A certificateChain of one certificate has no issuing CA certificate in the chain or in trustedCertificates!");
+
+            // 1b. Malformed critical extendedKeyUsage ASN.1 returns InvalidKey without throwing
+            var malformedEkuLeaf = Leaf(leafKey, rootKey, Change: req => req.CertificateExtensions.Add(new X509Extension("2.5.29.37", [ 0x30, 0x05, 0x06, 0x09, 0x55 ], true)));
+            Refused(KeyJSON(leafKey, malformedEkuLeaf, Root(rootKey)),
+                    MeasurementKeyProblem.InvalidKey,
+                    "The critical extendedKeyUsage of the end-entity measurement certificate must allow anyExtendedKeyUsage!");
+
+            // 1c. Negative pathLenConstraint (-1) on CA or end-entity certificate is refused as invalid basicConstraints
+            var negPathRequest = new CertificateRequest(new X500DistinguishedName(LeafName), new PublicKey(leafKey), SHA256);
+            negPathRequest.CertificateExtensions.Add(new X509Extension("2.5.29.19", new DerSequence(DerBoolean.True, DerInteger.ValueOf(-1)).GetDerEncoded(), true));
+            negPathRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            Refused(KeyJSON(leafKey, Issue(negPathRequest, RootName, SignerOf(rootKey), 2), Root(rootKey)),
+                    MeasurementKeyProblem.InvalidKey,
+                    "The certificate 1 of the measurement public key has an invalid basicConstraints extension!");
+
         }
 
         #endregion

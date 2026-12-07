@@ -594,7 +594,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     ErrorResponse = "A trust list must be a JSON object!";
                     return false;
                 }
-                return TryParse(json, out List, out ErrorResponse);
+                return TryParse(json, out List, out ErrorResponse, SizeChecked: true);
             }
             catch (Exception e)
             {
@@ -606,6 +606,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public static Boolean TryParse(JToken?                             JSON,
                                        [NotNullWhen(true)]  out TrustList? List,
                                        [NotNullWhen(false)] out String?    ErrorResponse)
+
+            => TryParse(JSON, out List, out ErrorResponse, SizeChecked: false);
+
+        private static Boolean TryParse(JToken?                             JSON,
+                                        [NotNullWhen(true)]  out TrustList? List,
+                                        [NotNullWhen(false)] out String?    ErrorResponse,
+                                        Boolean                             SizeChecked)
         {
 
             List = null;
@@ -616,7 +623,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (Encoding.UTF8.GetByteCount(json.ToString(Newtonsoft.Json.Formatting.Indented)) > MaxSize)
+            if (!SizeChecked && CanonicalJSON.ToUTF8Bytes(json).Length > MaxSize)
             {
                 ErrorResponse = "Trust list exceeds maximum size!";
                 return false;

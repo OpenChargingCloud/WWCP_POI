@@ -748,7 +748,8 @@ ordinal `@id` ascending) so that a merge commit depends on its two parent commit
 - A commit `C` leading to version `V` is **quorum-backed** at evaluation time `at` when `V.operator` names party
   signing keys (`signingKeyCertificates`, or `signingKeys` where it names no certificates) and `minConsensus` different
   holders of those keys (counted per holder as in 4.1, each key allowed to sign for `party`) vouched for `C` in the
-  role `roamingNetworkOperator` across: valid commit signatures on `C` (key valid at `signedAt`, 5.4), valid checkpoint
+  role `roamingNetworkOperator` across: valid commit signatures on `C` covering sufficient signatures of its change set
+  (key valid at `signedAt`, 5.4), valid checkpoint
   signatures on a held checkpoint of `C` (key valid at `signedAt`, 10.2), and valid root attestations of `C` (`subject`
   absent, matching an `effectiveTree` ETag of `C`, valid at `at`, key valid at `signedAt` and `at`, 8.5).
 - The **quorum-anchored revision** of a tip `T` at `at` is the highest `revision` among the quorum-backed commits that
@@ -782,7 +783,7 @@ it, the charging station operator itself, or others.
 
 A reader MUST refuse a signature naming another property, whatever else it names being signed by nobody, a `signer`
 that is not a text, `changeSetSignatures` that are no array of texts, name an empty `keyId` or one twice, or belong
-to a signature of a checkpoint, and, embedded in a commit or a checkpoint, a signature naming its `@context`. Written
+to a signature of a checkpoint, a genesis commit or a merge commit, and, embedded in a commit or a checkpoint, a signature naming its `@context`. Written
 alone, a signature naming `changeSetSignatures` has the `@context` `commitSignature/v2`, one naming none
 `commitSignature/v1`.
 
@@ -1158,8 +1159,9 @@ effective pool embedding its effective stations, an effective station its effect
 EVSE the charging tariffs that apply to it (`chargingTariffIds`). Templates, groups, offers and every
 other entity are as in the content.
 
-The `lastChange` of an effective member follows from the version alone, without the floors POI_API keeps
-at runtime (8.8):
+The `lastChange` of an effective member in the hash tree follows from the version alone, without the history-derived
+`effectiveLastChanges` floors a server keeps for incremental feeds (9.2), so any verifier computes the exact same tree
+from a version without its history:
 
 - an EVSE, charging station or charging pool naming no templates, taking no charging tariff of a
   template and embedding only EVSEs, charging stations and energy meters that are themselves, is itself,
@@ -1576,11 +1578,11 @@ Section 6 has an example.
 2. **Trust lists (resolved in section 13.4):** an app pins the identity keys of a roaming network operator by scanning its trust
    anchor (8.6), or imports selected roaming-network trust anchors and independent witnesses after reviewing a curator-signed
    trust and witness discovery list (`trustList/v1`, section 13.4), e.g. published by an association or a national access point.
-3. **Effective `lastChange`:** the floors are part of a version since POI3-ISSUES #45 and #46:
-   snapshots keep them as `effectiveLastChanges`, a change set is compared with the version before it
-   as a whole, a merge with both parents. How they are found is not specified here yet; until it is,
-   the tree takes the effective `lastChange` without them (8.1), and the tree and POI_API may tell
-   different values.
+3. **Effective `lastChange` floors (resolved in sections 8.1 and 9.2):** a history maintains monotonic
+   `effectiveLastChanges` (`effectiveLastChange/v1`, `{ "entityType", "entityId", "lastChange" }`, ordered by
+   `(entityType, entityId)` ordinal across `EVSE`, `ChargingStation`, `ChargingPool` and `ParkingSpace`) across
+   change sets, moved members, three-way merges and snapshots (`effectiveLastChanges`), while the stateless
+   `effectiveTree` ETag uses the content-only timestamp of 8.1 so proofs verify without commit history.
 4. **Runtime (resolved for prices and operational status in sections 12 and 12.6):** admin status, status, energy status
    and price status are not content. Unsigned runtime status pushes stay unchanged for low-latency live map views; where
    third-party evidence is required, `priceStatements` (section 12) prove runtime prices and optional CPO-signed
@@ -1667,10 +1669,28 @@ that does not exist, or where its templates make an effective member invalid, e.
 with a `maxPower` above the one of its effective EVSEs together. Both are checked per member; a change
 of a template for the members naming it.
 
-The **`lastChange`** of an effective member is the latest of its own, those of the templates it names
-and those of what it embeds. Naming a template more or less is a change of the member itself; the
-floors (8.8, point 3) keep it from going back where the timestamps of a version do not grow, e.g. after
-merges.
+The **`lastChange`** of an effective member is the latest of its own, those of the templates it names,
+those of what it embeds (8.1) and, in a server's history, its **effective `lastChange` floor**. Without a floor,
+dropping a template whose `lastChange` was later than the member's own, moving an `EVSE` or `ChargingStation`
+(`Remove` + `Add`) to a parent with different templates, or merging two branches could make an effective member's
+`lastChange` move backwards or change its effective properties without advancing `lastChange`:
+
+- **Candidate comparison (`StampChangedEffective`):** when a version `V` is produced from a parent version `P`
+  (and for a three-way merge against both `P_left` and `P_right`, one after the other, keeping the later floor of
+  each), each `ChargingStationOperator` checks its `EVSE`s, `ChargingStation`s and `ChargingPool`s (and each
+  `ParkingOperator` its `ParkingSpace`s) that carried a floor in `P`, were moved from `P` (`TakeMovedFrom`), or
+  reference a template (directly, on an embedded energy meter, or on an `EVSE`'s station or pool) that changed
+  between `P` and `V` or whose `templateIds` list changed on the station or pool:
+  - comparing the effective member in `V` and in `P` without `lastChange` (and without embedded `EVSEs` on a
+    `ChargingStation` or `chargingStations` on a `ChargingPool`), if they differ, the member's floor is raised to at
+    least the operator's `lastChange` in `V`;
+  - otherwise, if the effective member's `lastChange` in `V` would be earlier than in `P`, its floor is raised to at
+    least its effective `lastChange` in `P`.
+- **Snapshot representation:** active floors are serialized on snapshots as optional `"effectiveLastChanges"`, ordered
+  by `(entityType, entityId)` ordinal, each entry `{ "entityType", "entityId", "lastChange" }` (`entityType` one of
+  `"EVSE"`, `"ChargingStation"`, `"ChargingPool"`, `"ParkingSpace"`, standalone `@context`
+  `"https://open.charging.cloud/contexts/wwcp/roamingNetwork/effectiveLastChange/v1"`). The `effectiveTree` ETag (8.1)
+  omits floors so that a version's Merkle root depends on the version's content alone.
 
 **Cost** (informative): what a member takes follows from the member and the few templates it names.
 Templates have no member lists, are small and few, and a client keeps them by their ETags. A change of
@@ -2774,8 +2794,10 @@ meter sources or party keys, or trying keys until a signature verifies:
   - mark no extension critical but `basicConstraints`, `keyUsage`, `extendedKeyUsage`, `subjectAltName`,
     `subjectKeyIdentifier` and `authorityKeyIdentifier`: a verifier evaluates no other extension, so a critical
     `nameConstraints`, `policyConstraints`, `inhibitAnyPolicy`, `certificatePolicies` or any other is refused;
-  - as a CA certificate `certificateChain[j]` (`j ≥ 1`) of `pathLenConstraint` `p`, have at most `p` certificates
-    among `certificateChain[1..j-1]` that are not self-issued (issuer equal to subject; RFC 5280 6.1.4);
+  - have a valid DER `basicConstraints` extension when present (`pathLenConstraint` absent when `cA == false`, and a
+    non-negative integer ≤ `2^31 − 1` when present), and as a CA certificate `certificateChain[j]` (`j ≥ 1`) of
+    `pathLenConstraint` `p`, have at most `p` certificates among `certificateChain[1..j-1]` that are not self-issued
+    (issuer equal to subject; RFC 5280 6.1.4);
   - as `certificateChain[0]`, not be a CA (`basicConstraints.cA == true` is refused), and hold `anyExtendedKeyUsage`
     (`2.5.29.37.0`) in an `extendedKeyUsage` it marks critical, there being no key purpose for signing measurements; a
     non-critical `extendedKeyUsage` is not evaluated.
@@ -2790,6 +2812,8 @@ meter sources or party keys, or trying keys until a signature verifies:
   certificates only; the measurement key itself keeps the algorithms above, the metrology curves included.
   **Anchoring** - when `trustedCertificates` (caller-pinned Base64 DER X.509 certificates) is non-empty or
   `requireCertificateChain` is `true`, a key without `certificateChain` is refused as `untrusted-certificate`; when
+  `trustedCertificates` is empty, `certificateChain` MUST hold at least **2** certificates so that
+  `certificateChain[0]` is verified under a CA certificate (`untrusted-certificate` otherwise); when
   `trustedCertificates` is non-empty, `certificateChain[last]` MUST equal a certificate in `trustedCertificates` valid
   at `context.evaluatedAt`, which is pinned and whose own signature is not verified, or be issued and signed by a valid
   CA certificate in `trustedCertificates`, which MUST satisfy the v3, single-extension and critical-extension rules

@@ -638,36 +638,45 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (!TryVerifyCertificateChain(json[MeasurementPublicKey.PropertyKeys.CertificateChain],
-                                           Format,
-                                           bytes,
-                                           canonicalId,
-                                           At,
-                                           TrustedCertificates,
-                                           RequireCertificateChain,
-                                           AcceptedCertificateAlgorithms,
-                                           out var chainBase64,
-                                           out var chainThumbprints,
-                                           out var certNotBefore,
-                                           out var certNotAfter,
-                                           out Problem,
-                                           out ErrorResponse))
+            try
             {
+                if (!TryVerifyCertificateChain(json[MeasurementPublicKey.PropertyKeys.CertificateChain],
+                                               Format,
+                                               bytes,
+                                               canonicalId,
+                                               At,
+                                               TrustedCertificates,
+                                               RequireCertificateChain,
+                                               AcceptedCertificateAlgorithms,
+                                               out var chainBase64,
+                                               out var chainThumbprints,
+                                               out var certNotBefore,
+                                               out var certNotAfter,
+                                               out Problem,
+                                               out ErrorResponse))
+                {
+                    return false;
+                }
+
+                Key = new VerifiedMeasurementPublicKey(id,
+                                                       idScheme,
+                                                       canonicalId,
+                                                       Format,
+                                                       coseKey,
+                                                       normalizedValue,
+                                                       encodings,
+                                                       algorithmName,
+                                                       chainBase64,
+                                                       chainThumbprints,
+                                                       certNotBefore,
+                                                       certNotAfter);
+            }
+            catch (Exception e)
+            {
+                Problem        = MeasurementKeyProblem.InvalidKey;
+                ErrorResponse  = $"Invalid measurement certificate chain: {e.Message}";
                 return false;
             }
-
-            Key = new VerifiedMeasurementPublicKey(id,
-                                                   idScheme,
-                                                   canonicalId,
-                                                   Format,
-                                                   coseKey,
-                                                   normalizedValue,
-                                                   encodings,
-                                                   algorithmName,
-                                                   chainBase64,
-                                                   chainThumbprints,
-                                                   certNotBefore,
-                                                   certNotAfter);
 
             Problem        = null;
             ErrorResponse  = null;
@@ -982,7 +991,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                DefaultAcceptedCertificateAlgorithms.ToHashSet(StringComparer.Ordinal);
 
             var parser       = new X509CertificateParser();
-            var certificates = new List<(X509Certificate Cert, Byte[] Raw, String Base64, String Thumbprint)>(chainArray.Count);
+            var certificates = new List<(X509Certificate Cert, Byte[] Raw, String Base64, String Thumbprint, Boolean IsCA, Int32 PathLength)>(chainArray.Count);
 
             for (var i = 0; i < chainArray.Count; i++)
             {
@@ -1024,6 +1033,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
+                if (!TryReadBasicConstraints(certBytes, label, out var certIsCA, out var certPathLength, out var bcError))
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = bcError;
+                    return false;
+                }
+
                 var structureError = StructureProblemOf(cert, extensions, label);
                 if (structureError is not null)
                 {
@@ -1041,14 +1057,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
 
                 if (i == 0 && extensions.Any(extension => extension.OID == ExtendedKeyUsageOID && extension.Critical) &&
-                    !(cert.GetExtendedKeyUsage()?.Any(usage => usage.Id == AnyExtendedKeyUsageOID) ?? false))
+                    !HasAnyExtendedKeyUsage(cert))
                 {
                     Problem        = MeasurementKeyProblem.InvalidKey;
                     ErrorResponse  = "The critical extendedKeyUsage of the end-entity measurement certificate must allow anyExtendedKeyUsage!";
                     return false;
                 }
 
-                certificates.Add((cert, certBytes, chainArray[i]!.Value<String>()!, thumbprint));
+                certificates.Add((cert, certBytes, chainArray[i]!.Value<String>()!, thumbprint, certIsCA, certPathLength));
 
             }
 
@@ -1084,7 +1100,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (leaf.GetBasicConstraints() >= 0)
+            if (certificates[0].IsCA)
             {
                 Problem        = MeasurementKeyProblem.InvalidKey;
                 ErrorResponse  = "The end-entity measurement certificate must not be a CA certificate!";
@@ -1129,7 +1145,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                if (!IsIssuedAndSignedByCA(child, issuer))
+                if (!certificates[i + 1].IsCA || !IsIssuedAndSignedByCA(child, issuer))
                 {
                     Problem        = MeasurementKeyProblem.InvalidKey;
                     ErrorResponse  = $"The certificate {i + 1} of a measurement public key is not validly issued by the CA certificate {i + 2}!";
@@ -1142,7 +1158,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             for (var j = 1; j < certificates.Count; j++)
             {
 
-                var pathLength = certificates[j].Cert.GetBasicConstraints();
+                var pathLength = certificates[j].PathLength;
                 var below      = IntermediatesBelow(certificates, j);
 
                 if (below > pathLength)
@@ -1154,8 +1170,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             }
 
-            // 4. Optional caller-pinned CA / root certificate anchoring
-            if (anchors is not null)
+            // 4. Optional caller-pinned CA / root certificate anchoring (or at least 2 certificates when unanchored)
+            if (anchors is null)
+            {
+                if (certificates.Count < 2)
+                {
+                    Problem        = MeasurementKeyProblem.UntrustedCertificate;
+                    ErrorResponse  = "A certificateChain of one certificate has no issuing CA certificate in the chain or in trustedCertificates!";
+                    return false;
+                }
+            }
+            else
             {
 
                 var last = certificates[^1];
@@ -1166,6 +1191,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 {
 
                     var issuingAnchor = anchors.FirstOrDefault(anchor => IsCertificateValidAt(anchor.Cert, At) &&
+                                                                         TryReadBasicConstraints(anchor.Raw, "A caller-trusted CA certificate", out var anchorIsCA, out _, out _) &&
+                                                                         anchorIsCA &&
                                                                          IsIssuedAndSignedByCA(last.Cert, anchor.Cert));
 
                     if (issuingAnchor.Cert is null)
@@ -1181,13 +1208,18 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                           ? StructureProblemOf(issuingAnchor.Cert, anchorExtensions, anchorLabel)
                                           : readError;
 
+                    if (anchorError is null && !TryReadBasicConstraints(issuingAnchor.Raw, anchorLabel, out _, out var anchorPathLength, out var anchorBcError))
+                        anchorError = anchorBcError;
+                    else if (!TryReadBasicConstraints(issuingAnchor.Raw, anchorLabel, out _, out anchorPathLength, out _))
+                        anchorPathLength = -1;
+
                     anchorError ??= SignatureAlgorithmProblemOf(last.Cert, issuingAnchor.Cert, accepted, $"The certificate {certificates.Count} of the measurement public key");
 
                     if (anchorError is null)
                     {
                         var below = IntermediatesBelow(certificates, certificates.Count);
-                        if (below > issuingAnchor.Cert.GetBasicConstraints())
-                            anchorError = $"{anchorLabel} allows {issuingAnchor.Cert.GetBasicConstraints()} intermediate CA certificates below it, but {below} follow!";
+                        if (below > anchorPathLength)
+                            anchorError = $"{anchorLabel} allows {anchorPathLength} intermediate CA certificates below it, but {below} follow!";
                     }
 
                     if (anchorError is not null)
@@ -1227,14 +1259,106 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// The non-self-issued certificates between the end-entity certificate and the CA certificate at the given position.
         /// </summary>
-        private static Int32 IntermediatesBelow(List<(X509Certificate Cert, Byte[] Raw, String Base64, String Thumbprint)>  Certificates,
-                                                Int32                                                                    Position)
+        private static Int32 IntermediatesBelow(List<(X509Certificate Cert, Byte[] Raw, String Base64, String Thumbprint, Boolean IsCA, Int32 PathLength)>  Certificates,
+                                                Int32                                                                                                       Position)
         {
             var count = 0;
             for (var k = 1; k < Position; k++)
                 if (!Certificates[k].Cert.SubjectDN.Equivalent(Certificates[k].Cert.IssuerDN))
                     count++;
             return count;
+        }
+
+        private static Boolean HasAnyExtendedKeyUsage(X509Certificate Cert)
+        {
+            try
+            {
+                return Cert.GetExtendedKeyUsage()?.Any(usage => usage.Id == AnyExtendedKeyUsageOID) ?? false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static Boolean TryReadBasicConstraints(Byte[]                            Raw,
+                                                       String                            Label,
+                                                       out Boolean                       IsCA,
+                                                       out Int32                         PathLength,
+                                                       [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            IsCA           = false;
+            PathLength     = -1;
+            ErrorResponse  = null;
+
+            try
+            {
+
+                var tbs = Asn1Sequence.GetInstance(Asn1Sequence.GetInstance(Asn1Object.FromByteArray(Raw))[0]);
+
+                foreach (var element in tbs)
+                {
+
+                    if (element is not Asn1TaggedObject tagged || !tagged.HasContextTag(3))
+                        continue;
+
+                    foreach (var entry in Asn1Sequence.GetInstance(tagged.GetExplicitBaseObject()))
+                    {
+
+                        var extension = Asn1Sequence.GetInstance(entry);
+                        if (DerObjectIdentifier.GetInstance(extension[0]).Id != "2.5.29.19")
+                            continue;
+
+                        var octets = Asn1OctetString.GetInstance(extension[^1]).GetOctets();
+                        var seq    = Asn1Sequence.GetInstance(Asn1Object.FromByteArray(octets));
+                        if (!seq.GetDerEncoded().AsSpan().SequenceEqual(octets) || seq.Count > 2)
+                        {
+                            ErrorResponse = $"{Label} has an invalid basicConstraints extension!";
+                            return false;
+                        }
+
+                        var idx = 0;
+                        if (idx < seq.Count && seq[idx] is DerBoolean caBool)
+                        {
+                            IsCA = caBool.IsTrue;
+                            idx++;
+                        }
+
+                        Int32? pathLen = null;
+                        if (idx < seq.Count)
+                        {
+                            if (seq[idx] is not DerInteger pathInt || !IsCA || pathInt.Value.SignValue < 0 || pathInt.Value.BitLength > 31)
+                            {
+                                ErrorResponse = $"{Label} has an invalid basicConstraints extension!";
+                                return false;
+                            }
+                            pathLen = pathInt.IntValueExact;
+                            idx++;
+                        }
+
+                        if (idx != seq.Count)
+                        {
+                            ErrorResponse = $"{Label} has an invalid basicConstraints extension!";
+                            return false;
+                        }
+
+                        PathLength = IsCA ? (pathLen ?? Int32.MaxValue) : -1;
+                        return true;
+
+                    }
+
+                }
+
+                return true;
+
+            }
+            catch
+            {
+                ErrorResponse = $"{Label} has an invalid basicConstraints extension!";
+                return false;
+            }
+
         }
 
         /// <summary>
@@ -1374,9 +1498,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
         {
 
             if (!Child.IssuerDN.Equivalent(Issuer.SubjectDN))
-                return false;
-
-            if (Issuer.GetBasicConstraints() < 0)
                 return false;
 
             var issuerUsage = Issuer.GetKeyUsage();

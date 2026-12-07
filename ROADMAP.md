@@ -264,14 +264,18 @@ Specified and implemented long-term retention across compaction, GDPR erasure, a
 
 ## WP 5: TypeScript Parity, Conformance Expansion, and EV Taler Phase 3 (Priority 5)
 
-### 5.1 Remaining TypeScript Port Gaps & Merge Conformance Vectors
-* **Deterministic three-way merges (`5.3`) in `WWCP_POI.TS`:** Port deterministic three-way merge calculation (including
-  virtual merge bases and `@conflict` markers) to `WWCP_POI.TS` and add golden merge/conflict vectors to
-  `WWCPPOIConformanceTests`.
-* **Effective templates for `ParkingSpace` and `GridConnectionPoint` energy meters:** Compute effective members from
-  templates in `WWCP_POI.TS` instead of refusing them (`9.2`).
-* **Specify `effectiveLastChanges` floors (`8.8` point 3):** Normatively specify effective `lastChange` floors in
-  [SPECIFICATION.md](SPECIFICATION.md) so `POI_API` and `effectiveTree` agree across server restarts and snapshots.
+### 5.1 ✅ Remaining TypeScript Port Gaps & Merge Conformance Vectors (Done)
+Specified `effectiveLastChanges` floors and completed 100 % functional parity in `WWCP_POI.TS` and
+`WWCPPOIConformanceTests`:
+* **Deterministic three-way merges (`5.3`) in `WWCP_POI.TS`:** Ported deterministic three-way merge calculation (virtual
+  merge bases with `@conflict` markers, element-by-element array merges, broken precondition and revoked-key conflict
+  detection, auto-merging branching `History`, and merge-commit verification in both `History` and `selectCanonicalHead`),
+  pinned by `history-merges` golden vectors in `poi-histories.json`.
+* **Effective templates for `ParkingSpace` and `GridConnectionPoint` energy meters (`9.2`):** Implemented
+  `effectiveParkingOperator` and `effectiveGridOperator` in `WWCP_POI.TS`, removing the last template refusal and pinning
+  `effectiveTree` digest parity in `history-effective-templates` (`poi-histories.json`).
+* **Normative `effectiveLastChanges` floors (`8.8` point 3):** Specified effective `lastChange` floors normatively in
+  [SPECIFICATION.md](SPECIFICATION.md) section `8.1` and resolved open point 3 of section `8.8`.
 
 ### 5.2 EV Taler Phase 3 in `CSMSCLI` & Remaining Hub Hardening
 * **`CSMSCLI` integration ([concepts/EVTaler.md](concepts/EVTaler.md) section 11 points 10 & 11):** Implement

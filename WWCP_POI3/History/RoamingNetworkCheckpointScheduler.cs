@@ -116,8 +116,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region Data
 
         private readonly RoamingNetworkCheckpointSchedulerOptions  options;
-        private readonly Func<RoamingNetworkCheckpoint, Boolean>    compactsTo;
-        private readonly Func<RoamingNetworkCheckpoint, Boolean>    compactedToBefore;
         private readonly CompactionWitnesses                       witnesses;
         private readonly TimeProvider                              timeProvider;
         private readonly Lock                                      tickLock = new ();
@@ -158,10 +156,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                          this.options.WitnessOrganizations);
 
             // The history compacts by the size of its log to the checkpoints this scheduler compacts to, too
-            // (SPECIFICATION.md, section 10.6).
-            this.compactedToBefore    = this.History.CompactsTo;
-            this.compactsTo           = IsCheckpointEligibleForCompaction;
-            this.History.CompactsTo   = this.compactsTo;
+            // (SPECIFICATION.md, section 10.6), while preserving default witness-wait tracking.
+            Volatile.Write(ref this.History.SchedulerWitnesses, this.witnesses);
 
             if (this.options.CoSignPeerCheckpoints)
             {
@@ -244,13 +240,20 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 }
 
-                if (options.AutoCompact && CanCompactNow())
+                if (options.AutoCompact)
                 {
-                    var rootBefore = History.Root.Id;
-                    if (History.Compact(out var compactError, IsCheckpointEligibleForCompaction))
-                        compacted = History.Root.Id != rootBefore;
+                    if (CanCompactNow())
+                    {
+                        var rootBefore = History.Root.Id;
+                        if (History.Compact(out var compactError))
+                            compacted = History.Root.Id != rootBefore;
+                        else
+                            errorResponse ??= compactError;
+                    }
                     else
-                        errorResponse ??= compactError;
+                    {
+                        History.RefreshCompactionWitnesses();
+                    }
                 }
 
                 return new RoamingNetworkCheckpointTickResult(createdCheckpoint,
@@ -285,7 +288,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     History.TryCoSignCheckpoint(Checkpoint.Id, out _, out _, out _, timeProvider.GetUtcNow());
 
                     if (options.AutoCompact && CanCompactNow())
-                        History.Compact(out _, IsCheckpointEligibleForCompaction);
+                        History.Compact(out _);
                 }
                 catch (Exception e)
                 {
@@ -306,7 +309,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 try
                 {
                     if (CanCompactNow())
-                        History.Compact(out _, IsCheckpointEligibleForCompaction);
+                        History.Compact(out _);
                 }
                 catch (Exception e)
                 {
@@ -340,8 +343,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         private Boolean IsCheckpointEligibleForCompaction(RoamingNetworkCheckpoint Checkpoint)
 
-            => History.HasOperatorQuorumOnCheckpoint(Checkpoint) &&
-               witnesses.Suffice(Checkpoint)                    &&
+            => History.CarriesTheOperatorQuorumAskedFor(Checkpoint) &&
+               witnesses.Suffice(Checkpoint)                        &&
                (History.Retention.Witnesses?.Suffice(Checkpoint) ?? true);
 
         private async Task RunAsync(CancellationToken CancellationToken)
@@ -396,8 +399,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             History.OnCheckpoint           -= OnCheckpointTaken;
             History.OnCheckpointSignatures -= OnCheckpointSignaturesTaken;
 
-            if (History.CompactsTo == compactsTo)
-                History.CompactsTo = compactedToBefore;
+            Interlocked.CompareExchange(ref History.SchedulerWitnesses, null, witnesses);
 
             CancellationTokenSource? toCancel;
             Task?                    toWait;

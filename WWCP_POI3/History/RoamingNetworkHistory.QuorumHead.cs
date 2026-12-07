@@ -174,6 +174,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (keys.FirstOrDefault(candidate => candidate.Id == signature.KeyId) is not POIPublicKey key ||
                     !key.MaySign(POIKeyUsages.Party)                                                          ||
                     !key.IsValidAt(signature.SignedAt)                                                        ||
+                    CoveredError(Commit, [ signature ]) is not null                                           ||
                     !Commit.VerifySignature(signature, key.Key, key.Id, out _))
                 {
                     continue;
