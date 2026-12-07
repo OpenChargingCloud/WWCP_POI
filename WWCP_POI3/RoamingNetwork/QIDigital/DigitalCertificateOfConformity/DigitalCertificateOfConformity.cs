@@ -748,7 +748,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (JSON[PropertyKeys.Revision] is JToken revisionJSON)
                 {
 
-                    if (revisionJSON.Type != JTokenType.Integer || revisionJSON.Value<Int64>() < 0 || revisionJSON.Value<Int64>() > UInt32.MaxValue)
+                    // A whole number beyond Int64 is read as a BigInteger, which no cast takes: refused as any other.
+                    if (revisionJSON.Type != JTokenType.Integer || revisionJSON is JValue { Value: System.Numerics.BigInteger } ||
+                        revisionJSON.Value<Int64>() < 0 || revisionJSON.Value<Int64>() > UInt32.MaxValue)
                     {
                         ErrorResponse = "The revision of a digital certificate of conformity must be an integer from 0!";
                         return false;

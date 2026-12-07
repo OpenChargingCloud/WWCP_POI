@@ -948,6 +948,40 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region A_whole_number_beyond_Int64_is_refused_in_words(Written, Refusal)
+
+        /// <summary>
+        /// A number of a quantity whose value is a whole number beyond Int64, above or below, however it is written, is
+        /// refused, saying so with the whole number, rather than by the runtime failing to cast it (conformance vector
+        /// qid-calibration-number-beyond-int64).
+        /// </summary>
+        [TestCase("9223372036854775808",            "The coverage factor 9223372036854775808 is beyond the whole numbers WWCP_POI holds (Int64)!")]
+        [TestCase("-9223372036854775809",           "The coverage factor -9223372036854775809 is beyond the whole numbers WWCP_POI holds (Int64)!")]
+        [TestCase("123456789012345678901234567890", "The coverage factor 123456789012345678901234567890 is beyond the whole numbers WWCP_POI holds (Int64)!")]
+        [TestCase("9223372036854775808.0",          "The coverage factor 9223372036854775808 is beyond the whole numbers WWCP_POI holds (Int64)!")]
+        [TestCase("9.223372036854775808E18",        "The coverage factor 9223372036854775808 is beyond the whole numbers WWCP_POI holds (Int64)!")]
+        [TestCase("9223372036854775807",            null)]
+        [TestCase("1.5E3",                          null)]
+        public void A_whole_number_beyond_Int64_is_refused_in_words(String Written, String? Refusal)
+        {
+
+            // Read as the text of a document is read: decimals exact.
+            var json = (JObject) POIJSON.Read(
+                           $$"""{"refType": "basic_measurementError", "value": 0.42, "unit": "percent", "expandedUncertainty": 0.08, "coverageFactor": {{Written}}, "coverageProbability": 0.95}"""
+                       );
+
+            var parsed = QIDigitalQuantity.TryParse(json, out _, out var error);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(parsed,  Is.EqualTo(Refusal is null), error);
+                Assert.That(error,   Is.EqualTo(Refusal));
+            }
+
+        }
+
+        #endregion
+
     }
 
 }

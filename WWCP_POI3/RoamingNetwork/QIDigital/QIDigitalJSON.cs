@@ -215,13 +215,28 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            // Read as a BigInteger where it is written as a whole number beyond Int64, which nothing of WWCP_POI holds as one.
+            if (token is JValue { Value: System.Numerics.BigInteger })
+            {
+                ErrorResponse = $"The {Description} {token.ToString(Newtonsoft.Json.Formatting.None)} is beyond the whole numbers WWCP_POI holds (Int64)!";
+                return false;
+            }
+
             try
             {
                 Value = token.AsDecimal();
             }
-            catch (OverflowException)
+            catch (Exception e) when (e is OverflowException or InvalidCastException)
             {
                 ErrorResponse = $"The {Description} is out of range!";
+                return false;
+            }
+
+            // A whole number beyond Int64 written with decimal places or an exponent is none either.
+            if (Number(Value.Value) is { Scale: 0 } whole && (whole < Int64.MinValue || whole > Int64.MaxValue))
+            {
+                ErrorResponse = $"The {Description} {whole.ToString(CultureInfo.InvariantCulture)} is beyond the whole numbers WWCP_POI holds (Int64)!";
+                Value         = null;
                 return false;
             }
 

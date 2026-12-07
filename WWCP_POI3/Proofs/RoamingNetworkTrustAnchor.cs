@@ -19,6 +19,7 @@
 
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Text.RegularExpressions;
 
 using Newtonsoft.Json.Linq;
 
@@ -88,6 +89,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// What the text of a QR code of a trust anchor starts with, before the Base45 of its CBOR.
         /// </summary>
         public const String QRCodePrefix           = "WWCP/TA-2:";
+
+        /// <summary>
+        /// The beginning of the QR code of a trust anchor of any version, WWCP/TA-n:.
+        /// </summary>
+        private static readonly Regex AnyQRCodePrefix = new (@"^WWCP/TA-[0-9]+:", RegexOptions.CultureInvariant);
 
         /// <summary>
         /// The JSON-LD context of the object.
@@ -459,8 +465,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!text.StartsWith(QRCodePrefix, StringComparison.Ordinal))
             {
 
-                if (URL.TryParse(text, out var url))
+                // The QR code of another version is no URL to read the keys from.
+                if (AnyQRCodePrefix.Match(text) is { Success: true } otherVersion)
+                {
+                    ErrorResponse = $"A trust anchor of another version, '{otherVersion.Value}', is not read: its QR code starts with '{QRCodePrefix}'!";
+                    return false;
+                }
+
+                if ((text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                     text.StartsWith("http://",  StringComparison.OrdinalIgnoreCase)) &&
+                    URL.TryParse(text, out var url))
+                {
                     return TryParse(url, out TrustAnchor, out ErrorResponse);
+                }
 
                 ErrorResponse = $"A trust anchor is the text of its QR code, '{QRCodePrefix}' and the Base45 of its CBOR, or its URL!";
                 return false;

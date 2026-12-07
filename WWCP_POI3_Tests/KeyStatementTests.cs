@@ -599,6 +599,14 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
                 Assert.That(RoamingNetworkTrustAnchor.TryParse("no trust anchor", out _, out error),                          Is.False);
                 Assert.That(error,                                                                                             Does.Contain(RoamingNetworkTrustAnchor.QRCodePrefix));
 
+                // The QR code of another version is said to be one, and a text neither a QR code nor an http(s) URL is
+                // not read as a URL: the keys it lacks are not what is wrong with it.
+                Assert.That(RoamingNetworkTrustAnchor.TryParse("WWCP/TA-1:" + anchor.ToQRCode()[RoamingNetworkTrustAnchor.QRCodePrefix.Length..], out _, out error),  Is.False);
+                Assert.That(error,  Is.EqualTo("A trust anchor of another version, 'WWCP/TA-1:', is not read: its QR code starts with 'WWCP/TA-2:'!"));
+
+                Assert.That(RoamingNetworkTrustAnchor.TryParse("urn:wwcp:rn1", out _, out error),                             Is.False);
+                Assert.That(error,  Is.EqualTo("A trust anchor is the text of its QR code, 'WWCP/TA-2:' and the Base45 of its CBOR, or its URL!"));
+
                 // Its CBOR, read as it is written.
                 Assert.That(RoamingNetworkTrustAnchor.TryParse(anchor.ToCBOR(), out var fromCBOR, out error),                  Is.True, error);
                 Assert.That(JToken.DeepEquals(fromCBOR!.ToJSON(), anchor.ToJSON()),                                           Is.True);
