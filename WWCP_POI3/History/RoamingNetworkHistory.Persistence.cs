@@ -103,7 +103,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// Whether the last compaction kept commits it would have dropped but for the witnesses of the retention: a checkpoint
         /// carrying the quorum of the roaming network operator is there, but not the witness signatures asked for, so the
-        /// store keeps growing until witnesses sign one (SPECIFICATION.md, section 10.6).
+        /// store keeps growing until witnesses sign one (SPECIFICATION.md, section 10.6). Found without compacting by
+        /// <see cref="CheckCompactionWitnesses"/>, e.g. right after a history was loaded.
         /// </summary>
         public Boolean                          WaitsForCompactionWitnesses
             => Volatile.Read(ref waitsForCompactionWitnesses);
@@ -524,6 +525,32 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     ErrorResponse = "The history can not be compacted: " + e.Message;
                     return false;
                 }
+
+            }
+
+        }
+
+        #endregion
+
+        #region CheckCompactionWitnesses()
+
+        /// <summary>
+        /// Find out whether a compaction would keep commits only for the witnesses of the retention, as a compaction finds
+        /// it out, but without compacting: <see cref="WaitsForCompactionWitnesses"/> is then as after a compaction, and
+        /// <see cref="OnCompactionWitnesses"/> is raised where that changed. For a history just loaded, which says nothing
+        /// of it until its first compaction otherwise.
+        /// </summary>
+        /// <returns>Whether it waits for the witnesses.</returns>
+        public Boolean CheckCompactionWitnesses()
+        {
+
+            lock (historyLock)
+            {
+
+                NoteCompactionWitnesses(Volatile.Read(ref compactsTo) is null,
+                                        FindNewRoot(CompactsTo, WaitsForWitnesses: Retention.Witnesses is { Required: > 0 }));
+
+                return WaitsForCompactionWitnesses;
 
             }
 

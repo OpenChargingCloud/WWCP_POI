@@ -825,6 +825,86 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
 
         #endregion
 
+        #region Whether_a_history_waits_for_witnesses_is_found_without_compacting()
+
+        /// <summary>
+        /// Whether a history waits for the witnesses of its retention is found without compacting, as a history just loaded
+        /// needs it: as a compaction would find it, told once, and once more when a witness signed - and nothing dropped
+        /// (SPECIFICATION.md, section 10.6).
+        /// </summary>
+        [Test]
+        public void Whether_a_history_waits_for_witnesses_is_found_without_compacting()
+        {
+
+            var key        = POIPublicKey.From(Witness1CheckpointKey);
+
+            var network    = BuildQuorumNetworkWithGefKey(1, T0, out _, "Alpha");
+            var history    = StartSingleHolderHistory(network,
+                                                      "Alpha",
+                                                      new RoamingNetworkHistoryMemoryStore(),
+                                                      new RoamingNetworkHistoryRetention {
+                                                          RetainCommits           = 1,
+                                                          CompactAfterLogEntries  = Int64.MaxValue,
+                                                          Witnesses               = new CompactionWitnesses(1, [ new TrustedWitness("witness-a.example", key) ])
+                                                      });
+
+            var told       = new List<(Boolean Waits, Int32 Witnessed)>();
+            history.OnCompactionWitnesses += (_, waits, witnessed) => told.Add((waits, witnessed));
+
+            void Commit(Int32 Revision)
+            {
+                var current    = history.Head.RoamingNetwork;
+                var changeSet  = SignByHolders(
+                                     current.CreateChangeSet(
+                                         [ RoamingNetworkChange.UpdateProperty(current, "dataSource", null, $"https://rno.example/rev-{Revision}") ],
+                                         CreatedAt: Timestamp.Now.AddMinutes(-1).AddSeconds(Revision)
+                                     ),
+                                     network.Id,
+                                     "Alpha"
+                                 );
+                var result     = history.Commit(changeSet);
+                Assert.That(result.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), result.ErrorResponse);
+            }
+
+            Commit(1);
+            Assert.That(history.TryMakeCheckpoint(out var checkpoint, out var checkpointError), Is.True, checkpointError);
+            Commit(2);
+
+            var before      = history.WaitsForCompactionWitnesses;
+            var root        = history.Root.Id;
+            var logEntries  = history.LogEntries;
+
+            var found       = history.CheckCompactionWitnesses();
+            var again       = history.CheckCompactionWitnesses();
+            var logAfter    = history.LogEntries;
+
+            Assert.That(history.TryAddCheckpointSignatures(checkpoint!.Id,
+                                                           [ new RoamingNetworkCommitSigner(Witness1CheckpointKey, key.Id, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.Witness, "witness-a.example").Sign(checkpoint) ],
+                                                           (_, _) => true,
+                                                           out _,
+                                                           out _,
+                                                           out var signatureError),
+                        Is.True,
+                        signatureError);
+
+            var noLonger    = history.CheckCompactionWitnesses();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(before,                              Is.False, "said to wait before anything found it out");
+                Assert.That(found,                               Is.True);
+                Assert.That(again,                               Is.True);
+                Assert.That(noLonger,                            Is.False, "still said to wait once a witness signed");
+                Assert.That(history.WaitsForCompactionWitnesses, Is.False);
+                Assert.That(told,                                Is.EqualTo(new[] { (true, 0), (false, 0) }), "not told once when it began and once when it ceased to wait");
+                Assert.That(history.Root.Id,                     Is.EqualTo(root), "compacted by finding it out");
+                Assert.That(logAfter,                            Is.EqualTo(logEntries), "the log was written anew by finding it out");
+            }
+
+        }
+
+        #endregion
+
         #region A_history_without_compaction_witnesses_compacts_to_the_checkpoints_of_the_operator_quorum()
 
         /// <summary>
