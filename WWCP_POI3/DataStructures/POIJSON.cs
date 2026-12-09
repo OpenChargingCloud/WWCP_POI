@@ -193,9 +193,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         /// <remarks>
         /// A number a decimal cannot hold as written is refused, not rounded: one with more than 28 decimal places, as
-        /// 1e-30, or with a mantissa above 96 bits, as 7922816251426433759354395033.6. Read as decimals they were 0 and
-        /// 7922816251426433759354395034, and a change set with such a value was taken with a content its sender had
-        /// not signed. Of a property named twice the last one was taken, where other readers take the first.
+        /// 1e-30, or with a mantissa above 96 bits, as 7922816251426433759354395033.6 or 1e30, in the words of
+        /// WWCP_POI.TS. Read as decimals they were 0 and 7922816251426433759354395034, and a change set with such a value
+        /// was taken with a content its sender had not signed; Newtonsoft refused 1e30 in words of its own. Of a property named twice the last one was taken, where other readers take the first.
         /// What RFC 8259 does not call JSON is refused as well, which Newtonsoft takes: a trailing comma, a comment,
         /// single quotes, a name without quotes, 01 and 0x10, a raw control character in a string, and a second value
         /// after the first, which it dropped. A change set so written was taken here and refused by every reader of JSON.
@@ -209,13 +209,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                   Int32   MaxDepth   = 64)
         {
 
-            using var reader = Reader(Text, MaxDepth);
-
-            var json = JToken.ReadFrom(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-
+            // Checked first: a number a decimal cannot hold, e.g. 1e30, Newtonsoft refuses in words of its own, or rounds.
             Check(Text, MaxDepth, Alone: true);
 
-            return json;
+            using var reader = Reader(Text, MaxDepth);
+
+            return JToken.ReadFrom(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
 
         }
 
@@ -237,6 +236,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             var start = Stream.Position;
 
+            // Checked first, as Read(Text) checks it.
+            Check(Stream, MaxDepth);
+            Stream.Position = start;
+
             JToken json;
 
             using (var reader = new JsonTextReader(new StreamReader(Stream, new UTF8Encoding(false), false, 1 << 16, leaveOpen: true)) {
@@ -247,9 +250,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
             {
                 json = JToken.ReadFrom(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
             }
-
-            Stream.Position = start;
-            Check(Stream, MaxDepth);
 
             return json;
 
@@ -298,11 +298,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                       String          Text)
         {
 
-            var json = JToken.ReadFrom(Reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-
+            // Checked first, as Read(Text) checks it.
             Check(Text, Reader.MaxDepth ?? 64, Alone: false);
 
-            return json;
+            return JToken.ReadFrom(Reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
 
         }
 
@@ -312,8 +311,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// Whether the first JSON value of the given text is JSON as RFC 8259 writes it, alone in the text if so asked,
-        /// and a decimal holds each of its numbers as written: Newtonsoft, which has read it, takes more than JSON and does
-        /// not tell which numbers it has rounded.
+        /// and a decimal holds each of its numbers as written: Newtonsoft, which reads it after, takes more than JSON, does
+        /// not tell which numbers it rounds, and refuses one beyond a decimal, e.g. 1e30, in words of its own.
         /// </summary>
         private static void Check(String   Text,
                                   Int32    MaxDepth,
@@ -417,9 +416,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         {
 
             if (Reader.TokenType == System.Text.Json.JsonTokenType.Number &&
-                !IsHeldByADecimal(Reader.ValueSpan))
+                WhyNoDecimal(Encoding.ASCII.GetString(Reader.ValueSpan)) is String why)
             {
-                throw new JsonReaderException($"The number {Encoding.UTF8.GetString(Reader.ValueSpan)} is no decimal as written: it has more than 28 decimal places or a mantissa above 96 bits!");
+                throw new JsonReaderException(why);
             }
 
             return Reader.CurrentDepth == 0 &&
@@ -431,47 +430,50 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region (private static) IsHeldByADecimal(Number)
+        #region (private static) WhyNoDecimal(Number)
 
-        private static readonly BigInteger MaxDecimalMantissa = (BigInteger.One << 96) - 1;
+        private static readonly BigInteger MaxDecimalMantissa  = (BigInteger.One << 96) - 1;
+        private static readonly BigInteger MaxSafeScale        = (BigInteger.One << 53) - 1;
 
         /// <summary>
-        /// Whether a decimal holds the given JSON number as written, with as many decimal places: an integer, which
-        /// Newtonsoft reads as an integer, always.
+        /// Why a decimal does not hold the given JSON number as written, with as many decimal places, or null where it
+        /// does: an integer, which Newtonsoft reads as an integer, always. In the words of WWCP_POI.TS (Decimal.parse).
         /// </summary>
-        private static Boolean IsHeldByADecimal(ReadOnlySpan<Byte> Number)
+        private static String? WhyNoDecimal(String Number)
         {
 
-            var text         = Encoding.ASCII.GetString(Number);
-            var e            = text.IndexOfAny(['e', 'E']);
-            var significand  = e < 0 ? text : text[..e];
+            var e            = Number.IndexOfAny(['e', 'E']);
+            var significand  = e < 0 ? Number : Number[..e];
             var point        = significand.IndexOf('.');
 
             if (e < 0 && point < 0)
-                return true;
+                return null;
 
-            if (!Int32.TryParse(e < 0 ? "0" : text[(e + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var exponent))
-                return false;
-
+            var exponent     = e < 0 ? BigInteger.Zero : BigInteger.Parse(Number[(e + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
             var mantissa     = BigInteger.Abs(BigInteger.Parse(point < 0 ? significand : significand.Remove(point, 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture));
-            var scale        = (Int64) (point < 0 ? 0 : significand.Length - point - 1) - exponent;
+            var scale        = (point < 0 ? 0 : significand.Length - point - 1) - exponent;
 
-            if (mantissa.IsZero)
-                return scale <= 28;
+            if (BigInteger.Abs(scale) > MaxSafeScale)
+                return $"The number '{Number}' can not be held as a decimal!";
 
             if (scale < 0)
             {
 
-                if (scale < -29)
-                    return false;
+                if (-scale > 1000)
+                    return $"The number '{Number}' can not be held as a decimal!";
 
                 mantissa *= BigInteger.Pow(10, (Int32) (-scale));
                 scale     = 0;
 
             }
 
-            return scale    <= 28 &&
-                   mantissa <= MaxDecimalMantissa;
+            if (scale > 28)
+                return $"The number '{Number}' has more than 28 decimal places, which a decimal can not hold!";
+
+            if (mantissa > MaxDecimalMantissa)
+                return $"The mantissa of the number '{Number}' is above 96 bits, which a decimal can not hold!";
+
+            return null;
 
         }
 

@@ -363,6 +363,37 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.ChangeSets
 
         #endregion
 
+        #region POIJSON_refuses_a_number_a_decimal_cannot_hold_in_the_words_of_WWCP_POI_TS(Text, Error)
+
+        /// <summary>
+        /// A number a decimal cannot hold as written is refused by Read(Text), Read(Stream) and ReadFrom() alike, saying
+        /// why in the words of WWCP_POI.TS (Decimal.parse): also 1e30, which Newtonsoft refused in words of its own, as
+        /// it was checked only after Newtonsoft had read it.
+        /// </summary>
+        [TestCase("{\"value\":1e30}",                            "The mantissa of the number '1e30' is above 96 bits, which a decimal can not hold!")]
+        [TestCase("{\"value\":-1E+30}",                          "The mantissa of the number '-1E+30' is above 96 bits, which a decimal can not hold!")]
+        [TestCase("{\"value\":7922816251426433759354395033.6}",  "The mantissa of the number '7922816251426433759354395033.6' is above 96 bits, which a decimal can not hold!")]
+        [TestCase("{\"value\":1e-30}",                           "The number '1e-30' has more than 28 decimal places, which a decimal can not hold!")]
+        [TestCase("{\"value\":0.100000000000000000000000000000}", "The number '0.100000000000000000000000000000' has more than 28 decimal places, which a decimal can not hold!")]
+        [TestCase("{\"value\":1e1001}",                          "The number '1e1001' can not be held as a decimal!")]
+        [TestCase("{\"value\":1e-99999999999999999999}",         "The number '1e-99999999999999999999' can not be held as a decimal!")]
+        public void POIJSON_refuses_a_number_a_decimal_cannot_hold_in_the_words_of_WWCP_POI_TS(String Text, String Error)
+        {
+
+            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(Text));
+            using var reader = POIJSON.Reader(Text);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() => POIJSON.Read(Text),              Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo(Error));
+                Assert.That(() => POIJSON.Read(stream),            Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo(Error));
+                Assert.That(() => POIJSON.ReadFrom(reader, Text),  Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo(Error));
+            }
+
+        }
+
+        #endregion
+
         #region POIJSON_reads_a_first_value_and_leaves_what_follows_to_its_caller()
 
         /// <summary>
