@@ -281,6 +281,12 @@ Specified `effectiveLastChanges` floors and completed 100 % functional parity in
 * **`CSMSCLI` integration ([concepts/EVTaler.md](concepts/EVTaler.md) section 11 points 10 & 11):** Implement
   `IEVTalerChargingControl`, the dynamic OCPP 2.1 TOTP QR web-payment page, standardized QR query parameters for native
   wallets, and persistent EV Taler session state across process restarts.
-* **Remaining `RoamingHubCLI` hardening (`POI3-ISSUES.md`):** Enable lenient TLS revocation checks (`JudgeServer`, 3 s
-  timeout) on outbound OCPI/Mobilithek clients (`S30`), emit HSTS headers on JSON API routes (`S13`), and use hub
-  receipt time rather than stale `changeSet.createdAt` for OCPI `date_from` exports (`S5`).
+* **✅ Remaining `RoamingHubCLI` hardening (`POI3-ISSUES.md`) — Done:**
+  * Lenient outbound TLS revocation checks (`JudgeServer`, 3 s timeout) enabled on OCPI peers, Mobilithek pushes,
+    POI peer hubs, and `WWCP_POI` clients (`S30`: `WWCP_OCPI` `face8ab5`, `WWCP_DatexII` `e9271f1`, `WWCP_POI`
+    `69d95d2`, `RoamingHub` `7c12df7` & `7474ad0`).
+  * Startup compaction-witness wait check (`W2`: `WWCP_POI` `a47cd38`, `RoamingHub` `4021412`).
+  * OCPI 2.2.1/2.3.0 `POI3` export uses store time rather than stale `changeSet.createdAt` for `date_from`
+    (`S5`/`O13`: `WWCP_OCPI` `114115ce`).
+  * HSTS headers (`Strict-Transport-Security`) emitted on JSON API routes, SSE event streams, and pipeline refusals
+    in `WWCP_Node` (`WWCPNode.CommonSecurityHeaders`), with `NodeArguments.Web` wired in all 9 node CLIs (`S13`).
