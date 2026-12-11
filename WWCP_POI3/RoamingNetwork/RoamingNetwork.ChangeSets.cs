@@ -54,6 +54,26 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region Data
+
+        /// <summary>
+        /// The version the change set prepared last against this version leads to, as CreateChangeSet calculated it.
+        /// </summary>
+        /// <param name="Id">The identification of the change set.</param>
+        /// <param name="Changes">Its changes, as CreateChangeSet returned them.</param>
+        /// <param name="CreatedAt">Its timestamp.</param>
+        /// <param name="AfterETags">Its after ETags.</param>
+        /// <param name="Version">The version it leads to.</param>
+        private sealed record PreparedVersion(ChangeSet_Id                         Id,
+                                              ImmutableArray<RoamingNetworkChange>  Changes,
+                                              DateTimeOffset                        CreatedAt,
+                                              ImmutableArray<ETag>                  AfterETags,
+                                              RoamingNetwork                        Version);
+
+        private PreparedVersion? prepared;
+
+        #endregion
+
 
         #region (internal) WithRevision(Revision)
 
@@ -155,17 +175,59 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!TryApplyChanges(pending, AsHeld: true, out var result, out var changesWithOldValues, out var errorResponse))
                 throw new ArgumentException(errorResponse, nameof(Changes));
 
-            return new RoamingNetworkChangeSet(
-                       pending.Id,
-                       pending.RoamingNetworkId,
-                       pending.CreatedAt,
-                       changesWithOldValues,
-                       pending.BeforeETags,
-                       result.CalcChangeSetETags(),
-                       pending.Description,
-                       pending.Metadata,
-                       Preconditions: preconditions
-                   ).WithContentId();
+            var changeSet = new RoamingNetworkChangeSet(
+                                pending.Id,
+                                pending.RoamingNetworkId,
+                                pending.CreatedAt,
+                                changesWithOldValues,
+                                pending.BeforeETags,
+                                result.CalcChangeSetETags(),
+                                pending.Description,
+                                pending.Metadata,
+                                Preconditions: preconditions
+                            ).WithContentId();
+
+            // Applying its changes is checking the whole network: the commit of this very change set takes the version
+            // calculated here instead of calculating it again (see TakePrepared).
+            prepared = new PreparedVersion(changeSet.Id,
+                                           changeSet.Changes,
+                                           changeSet.CreatedAt,
+                                           changeSet.AfterETags,
+                                           result);
+
+            return changeSet;
+
+        }
+
+        #endregion
+
+        #region (private) TakePrepared(ChangeSet)
+
+        /// <summary>
+        /// The version the given change set leads to, if CreateChangeSet prepared it last against this version and it is
+        /// still the one it returned, else null. Applying changes depends on nothing but this version and the change set,
+        /// so the version is the one applying them again calculates: the changes are applied once only, the signatures,
+        /// before ETags and preconditions of the change set checked as ever. Taken once: a second apply calculates anew.
+        /// </summary>
+        /// <param name="ChangeSet">A change set.</param>
+        private RoamingNetwork? TakePrepared(RoamingNetworkChangeSet ChangeSet)
+        {
+
+            if (Interlocked.Exchange(ref prepared, null) is not PreparedVersion taken)
+                return null;
+
+            // The very changes CreateChangeSet returned (signing keeps them), not ones equal to them.
+            if (taken.Id         == ChangeSet.Id        &&
+                taken.CreatedAt  == ChangeSet.CreatedAt &&
+                taken.Changes    == ChangeSet.Changes   &&
+                taken.AfterETags.SequenceEqual(ChangeSet.AfterETags))
+            {
+                return taken.Version;
+            }
+
+            // Prepared for another change set: kept for it, unless another one was prepared meanwhile.
+            Interlocked.CompareExchange(ref prepared, taken, null);
+            return null;
 
         }
 
@@ -399,8 +461,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 #endregion
 
-                if (!TryApplyChanges(ChangeSet, AsHeld: false, out var result, out _, out ErrorResponse))
+                // Prepared against this version by CreateChangeSet: its changes are not applied twice.
+                var result = TakePrepared(ChangeSet);
+
+                if (result is null &&
+                    !TryApplyChanges(ChangeSet, AsHeld: false, out result, out _, out ErrorResponse))
+                {
                     return false;
+                }
 
                 #region After ETags
 

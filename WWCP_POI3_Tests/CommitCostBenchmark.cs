@@ -40,6 +40,8 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
     /// change reads again only the charging pools it changes, the other ones of its operator are kept, with their
     /// effective members. The JSON and CBOR ETags are made of the contents the entities keep (POIContentRepresentations):
     /// a change writes its charging station, charging pool, operator and roaming network anew, and hashes the rest as kept.
+    /// Applying its changes checks the whole network: a change set read from elsewhere is applied once, by its commit; one
+    /// prepared by CreateChangeSet against the head is not applied again, its commit takes the version calculated then.
     /// </remarks>
     [TestFixture, Explicit]
     public class CommitCostBenchmark
@@ -158,7 +160,9 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                                                                           CreatedAt: Created.AddMinutes(++minutes)).
                                                           SignedBy(TestParties.Party(chargingStation.Id)));
 
-                var apply     = Ms(() => Assert.That(head.TryApplyChangeSet(changeSet!, out version, out var error), Is.True, error));
+                // As a change set read from elsewhere: its changes applied anew.
+                var readAnew  = RoamingNetworkChangeSet.Parse(changeSet!.ToJSON().ToString());
+                var apply     = Ms(() => Assert.That(head.TryApplyChangeSet(readAnew, out version, out var error), Is.True, error));
 
                 // The tree of a version read anew, whose entities keep no digests yet.
                 var cold      = RoamingNetwork.Parse(version!.ToJSON(IncludeETags: false));
@@ -166,7 +170,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
                 var commit    = Ms(() => Assert.That(history.Commit(changeSet!).IsCommitted));
 
-                TestContext.Out.WriteLine($"{Operators,2} operator(s) of {Operators * Pools * 20:N0} EVSEs{(WithTemplates ? " with templates   " : "")}, run {run}: create the change set {create,6:F0} ms, apply it {apply,6:F0} ms, tree of a version read anew {coldTree,6:F0} ms, commit {commit,6:F0} ms");
+                TestContext.Out.WriteLine($"{Operators,2} operator(s) of {Operators * Pools * 20:N0} EVSEs{(WithTemplates ? " with templates   " : "")}, run {run}: create the change set {create,6:F0} ms, apply it read anew {apply,6:F0} ms, tree of a version read anew {coldTree,6:F0} ms, commit it as prepared {commit,6:F0} ms");
 
             }
 

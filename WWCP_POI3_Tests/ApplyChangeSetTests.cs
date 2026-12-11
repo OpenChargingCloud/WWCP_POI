@@ -1028,6 +1028,125 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.ChangeSets
 
         #endregion
 
+
+        #region A_change_set_prepared_here_leads_to_the_version_one_read_anew_leads_to()
+
+        /// <summary>
+        /// A change set prepared against a version is applied to it as CreateChangeSet calculated it, not again; read
+        /// anew, e.g. from another server, its changes are applied: both lead to the same version, with its after ETags.
+        /// </summary>
+        [Test]
+        public void A_change_set_prepared_here_leads_to_the_version_one_read_anew_leads_to()
+        {
+
+            var rn1       = NewNetwork();
+
+            var prepared  = rn1.CreateSignedChangeSet([ RoamingNetworkChange.UpdateProperty(rn1, "dataSource", OldValue: "test", NewValue: "test2") ],
+                                                      CreatedAt: CommitTime);
+
+            var readAnew  = RoamingNetworkChangeSet.Parse(prepared.ToJSON().ToString());
+
+            Assert.That(rn1.TryApplyChangeSet(prepared, out var asPrepared, out var preparedError), Is.True, preparedError);
+            Assert.That(rn1.TryApplyChangeSet(readAnew, out var applied,    out var appliedError),  Is.True, appliedError);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(asPrepared.DataSource,                                                       Is.EqualTo("test2"));
+                Assert.That(asPrepared.Revision,                                                         Is.EqualTo(1));
+                Assert.That(asPrepared.LastChangeDate,                                                   Is.EqualTo(CommitTime));
+                Assert.That(asPrepared.ETags.Where(eTag => eTag.Format != ETagFormat.EffectiveTree),     Is.EqualTo(prepared.AfterETags));
+                Assert.That(asPrepared.ETags,                                                            Is.EqualTo(applied.ETags));
+                Assert.That(asPrepared.EffectiveTreeETag(ETagHashAlgorithm.SHA256),                     Is.EqualTo(applied.EffectiveTreeETag(ETagHashAlgorithm.SHA256)));
+                Assert.That(asPrepared.ToJSON().ToString(),                                              Is.EqualTo(applied.ToJSON().ToString()));
+            }
+
+        }
+
+        #endregion
+
+        #region A_version_prepared_for_another_change_set_is_not_taken()
+
+        /// <summary>
+        /// Only the change set prepared last against a version is applied as it was prepared: another one, prepared earlier,
+        /// gets the version its own changes lead to, and the one prepared last still the one prepared for it.
+        /// </summary>
+        [Test]
+        public void A_version_prepared_for_another_change_set_is_not_taken()
+        {
+
+            var rn1  = NewNetwork();
+
+            var csA  = rn1.CreateSignedChangeSet([ RoamingNetworkChange.UpdateProperty(rn1, "dataSource", OldValue: "test", NewValue: "A") ], CreatedAt: CommitTime);
+            var csB  = rn1.CreateSignedChangeSet([ RoamingNetworkChange.UpdateProperty(rn1, "dataSource", OldValue: "test", NewValue: "B") ], CreatedAt: CommitTime);
+
+            Assert.That(rn1.TryApplyChangeSet(csA, out var rnA, out var errorA), Is.True, errorA);
+            Assert.That(rn1.TryApplyChangeSet(csB, out var rnB, out var errorB), Is.True, errorB);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rnA.DataSource,                                                       Is.EqualTo("A"));
+                Assert.That(rnA.ETags.Where(eTag => eTag.Format != ETagFormat.EffectiveTree),     Is.EqualTo(csA.AfterETags));
+                Assert.That(rnB.DataSource,                                                       Is.EqualTo("B"));
+                Assert.That(rnB.ETags.Where(eTag => eTag.Format != ETagFormat.EffectiveTree),     Is.EqualTo(csB.AfterETags));
+            }
+
+        }
+
+        #endregion
+
+        #region A_prepared_version_is_taken_once()
+
+        /// <summary>
+        /// The version prepared for a change set is taken by its first apply only: applied again, e.g. by another history
+        /// sharing the version it is prepared against, it leads to a version of its own, the same in content.
+        /// </summary>
+        [Test]
+        public void A_prepared_version_is_taken_once()
+        {
+
+            var rn1     = NewNetwork();
+
+            var cs1     = rn1.CreateSignedChangeSet([ RoamingNetworkChange.UpdateProperty(rn1, "dataSource", OldValue: "test", NewValue: "test2") ], CreatedAt: CommitTime);
+
+            var first   = rn1.ApplyChangeSet(cs1);
+            var second  = rn1.ApplyChangeSet(cs1);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(second,        Is.Not.SameAs(first));
+                Assert.That(second.ETags,  Is.EqualTo(first.ETags));
+            }
+
+        }
+
+        #endregion
+
+        #region A_change_set_prepared_here_is_still_signed_by_its_owners()
+
+        /// <summary>
+        /// A change set prepared against a version is applied as it was prepared only once it fits it as every change set
+        /// must: unsigned, it is refused as ever, and the version prepared for it is kept for it until it is signed.
+        /// </summary>
+        [Test]
+        public void A_change_set_prepared_here_is_still_signed_by_its_owners()
+        {
+
+            var rn1       = NewNetwork();
+
+            var unsigned  = rn1.CreateChangeSet([ RoamingNetworkChange.UpdateProperty(rn1, "dataSource", OldValue: "test", NewValue: "test2") ], CreatedAt: CommitTime);
+
+            Assert.That(rn1.TryApplyChangeSet(unsigned, out _, out var unsignedError), Is.False);
+            Assert.That(unsignedError, Is.Not.Null.And.Not.Empty);
+
+            var signed    = rn1.CreateSignedChangeSet([ RoamingNetworkChange.UpdateProperty(rn1, "dataSource", OldValue: "test", NewValue: "test2") ], CreatedAt: CommitTime);
+
+            Assert.That(rn1.TryApplyChangeSet(signed, out var rn2, out var signedError), Is.True, signedError);
+            Assert.That(rn2.DataSource, Is.EqualTo("test2"));
+
+        }
+
+        #endregion
+
     }
 
 }
