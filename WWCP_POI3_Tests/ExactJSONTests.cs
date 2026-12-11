@@ -167,7 +167,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.ChangeSets
                         Is.False,
                         changeSet is not null ? CanonicalJSON.Serialize(changeSet.Changes[0].NewValue!) : null);
 
-            Assert.That(error, Does.Contain("RFC 8259"));
+            Assert.That(error, Does.StartWith("Invalid JSON at position "));
 
         }
 
@@ -306,7 +306,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.ChangeSets
                 File.WriteAllText(baseFile, text.Replace("\"value\":1}", Last));
 
                 using (var store = new RoamingNetworkHistoryFileStore(directory))
-                    Assert.That(() => store.Load(), Throws.InstanceOf<JsonReaderException>().With.Message.Contains("RFC 8259"));
+                    Assert.That(() => store.Load(), Throws.InstanceOf<JsonReaderException>().With.Message.StartWith("Invalid JSON at position "));
 
             }
             finally
@@ -351,8 +351,8 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.ChangeSets
         /// and a number a decimal cannot hold as written.
         /// </summary>
         [TestCase("{\"value\":1,\"value\":2}",    "value")]
-        [TestCase("{\"value\":1} {\"value\":2}",  "RFC 8259")]
-        [TestCase("{\"value\":1,}",               "RFC 8259")]
+        [TestCase("{\"value\":1} {\"value\":2}",  "Invalid JSON at position 12: more than one JSON value!")]
+        [TestCase("{\"value\":1,}",               "Invalid JSON at position 11: expected a property name!")]
         [TestCase("{\"value\":1e-30}",            "1e-30")]
         public void POIJSON_refuses_what_section_1_refuses(String Text, String Error)
         {
@@ -451,6 +451,193 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.ChangeSets
 
         #endregion
 
+        #region POIJSON_refuses_what_RFC_8259_does_not_call_JSON_in_the_words_of_WWCP_POI_TS(Text, Error)
+
+        /// <summary>
+        /// What RFC 8259 does not call JSON is refused by Read(Text), Read(Stream) and ReadFrom() alike in the words of
+        /// WWCP_POI.TS (parseJSON), at the position its parser stops at, in UTF-16 code units: the syntax vectors of
+        /// poi-canonical-json.json of WWCPPOIConformanceTests first, then other errors of the parser, and the first error
+        /// of a text in the order of the text, also against a property named twice and a number a decimal cannot hold.
+        /// Newtonsoft and System.Text.Json refused them in words of their own. What follows its first value ReadFrom()
+        /// leaves to its caller, but not a number or literal it follows without whitespace, e.g. 0x10.
+        /// </summary>
+        [TestCase("[1,]",                       "Invalid JSON at position 3: unexpected ']'!")]
+        [TestCase("{\"a\":1,}",                 "Invalid JSON at position 7: expected a property name!")]
+        [TestCase("{\"a\":1/* a comment */}",   "Invalid JSON at position 6: expected ',' or '}'!")]
+        [TestCase("{'a':1}",                    "Invalid JSON at position 1: expected a property name!")]
+        [TestCase("{a:1}",                      "Invalid JSON at position 1: expected a property name!")]
+        [TestCase("[NaN]",                      "Invalid JSON at position 1: unexpected 'N'!")]
+        [TestCase("[Infinity]",                 "Invalid JSON at position 1: unexpected 'I'!")]
+        [TestCase("[01]",                       "Invalid JSON at position 2: expected ',' or ']'!")]
+        [TestCase("[+1]",                       "Invalid JSON at position 1: unexpected '+'!")]
+        [TestCase("[.5]",                       "Invalid JSON at position 1: unexpected '.'!")]
+        [TestCase("[1.]",                       "Invalid JSON at position 2: expected ',' or ']'!")]
+        [TestCase("[0x10]",                     "Invalid JSON at position 2: expected ',' or ']'!")]
+        [TestCase("[\"\\x41\"]",                "Invalid JSON at position 3: an invalid escape!")]
+        [TestCase("[\"a\tb\"]",                 "Invalid JSON at position 3: a control character within a string!")]
+        [TestCase("{\"a\":1} {\"b\":2}",        "Invalid JSON at position 8: more than one JSON value!")]
+        [TestCase("{\"a\":[1,2}",               "Invalid JSON at position 9: expected ',' or ']'!")]
+        [TestCase("",                           "Invalid JSON at position 0: unexpected end!")]
+        [TestCase("[\"ab",                      "Invalid JSON at position 4: unterminated string!")]
+        [TestCase("{\"a\":",                    "Invalid JSON at position 5: unexpected end!")]
+        [TestCase("{\"a\"",                     "Invalid JSON at position 4: expected ':'!")]
+        [TestCase("{\"a\" 1}",                  "Invalid JSON at position 5: expected ':'!")]
+        [TestCase("{",                          "Invalid JSON at position 1: expected a property name!")]
+        [TestCase("[",                          "Invalid JSON at position 1: unexpected end!")]
+        [TestCase("[tru]",                      "Invalid JSON at position 1: expected 'true'!")]
+        [TestCase("nul",                        "Invalid JSON at position 0: expected 'null'!")]
+        [TestCase("[-]",                        "Invalid JSON at position 1: an invalid number!")]
+        [TestCase("[1e]",                       "Invalid JSON at position 2: expected ',' or ']'!")]
+        [TestCase("[\"\\u12G4\"]",              "Invalid JSON at position 3: an invalid \\u escape!")]
+        [TestCase("[\"\\",                      "Invalid JSON at position 3: an invalid escape!")]
+        [TestCase("{\"a\":1 \"b\":2}",          "Invalid JSON at position 7: expected ',' or '}'!")]
+        [TestCase("[1 2]",                      "Invalid JSON at position 3: expected ',' or ']'!")]
+        [TestCase("0x10",                       "Invalid JSON at position 1: more than one JSON value!")]
+        [TestCase("1.",                         "Invalid JSON at position 1: more than one JSON value!")]
+        [TestCase("\uFEFF{}",                   "Invalid JSON at position 0: unexpected '\uFEFF'!")]
+        [TestCase("[\"\u00e4\",1,]",            "Invalid JSON at position 7: unexpected ']'!")]
+        [TestCase("[1e30,]",                    "The mantissa of the number '1e30' is above 96 bits, which a decimal can not hold!")]
+        [TestCase("{\"a\":1,\"a\":2,}",         "Invalid JSON at position 10: the property 'a' is named twice!")]
+        [TestCase("[[1,],{\"a\":1,\"a\":2}]",   "Invalid JSON at position 4: unexpected ']'!")]
+        public void POIJSON_refuses_what_RFC_8259_does_not_call_JSON_in_the_words_of_WWCP_POI_TS(String Text, String Error)
+        {
+
+            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(Text));
+            using var reader = POIJSON.Reader(Text);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(() => POIJSON.Read(Text),    Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo(Error));
+                Assert.That(() => POIJSON.Read(stream),  Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo(Error));
+
+                // A second value after whitespace is the caller's.
+                if (Text != "{\"a\":1} {\"b\":2}")
+                    Assert.That(() => POIJSON.ReadFrom(reader, Text),  Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo(Error));
+                else
+                    Assert.That(POIJSON.ReadFrom(reader, Text).ToString(Formatting.None),  Is.EqualTo("{\"a\":1}"));
+
+            }
+
+        }
+
+        #endregion
+
+        #region POIJSON_names_the_UTF_16_code_unit_it_stops_at_as_WWCP_POI_TS()
+
+        /// <summary>
+        /// Of a character of two UTF-16 code units, e.g. an emoji, WWCP_POI.TS names the first alone, where it is not
+        /// expected: an unpaired surrogate, which an attribute of a test case can not hold.
+        /// </summary>
+        [Test]
+        public void POIJSON_names_the_UTF_16_code_unit_it_stops_at_as_WWCP_POI_TS()
+        {
+
+            const String Text = "[\U0001F600]";
+
+            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(Text));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() => POIJSON.Read(Text),    Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("Invalid JSON at position 1: unexpected '\uD83D'!"));
+                Assert.That(() => POIJSON.Read(stream),  Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("Invalid JSON at position 1: unexpected '\uD83D'!"));
+            }
+
+        }
+
+        #endregion
+
+        #region POIJSON_refuses_a_value_nested_deeper_than_256_as_WWCP_POI_TS()
+
+        /// <summary>
+        /// A value deeper than 256 is refused, as of WWCP_POI.TS (MAX_DEPTH): an array of depth 256 may be empty, but not
+        /// hold a value. A smaller maximum depth is refused in the same words.
+        /// </summary>
+        [Test]
+        public void POIJSON_refuses_a_value_nested_deeper_than_256_as_WWCP_POI_TS()
+        {
+
+            var deepest  = new String('[', 257) + new String(']', 257);
+            var deeper   = new String('[', 257) + "1" + new String(']', 257);
+
+            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(deeper));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(POIJSON.Read(deepest).ToString(Formatting.None),  Is.EqualTo(deepest));
+                Assert.That(() => POIJSON.Read(deeper),                     Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("Invalid JSON at position 257: nested deeper than 256!"));
+                Assert.That(() => POIJSON.Read(stream),                     Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("Invalid JSON at position 257: nested deeper than 256!"));
+                Assert.That(() => POIJSON.Read("{\"a\":{\"b\":[1]}}", 2),   Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("Invalid JSON at position 11: nested deeper than 2!"));
+                Assert.That(POIJSON.Read("{\"a\":{\"b\":[]}}", 2).ToString(Formatting.None),  Is.EqualTo("{\"a\":{\"b\":[]}}"));
+            }
+
+        }
+
+        #endregion
+
+        #region POIJSON_refuses_what_is_no_JSON_behind_the_first_buffer_of_a_stream()
+
+        /// <summary>
+        /// Read(Stream) reads a stream in pieces: what is no JSON behind the first one is found at its position in the
+        /// whole text, as WWCP_POI.TS finds it, also behind characters of more than one byte of UTF-8, and whitespace,
+        /// strings and numbers across the end of a piece are read as one.
+        /// </summary>
+        [Test]
+        public void POIJSON_refuses_what_is_no_JSON_behind_the_first_buffer_of_a_stream()
+        {
+
+            String Error(String Text)
+            {
+                using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(Text));
+                try   { POIJSON.Read(stream); return "OK"; }
+                catch (JsonReaderException e) { return e.Message; }
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                for (var pad = 65530; pad <= 65540; pad++)
+                {
+
+                    var wide     = "[\"" + new String('\u00e4', pad) + "\",1,]";
+                    var spaces   = "[" + new String(' ', pad) + "1,]";
+                    var number   = "[" + new String('1', pad) + ".5]";
+                    var escaped  = "[\"" + new String('x', pad) + "\\u00e4\\x\"]";
+
+                    Assert.That(Error(wide),     Is.EqualTo($"Invalid JSON at position {wide.Length - 1}: unexpected ']'!"));
+                    Assert.That(Error(spaces),   Is.EqualTo($"Invalid JSON at position {spaces.Length - 1}: unexpected ']'!"));
+                    Assert.That(Error(number),   Is.EqualTo($"The mantissa of the number '{new String('1', pad)}.5' is above 96 bits, which a decimal can not hold!"));
+                    Assert.That(Error(escaped),  Is.EqualTo($"Invalid JSON at position {escaped.Length - 3}: an invalid escape!"));
+
+                }
+            }
+
+        }
+
+        #endregion
+
+        #region POIJSON_refuses_a_stream_that_is_no_UTF_8()
+
+        /// <summary>
+        /// A stream that is no UTF-8 is refused in the words of the TextDecoder of Node.js, as WWCP_POI.TS
+        /// (parseJSONBytes) refuses it there, and a byte order mark is no JSON, as of WWCP_POI.TS.
+        /// </summary>
+        [Test]
+        public void POIJSON_refuses_a_stream_that_is_no_UTF_8()
+        {
+
+            using var invalid  = new MemoryStream([ 0x5B, 0xFF, 0x5D ]);
+            using var bom      = new MemoryStream([ 0xEF, 0xBB, 0xBF, 0x7B, 0x7D ]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() => POIJSON.Read(invalid),  Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("The encoded data was not valid for encoding utf-8"));
+                Assert.That(() => POIJSON.Read(bom),      Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("Invalid JSON at position 0: unexpected '\uFEFF'!"));
+            }
+
+        }
+
+        #endregion
+
         #region POIJSON_reads_a_first_value_and_leaves_what_follows_to_its_caller()
 
         /// <summary>
@@ -511,7 +698,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.ChangeSets
                 Assert.That(fromCanonical!.CalcETags(),                                 Is.EqualTo(eTags));
                 Assert.That(CanonicalJSON.Serialize(fromText.ToJSON()),                 Is.EqualTo(CanonicalJSON.Serialize(json)));
                 Assert.That(RoamingNetwork.Parse(json.ToString()).CalcETags(),          Is.EqualTo(eTags));
-                Assert.That(() => RoamingNetwork.Parse(json.ToString() + " {}"),        Throws.ArgumentException.With.Message.Contains("RFC 8259"));
+                Assert.That(() => RoamingNetwork.Parse(json.ToString() + " {}"),        Throws.ArgumentException.With.Message.Contains("more than one JSON value"));
             }
 
         }
@@ -525,7 +712,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.ChangeSets
         /// decimal cannot hold as written, is refused for its text; with neither, the same text is read.
         /// </summary>
         [TestCase("{\"value\":1,\"value\":2}",  "",                "value")]
-        [TestCase("{\"value\":1}",              " {\"value\":2}",  "RFC 8259")]
+        [TestCase("{\"value\":1}",              " {\"value\":2}",  "more than one JSON value")]
         [TestCase("{\"value\":1e-30}",          "",                "1e-30")]
         public void A_roaming_network_is_refused_where_its_text_is_not_read_as_section_1_asks(String CustomData, String Behind, String Error)
         {
@@ -570,7 +757,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.ChangeSets
 
             var texts = new (String, String, String)[] {
                 ("PropertyNamedTwice",  "{\"twice\":1,\"twice\":2}",  "twice"),
-                ("SecondValue",         "{} {}",                      "RFC 8259"),
+                ("SecondValue",         "{} {}",                      "Invalid JSON at position 3: more than one JSON value!"),
                 ("NoDecimal",           "{\"value\":1e-30}",          "1e-30")
             };
 

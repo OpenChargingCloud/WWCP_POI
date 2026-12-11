@@ -184,7 +184,23 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region Read                (Text, MaxDepth = 64)
+        #region DefaultMaxDepth
+
+        /// <summary>
+        /// The maximum depth of a value of the JSON read, as of WWCP_POI.TS (MAX_DEPTH of src/json/parse.ts).
+        /// </summary>
+        public const Int32 DefaultMaxDepth = 256;
+
+        /// <summary>
+        /// The MaxDepth of Newtonsoft for the given maximum depth of a value: it counts the objects and arrays a value is
+        /// in, as of the value of an object of the maximum depth.
+        /// </summary>
+        private static Int32 NewtonsoftDepth(Int32 MaxDepth)
+            => MaxDepth + 1;
+
+        #endregion
+
+        #region Read                (Text, MaxDepth = 256)
 
         /// <summary>
         /// JSON text read as it was written, for whatever is hashed or signed again (section 1 of the specification):
@@ -195,18 +211,22 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// A number a decimal cannot hold as written is refused, not rounded: one with more than 28 decimal places, as
         /// 1e-30, or with a mantissa above 96 bits, as 7922816251426433759354395033.6 or 1e30, in the words of
         /// WWCP_POI.TS. Read as decimals they were 0 and 7922816251426433759354395034, and a change set with such a value
-        /// was taken with a content its sender had not signed; Newtonsoft refused 1e30 in words of its own. Of a property named twice the last one was taken, where other readers take the first: it is refused, in the words of WWCP_POI.TS.
-        /// What RFC 8259 does not call JSON is refused as well, which Newtonsoft takes: a trailing comma, a comment,
-        /// single quotes, a name without quotes, 01 and 0x10, a raw control character in a string, and a second value
-        /// after the first, which it dropped. A change set so written was taken here and refused by every reader of JSON.
+        /// was taken with a content its sender had not signed; Newtonsoft refused 1e30 in words of its own. Of a property
+        /// named twice the last one was taken, where other readers take the first: it is refused, in the words of
+        /// WWCP_POI.TS. What RFC 8259 does not call JSON is refused as well, which Newtonsoft takes: a trailing comma, a
+        /// comment, single quotes, a name without quotes, 01 and 0x10, a raw control character in a string, and a second
+        /// value after the first, which it dropped. A change set so written was taken here and refused by every reader of
+        /// JSON. Each is refused as WWCP_POI.TS refuses it, in its words, at its position: "Invalid JSON at position 3:
+        /// unexpected ']'!" of [1,], in UTF-16 code units; also a value nested deeper than MaxDepth, a value of an object
+        /// or array of that depth.
         /// JObject.Parse() takes most of it, makes a double of 1.50 and a date of a string that looks like one: whatever
         /// is signed or hashed again is read here, e.g. a file a client verifies itself.
         /// </remarks>
         /// <param name="Text">The JSON text.</param>
-        /// <param name="MaxDepth">The maximum depth of the JSON.</param>
+        /// <param name="MaxDepth">The maximum depth of a value, as WWCP_POI.TS counts it: 0 of the JSON, 1 of its values, and so on.</param>
         /// <exception cref="JsonReaderException">When the text is no JSON, or no JSON so read.</exception>
         public static JToken Read(String  Text,
-                                  Int32   MaxDepth   = 64)
+                                  Int32   MaxDepth   = DefaultMaxDepth)
         {
 
             // Checked first: a number a decimal cannot hold, e.g. 1e30, Newtonsoft refuses in words of its own, or rounds.
@@ -220,7 +240,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region Read                (Stream, MaxDepth = 64)
+        #region Read                (Stream, MaxDepth = 256)
 
         /// <summary>
         /// The JSON value of the given stream of UTF-8, read as Read(Text) reads it, without making it a string first:
@@ -228,10 +248,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// must be seekable, as it is checked in a second pass over it; it is not closed.
         /// </summary>
         /// <param name="Stream">A seekable stream of UTF-8 JSON.</param>
-        /// <param name="MaxDepth">The maximum depth of the JSON.</param>
-        /// <exception cref="JsonReaderException">When the stream holds no JSON, or no JSON so read.</exception>
+        /// <param name="MaxDepth">The maximum depth of a value of the JSON, as Read(Text) counts it.</param>
+        /// <exception cref="JsonReaderException">When the stream holds no JSON, or no JSON so read; a byte order mark is no JSON.</exception>
         public static JToken Read(Stream  Stream,
-                                  Int32   MaxDepth   = 64)
+                                  Int32   MaxDepth   = DefaultMaxDepth)
         {
 
             var start = Stream.Position;
@@ -245,7 +265,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             using (var reader = new JsonTextReader(new StreamReader(Stream, new UTF8Encoding(false), false, 1 << 16, leaveOpen: true)) {
                                     DateParseHandling   = DateParseHandling.None,
                                     FloatParseHandling  = FloatParseHandling.Decimal,
-                                    MaxDepth            = MaxDepth
+                                    MaxDepth            = NewtonsoftDepth(MaxDepth)
                                 })
             {
                 json = JToken.ReadFrom(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
@@ -257,7 +277,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region Reader              (Text, MaxDepth = 64)
+        #region Reader              (Text, MaxDepth = 256)
 
         /// <summary>
         /// A reader of the given JSON text, as Read() reads it: dates stay text, numbers with a fraction decimals.
@@ -267,14 +287,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// may name a property twice, have a number a decimal cannot hold, or be no JSON as RFC 8259 writes it.
         /// </remarks>
         /// <param name="Text">The JSON text.</param>
-        /// <param name="MaxDepth">The maximum depth of the JSON.</param>
+        /// <param name="MaxDepth">The maximum depth of a value of the JSON, as Read(Text) counts it.</param>
         public static JsonTextReader Reader(String  Text,
-                                            Int32   MaxDepth   = 64)
+                                            Int32   MaxDepth   = DefaultMaxDepth)
 
             => new (new StringReader(Text)) {
                    DateParseHandling   = DateParseHandling.None,
                    FloatParseHandling  = FloatParseHandling.Decimal,
-                   MaxDepth            = MaxDepth
+                   MaxDepth            = NewtonsoftDepth(MaxDepth)
                };
 
         #endregion
@@ -299,7 +319,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         {
 
             // Checked first, as Read(Text) checks it.
-            Check(Text, Reader.MaxDepth ?? 64, Alone: false);
+            Check(Text, Reader.MaxDepth is Int32 depth ? depth - 1 : DefaultMaxDepth, Alone: false);
 
             return JToken.ReadFrom(Reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
 
@@ -310,211 +330,511 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region (private static) Check(Text, MaxDepth, Alone)
 
         /// <summary>
-        /// Whether the first JSON value of the given text is JSON as RFC 8259 writes it, alone in the text if so asked,
-        /// and a decimal holds each of its numbers as written: Newtonsoft, which reads it after, takes more than JSON, does
-        /// not tell which numbers it rounds, and refuses one beyond a decimal, e.g. 1e30, in words of its own.
+        /// Whether the first JSON value of the given text is JSON as RFC 8259 writes it, alone in the text if so asked, each
+        /// of its objects names a property once, and a decimal holds each of its numbers as written: Newtonsoft, which reads
+        /// it after, takes more than JSON, takes the last of a property named twice, does not tell which numbers it rounds,
+        /// and refuses one beyond a decimal, e.g. 1e30, in words of its own.
         /// </summary>
+        /// <remarks>
+        /// The parser of WWCP_POI.TS (src/json/parse.ts), so that both refuse the same text with the same error, at the
+        /// same position: in UTF-16 code units, where the parser stops, in the document order of its errors.
+        /// </remarks>
         private static void Check(String   Text,
                                   Int32    MaxDepth,
                                   Boolean  Alone)
         {
 
-            var bytes   = Encoding.UTF8.GetBytes(Text);
-            var reader  = new System.Text.Json.Utf8JsonReader(bytes, CheckOptions(MaxDepth));
-            var names   = new List<HashSet<String>>();
+            ArgumentNullException.ThrowIfNull(Text);
 
-            try
+            var parser = new SyntaxCheck(Text, MaxDepth);
+
+            parser.SkipWhitespace();
+            parser.CheckValue(0);
+
+            // What follows the first value is its caller's; but a number or literal must end where Newtonsoft ends it,
+            // e.g. not 0 of 0x10, which it would refuse in words of its own.
+            if (!Alone)
             {
-                while (reader.Read())
-                    if (CheckedToTheEnd(ref reader, names, 0) && !Alone)
-                        return;
+
+                if (parser.EndsGlued)
+                    throw parser.Fail("more than one JSON value");
+
+                return;
+
             }
-            catch (System.Text.Json.JsonException e)
-            {
-                throw NoJSON(e);
-            }
-            catch (NamedTwice twice)
-            {
-                throw twice.At(Encoding.UTF8.GetCharCount(bytes, 0, (Int32) twice.End));
-            }
+
+            parser.SkipWhitespace();
+
+            if (!parser.AtEnd)
+                throw parser.Fail("more than one JSON value");
 
         }
 
         /// <summary>
-        /// The same for the JSON value of the given stream, alone in it, read piece by piece.
+        /// The same for the JSON value of the given stream of UTF-8, alone in it, read piece by piece. A byte order mark is
+        /// no JSON, as of WWCP_POI.TS (parseJSONBytes).
         /// </summary>
         private static void Check(Stream  Stream,
                                   Int32   MaxDepth)
         {
 
-            var start   = Stream.Position;
-            var buffer  = new Byte[1 << 16];
-            var length  = 0;
-            var final   = false;
-            var state   = new System.Text.Json.JsonReaderState(CheckOptions(MaxDepth));
-            var names   = new List<HashSet<String>>();
-            var before  = 0L;
+            using var text    = new StreamReader(Stream, new UTF8Encoding(false, throwOnInvalidBytes: true), false, 1 << 16, leaveOpen: true);
+            var       parser  = new SyntaxCheck(text, MaxDepth);
 
-            while (true)
+            try
             {
 
-                while (!final && length < buffer.Length)
+                parser.SkipWhitespace();
+                parser.CheckValue(0);
+                parser.SkipWhitespace();
+
+                if (!parser.AtEnd)
+                    throw parser.Fail("more than one JSON value");
+
+            }
+            catch (DecoderFallbackException e)
+            {
+                // In the words of the TextDecoder of Node.js, which parseJSONBytes() decodes with.
+                throw new JsonReaderException("The encoded data was not valid for encoding utf-8", e);
+            }
+
+        }
+
+        /// <summary>
+        /// The parser of WWCP_POI.TS, checking alone: it builds no value, but keeps the names of the properties of each
+        /// object and the text of each number with a fraction or an exponent.
+        /// </summary>
+        private sealed class SyntaxCheck
+        {
+
+            private readonly TextReader?            more;
+            private          Char[]                 buffer;
+            private          ReadOnlyMemory<Char>   window;
+            private          Int32                  at;
+            private          Int64                  before;
+            private readonly Int32                  maxDepth;
+            private readonly List<HashSet<String>>  names   = [];
+            private readonly StringBuilder          builder = new();
+
+            public SyntaxCheck(String  Text,
+                               Int32   MaxDepth)
+            {
+                this.buffer    = [];
+                this.window    = Text.AsMemory();
+                this.maxDepth  = MaxDepth;
+            }
+
+            public SyntaxCheck(TextReader  Text,
+                               Int32       MaxDepth)
+            {
+                this.more      = Text;
+                this.buffer    = new Char[1 << 16];
+                this.window    = ReadOnlyMemory<Char>.Empty;
+                this.maxDepth  = MaxDepth;
+            }
+
+            /// <summary>
+            /// The position the parser is at, in UTF-16 code units from the start of the text.
+            /// </summary>
+            private Int64 Position
+                => before + at;
+
+            public Boolean AtEnd
+                => Peek() < 0;
+
+            /// <summary>
+            /// Whether the first value is a number or a literal, followed by more than whitespace without whitespace
+            /// between them.
+            /// </summary>
+            public Boolean EndsGlued
+                => scalar && Peek() is >= 0 and not (' ' or '\t' or '\n' or '\r');
+
+            private Boolean scalar;
+
+            public JsonReaderException Fail(String What)
+                => new ($"Invalid JSON at position {Position}: {What}!");
+
+            /// <summary>
+            /// The character the given number of characters ahead, or -1 behind the end of the text.
+            /// </summary>
+            private Int32 Peek(Int32 Ahead = 0)
+            {
+
+                if (at + Ahead < window.Length)
+                    return window.Span[at + Ahead];
+
+                return Filled(Ahead + 1)
+                           ? window.Span[at + Ahead]
+                           : -1;
+
+            }
+
+            /// <summary>
+            /// Whether the window holds the given number of characters from the position on, after reading more of the
+            /// text into it, if there is more.
+            /// </summary>
+            private Boolean Filled(Int32 Needed)
+            {
+
+                if (more is null)
+                    return false;
+
+                var length = window.Length - at;
+
+                if (at > 0)
                 {
-                    var read = Stream.Read(buffer, length, buffer.Length - length);
+                    Array.Copy(buffer, at, buffer, 0, length);
+                    before += at;
+                    at      = 0;
+                }
+
+                if (Needed > buffer.Length)
+                    Array.Resize(ref buffer, Math.Max(Needed, buffer.Length * 2));
+
+                while (length < Needed)
+                {
+
+                    var read = more.Read(buffer, length, buffer.Length - length);
+
                     if (read == 0)
-                        final = true;
-                    else
-                        length += read;
+                        break;
+
+                    length += read;
+
                 }
 
-                var reader = new System.Text.Json.Utf8JsonReader(buffer.AsSpan(0, length), final, state);
+                window = buffer.AsMemory(0, length);
 
-                try
+                return length >= Needed;
+
+            }
+
+            public void SkipWhitespace()
+            {
+                while (true)
                 {
-                    while (reader.Read())
-                        CheckedToTheEnd(ref reader, names, before);
+
+                    var span = window.Span;
+
+                    while (at < span.Length)
+                    {
+                        var c = span[at];
+                        if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+                            at++;
+                        else
+                            return;
+                    }
+
+                    if (!Filled(1))
+                        return;
+
                 }
-                catch (System.Text.Json.JsonException e)
+            }
+
+            public void CheckValue(Int32 Depth)
+            {
+
+                if (Depth > maxDepth)
+                    throw Fail($"nested deeper than {maxDepth}");
+
+                var c = Peek();
+
+                switch (c)
                 {
-                    throw NoJSON(e);
-                }
-                catch (NamedTwice twice)
-                {
-                    throw twice.At(CharsOf(Stream, start, twice.End));
+
+                    case '{':  CheckObject(Depth);        return;
+                    case '[':  CheckArray (Depth);        return;
+                    case '"':  CheckString(Keep: false);  return;
+                    case 't':  CheckLiteral("true");      scalar = Depth == 0;  return;
+                    case 'f':  CheckLiteral("false");     scalar = Depth == 0;  return;
+                    case 'n':  CheckLiteral("null");      scalar = Depth == 0;  return;
+
+                    default:
+                        if (c == '-' || (c >= '0' && c <= '9'))
+                        {
+                            CheckNumber();
+                            scalar = Depth == 0;
+                            return;
+                        }
+                        throw Fail(c < 0 ? "unexpected end" : $"unexpected '{(Char) c}'");
+
                 }
 
-                if (final)
+            }
+
+            private void CheckLiteral(String Word)
+            {
+
+                for (var i = 0; i < Word.Length; i++)
+                    if (Peek(i) != Word[i])
+                        throw Fail($"expected '{Word}'");
+
+                at += Word.Length;
+
+            }
+
+            private void CheckObject(Int32 Depth)
+            {
+
+                while (names.Count <= Depth)
+                    names.Add(new HashSet<String>(StringComparer.Ordinal));
+
+                var named = names[Depth];
+                named.Clear();
+
+                at++;
+                SkipWhitespace();
+
+                if (Peek() == '}')
+                {
+                    at++;
                     return;
+                }
 
-                // What was not read yet, e.g. a number cut by the end of the buffer, goes first into the next one;
-                // a token longer than the buffer makes it larger.
-                var consumed = (Int32) reader.BytesConsumed;
+                while (true)
+                {
 
-                state = reader.CurrentState;
+                    SkipWhitespace();
 
-                if (consumed == 0)
-                    Array.Resize(ref buffer, buffer.Length * 2);
+                    if (Peek() != '"')
+                        throw Fail("expected a property name");
 
-                Buffer.BlockCopy(buffer, consumed, buffer, 0, length - consumed);
-                length -= consumed;
-                before += consumed;
+                    var name = CheckString(Keep: true)!;
+
+                    if (!named.Add(name))
+                        throw Fail($"the property '{name}' is named twice");
+
+                    SkipWhitespace();
+
+                    if (Peek() != ':')
+                        throw Fail("expected ':'");
+
+                    at++;
+                    SkipWhitespace();
+
+                    CheckValue(Depth + 1);
+                    SkipWhitespace();
+
+                    var next = Peek();
+
+                    if (next == ',')
+                    {
+                        at++;
+                        continue;
+                    }
+
+                    if (next == '}')
+                    {
+                        at++;
+                        return;
+                    }
+
+                    throw Fail("expected ',' or '}'");
+
+                }
 
             }
 
-        }
-
-        /// <summary>
-        /// The number of UTF-16 code units of the given number of bytes of UTF-8 of the given stream from the given start.
-        /// </summary>
-        private static Int64 CharsOf(Stream  Stream,
-                                     Int64   Start,
-                                     Int64   Bytes)
-        {
-
-            var decoder  = new UTF8Encoding(false).GetDecoder();
-            var buffer   = new Byte[1 << 16];
-            var chars    = 0L;
-
-            Stream.Position = Start;
-
-            while (Bytes > 0)
+            private void CheckArray(Int32 Depth)
             {
 
-                var read = Stream.Read(buffer, 0, (Int32) Math.Min(buffer.Length, Bytes));
+                at++;
+                SkipWhitespace();
 
-                if (read == 0)
-                    break;
+                if (Peek() == ']')
+                {
+                    at++;
+                    return;
+                }
 
-                chars += decoder.GetCharCount(buffer, 0, read, flush: false);
-                Bytes -= read;
+                while (true)
+                {
+
+                    SkipWhitespace();
+                    CheckValue(Depth + 1);
+                    SkipWhitespace();
+
+                    var next = Peek();
+
+                    if (next == ',')
+                    {
+                        at++;
+                        continue;
+                    }
+
+                    if (next == ']')
+                    {
+                        at++;
+                        return;
+                    }
+
+                    throw Fail("expected ',' or ']'");
+
+                }
 
             }
 
-            return chars + decoder.GetCharCount([], 0, 0, flush: true);
-
-        }
-
-        /// <summary>
-        /// A property named twice, found at the given end of its name, in bytes of UTF-8.
-        /// </summary>
-        private sealed class NamedTwice(String  Name,
-                                        Int64   End) : Exception
-        {
-
             /// <summary>
-            /// The end of the name named twice, after its closing quote, in bytes of UTF-8 from the start of the text.
+            /// Check the string the parser is at, its opening quote, and give its value, if so asked, e.g. of the name of
+            /// a property.
             /// </summary>
-            public Int64 End { get; } = End;
-
-            /// <summary>
-            /// The error of it, at the given position of the text: in UTF-16 code units, as WWCP_POI.TS counts it.
-            /// </summary>
-            public JsonReaderException At(Int64 Position)
-
-                => new ($"Invalid JSON at position {Position}: the property '{Name}' is named twice!");
-
-        }
-
-        /// <summary>
-        /// JSON as RFC 8259 writes it: no comments, no trailing commas, and nothing after the first value but whitespace.
-        /// </summary>
-        private static System.Text.Json.JsonReaderOptions CheckOptions(Int32 MaxDepth)
-
-            => new () {
-                   CommentHandling      = System.Text.Json.JsonCommentHandling.Disallow,
-                   AllowTrailingCommas  = false,
-                   AllowMultipleValues  = false,
-                   MaxDepth             = MaxDepth + 1
-               };
-
-        /// <summary>
-        /// The error of a text or stream that is no JSON as RFC 8259 writes it, as Newtonsoft tells it of one it refuses.
-        /// </summary>
-        private static JsonReaderException NoJSON(System.Text.Json.JsonException Exception)
-
-            => new ($"No JSON as RFC 8259 writes it: {Exception.Message}", Exception);
-
-        /// <summary>
-        /// Check the token the given reader is at: whether a decimal holds it, if it is a number, whether its object
-        /// names it the first time, if it is the name of a property, and whether it ends the first JSON value.
-        /// </summary>
-        /// <param name="Reader">The reader, at the token.</param>
-        /// <param name="Names">The names of the properties of the objects the token is in, by their depth.</param>
-        /// <param name="Before">The bytes of the text before the ones the reader reads.</param>
-        private static Boolean CheckedToTheEnd(ref System.Text.Json.Utf8JsonReader  Reader,
-                                               List<HashSet<String>>                Names,
-                                               Int64                                Before)
-        {
-
-            switch (Reader.TokenType)
+            private String? CheckString(Boolean Keep)
             {
 
-                case System.Text.Json.JsonTokenType.Number:
-                    if (WhyNoDecimal(Encoding.ASCII.GetString(Reader.ValueSpan)) is String why)
+                at++;
+
+                if (Keep)
+                    builder.Clear();
+
+                while (true)
+                {
+
+                    // The characters up to the next quote, backslash or control character, at once.
+                    var span   = window.Span;
+                    var start  = at;
+
+                    while (at < span.Length)
+                    {
+                        var c = span[at];
+                        if (c == '"' || c == '\\' || c < 0x20)
+                            break;
+                        at++;
+                    }
+
+                    if (Keep)
+                        builder.Append(span[start..at]);
+
+                    var next = Peek();
+
+                    if (next < 0)
+                        throw Fail("unterminated string");
+
+                    if (next == '"')
+                    {
+                        at++;
+                        return Keep ? builder.ToString() : null;
+                    }
+
+                    if (next < 0x20)
+                        throw Fail("a control character within a string");
+
+                    if (next != '\\')
+                        continue;
+
+                    at++;
+
+                    switch (Peek())
+                    {
+
+                        case '"':   if (Keep) builder.Append('"');   break;
+                        case '\\':  if (Keep) builder.Append('\\');  break;
+                        case '/':   if (Keep) builder.Append('/');   break;
+                        case 'b':   if (Keep) builder.Append('\b');  break;
+                        case 'f':   if (Keep) builder.Append('\f');  break;
+                        case 'n':   if (Keep) builder.Append('\n');  break;
+                        case 'r':   if (Keep) builder.Append('\r');  break;
+                        case 't':   if (Keep) builder.Append('\t');  break;
+
+                        // Also of an unpaired surrogate, as of JSON.parse().
+                        case 'u':
+                            var unit = 0;
+                            for (var i = 1; i <= 4; i++)
+                            {
+                                var digit = HexDigit(Peek(i));
+                                if (digit < 0)
+                                    throw Fail("an invalid \\u escape");
+                                unit = unit * 16 + digit;
+                            }
+                            if (Keep)
+                                builder.Append((Char) unit);
+                            at += 4;
+                            break;
+
+                        default:
+                            throw Fail("an invalid escape");
+
+                    }
+
+                    at++;
+
+                }
+
+            }
+
+            private static Int32 HexDigit(Int32 c)
+
+                => c >= '0' && c <= '9' ? c - '0'
+                 : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                 : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                 : -1;
+
+            private static Boolean IsDigit(Int32 c)
+                => c >= '0' && c <= '9';
+
+            /// <summary>
+            /// Check the number the parser is at, as WWCP_POI.TS reads it: the longest number of RFC 8259 there, which
+            /// ends before e.g. the second digit of 01 or the point of 1., and a decimal holds it, if it has a fraction or
+            /// an exponent.
+            /// </summary>
+            private void CheckNumber()
+            {
+
+                var length = 0;
+
+                if (Peek() == '-')
+                    length++;
+
+                if (Peek(length) == '0')
+                    length++;
+
+                else if (Peek(length) >= '1' && Peek(length) <= '9')
+                    while (IsDigit(Peek(length)))
+                        length++;
+
+                else
+                    throw Fail("an invalid number");
+
+                var integer = true;
+
+                if (Peek(length) == '.' && IsDigit(Peek(length + 1)))
+                {
+                    integer  = false;
+                    length  += 2;
+                    while (IsDigit(Peek(length)))
+                        length++;
+                }
+
+                if (Peek(length) is 'e' or 'E')
+                {
+
+                    var sign = Peek(length + 1) is '+' or '-' ? 1 : 0;
+
+                    if (IsDigit(Peek(length + 1 + sign)))
+                    {
+                        integer  = false;
+                        length  += 2 + sign;
+                        while (IsDigit(Peek(length)))
+                            length++;
+                    }
+
+                }
+
+                // An integer a decimal holds always: Newtonsoft reads one of any size as a BigInteger.
+                if (!integer)
+                {
+
+                    builder.Clear();
+                    for (var i = 0; i < length; i++)
+                        builder.Append((Char) Peek(i));
+
+                    if (WhyNoDecimal(builder.ToString()) is String why)
                         throw new JsonReaderException(why);
-                    break;
 
-                // Its properties are one depth deeper than the object.
-                case System.Text.Json.JsonTokenType.StartObject:
-                    var depth = Reader.CurrentDepth + 1;
-                    while (Names.Count <= depth)
-                        Names.Add(new HashSet<String>(StringComparer.Ordinal));
-                    Names[depth].Clear();
-                    break;
+                }
 
-                // As WWCP_POI.TS: the name as read, at the end of its closing quote.
-                case System.Text.Json.JsonTokenType.PropertyName:
-                    var name = Reader.GetString()!;
-                    if (!Names[Reader.CurrentDepth].Add(name))
-                        throw new NamedTwice(name, Before + Reader.TokenStartIndex + Reader.ValueSpan.Length + 2);
-                    break;
+                at += length;
 
             }
-
-            return Reader.CurrentDepth == 0 &&
-                   Reader.TokenType is not System.Text.Json.JsonTokenType.StartObject
-                                    and not System.Text.Json.JsonTokenType.StartArray
-                                    and not System.Text.Json.JsonTokenType.PropertyName;
 
         }
 
