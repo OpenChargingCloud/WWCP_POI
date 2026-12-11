@@ -195,7 +195,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// A number a decimal cannot hold as written is refused, not rounded: one with more than 28 decimal places, as
         /// 1e-30, or with a mantissa above 96 bits, as 7922816251426433759354395033.6 or 1e30, in the words of
         /// WWCP_POI.TS. Read as decimals they were 0 and 7922816251426433759354395034, and a change set with such a value
-        /// was taken with a content its sender had not signed; Newtonsoft refused 1e30 in words of its own. Of a property named twice the last one was taken, where other readers take the first.
+        /// was taken with a content its sender had not signed; Newtonsoft refused 1e30 in words of its own. Of a property named twice the last one was taken, where other readers take the first: it is refused, in the words of WWCP_POI.TS.
         /// What RFC 8259 does not call JSON is refused as well, which Newtonsoft takes: a trailing comma, a comment,
         /// single quotes, a name without quotes, 01 and 0x10, a raw control character in a string, and a second value
         /// after the first, which it dropped. A change set so written was taken here and refused by every reader of JSON.
@@ -319,17 +319,23 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                   Boolean  Alone)
         {
 
-            var reader = new System.Text.Json.Utf8JsonReader(Encoding.UTF8.GetBytes(Text), CheckOptions(MaxDepth));
+            var bytes   = Encoding.UTF8.GetBytes(Text);
+            var reader  = new System.Text.Json.Utf8JsonReader(bytes, CheckOptions(MaxDepth));
+            var names   = new List<HashSet<String>>();
 
             try
             {
                 while (reader.Read())
-                    if (CheckedToTheEnd(ref reader) && !Alone)
+                    if (CheckedToTheEnd(ref reader, names, 0) && !Alone)
                         return;
             }
             catch (System.Text.Json.JsonException e)
             {
                 throw NoJSON(e);
+            }
+            catch (NamedTwice twice)
+            {
+                throw twice.At(Encoding.UTF8.GetCharCount(bytes, 0, (Int32) twice.End));
             }
 
         }
@@ -341,10 +347,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                   Int32   MaxDepth)
         {
 
+            var start   = Stream.Position;
             var buffer  = new Byte[1 << 16];
             var length  = 0;
             var final   = false;
             var state   = new System.Text.Json.JsonReaderState(CheckOptions(MaxDepth));
+            var names   = new List<HashSet<String>>();
+            var before  = 0L;
 
             while (true)
             {
@@ -363,11 +372,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 try
                 {
                     while (reader.Read())
-                        CheckedToTheEnd(ref reader);
+                        CheckedToTheEnd(ref reader, names, before);
                 }
                 catch (System.Text.Json.JsonException e)
                 {
                     throw NoJSON(e);
+                }
+                catch (NamedTwice twice)
+                {
+                    throw twice.At(CharsOf(Stream, start, twice.End));
                 }
 
                 if (final)
@@ -384,8 +397,61 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 Buffer.BlockCopy(buffer, consumed, buffer, 0, length - consumed);
                 length -= consumed;
+                before += consumed;
 
             }
+
+        }
+
+        /// <summary>
+        /// The number of UTF-16 code units of the given number of bytes of UTF-8 of the given stream from the given start.
+        /// </summary>
+        private static Int64 CharsOf(Stream  Stream,
+                                     Int64   Start,
+                                     Int64   Bytes)
+        {
+
+            var decoder  = new UTF8Encoding(false).GetDecoder();
+            var buffer   = new Byte[1 << 16];
+            var chars    = 0L;
+
+            Stream.Position = Start;
+
+            while (Bytes > 0)
+            {
+
+                var read = Stream.Read(buffer, 0, (Int32) Math.Min(buffer.Length, Bytes));
+
+                if (read == 0)
+                    break;
+
+                chars += decoder.GetCharCount(buffer, 0, read, flush: false);
+                Bytes -= read;
+
+            }
+
+            return chars + decoder.GetCharCount([], 0, 0, flush: true);
+
+        }
+
+        /// <summary>
+        /// A property named twice, found at the given end of its name, in bytes of UTF-8.
+        /// </summary>
+        private sealed class NamedTwice(String  Name,
+                                        Int64   End) : Exception
+        {
+
+            /// <summary>
+            /// The end of the name named twice, after its closing quote, in bytes of UTF-8 from the start of the text.
+            /// </summary>
+            public Int64 End { get; } = End;
+
+            /// <summary>
+            /// The error of it, at the given position of the text: in UTF-16 code units, as WWCP_POI.TS counts it.
+            /// </summary>
+            public JsonReaderException At(Int64 Position)
+
+                => new ($"Invalid JSON at position {Position}: the property '{Name}' is named twice!");
 
         }
 
@@ -409,16 +475,40 @@ namespace cloud.charging.open.protocols.WWCP.POI
             => new ($"No JSON as RFC 8259 writes it: {Exception.Message}", Exception);
 
         /// <summary>
-        /// Check the token the given reader is at: whether a decimal holds it, if it is a number, and whether it ends
-        /// the first JSON value.
+        /// Check the token the given reader is at: whether a decimal holds it, if it is a number, whether its object
+        /// names it the first time, if it is the name of a property, and whether it ends the first JSON value.
         /// </summary>
-        private static Boolean CheckedToTheEnd(ref System.Text.Json.Utf8JsonReader Reader)
+        /// <param name="Reader">The reader, at the token.</param>
+        /// <param name="Names">The names of the properties of the objects the token is in, by their depth.</param>
+        /// <param name="Before">The bytes of the text before the ones the reader reads.</param>
+        private static Boolean CheckedToTheEnd(ref System.Text.Json.Utf8JsonReader  Reader,
+                                               List<HashSet<String>>                Names,
+                                               Int64                                Before)
         {
 
-            if (Reader.TokenType == System.Text.Json.JsonTokenType.Number &&
-                WhyNoDecimal(Encoding.ASCII.GetString(Reader.ValueSpan)) is String why)
+            switch (Reader.TokenType)
             {
-                throw new JsonReaderException(why);
+
+                case System.Text.Json.JsonTokenType.Number:
+                    if (WhyNoDecimal(Encoding.ASCII.GetString(Reader.ValueSpan)) is String why)
+                        throw new JsonReaderException(why);
+                    break;
+
+                // Its properties are one depth deeper than the object.
+                case System.Text.Json.JsonTokenType.StartObject:
+                    var depth = Reader.CurrentDepth + 1;
+                    while (Names.Count <= depth)
+                        Names.Add(new HashSet<String>(StringComparer.Ordinal));
+                    Names[depth].Clear();
+                    break;
+
+                // As WWCP_POI.TS: the name as read, at the end of its closing quote.
+                case System.Text.Json.JsonTokenType.PropertyName:
+                    var name = Reader.GetString()!;
+                    if (!Names[Reader.CurrentDepth].Add(name))
+                        throw new NamedTwice(name, Before + Reader.TokenStartIndex + Reader.ValueSpan.Length + 2);
+                    break;
+
             }
 
             return Reader.CurrentDepth == 0 &&

@@ -394,6 +394,63 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.ChangeSets
 
         #endregion
 
+        #region POIJSON_refuses_a_property_named_twice_in_the_words_of_WWCP_POI_TS(Text, Error)
+
+        /// <summary>
+        /// A property named twice is refused by Read(Text), Read(Stream) and ReadFrom() alike in the words of WWCP_POI.TS
+        /// (parseJSON): the name as read, at the position after its closing quote, in UTF-16 code units of the text.
+        /// Newtonsoft refused it in words of its own.
+        /// </summary>
+        [TestCase("{\"a\":1,\"a\":2}",                          "Invalid JSON at position 10: the property 'a' is named twice!")]
+        [TestCase("{\"x\":{\"b\":true,\"b\":true}}",             "Invalid JSON at position 18: the property 'b' is named twice!")]
+        [TestCase("{\"a\":1,\"a\" :2}",                         "Invalid JSON at position 10: the property 'a' is named twice!")]
+        [TestCase("{ \"a\" : 1 , \"a\" : 2 }",                  "Invalid JSON at position 15: the property 'a' is named twice!")]
+        [TestCase("{\"a\":1,\"\\u0061\":2}",                    "Invalid JSON at position 15: the property 'a' is named twice!")]
+        [TestCase("{\"\\u00e4\":1,\"\u00e4\":2}",                "Invalid JSON at position 15: the property '\u00e4' is named twice!")]
+        [TestCase("{\"a\\\"b\":1,\"a\\\"b\":2}",                "Invalid JSON at position 16: the property 'a\"b' is named twice!")]
+        [TestCase("{\"\u00e4\":1,\"\u00e4\":2}",                  "Invalid JSON at position 10: the property '\u00e4' is named twice!")]
+        [TestCase("{\"\U0001F600\":1,\"\U0001F600\":2}",          "Invalid JSON at position 12: the property '\U0001F600' is named twice!")]
+        [TestCase("[{\"a\":1},{\"a\":1,\"b\":[{\"c\":1,\"c\":2}]}]", "Invalid JSON at position 31: the property 'c' is named twice!")]
+        [TestCase("{\"a\":1,\"a\":1e30}",                       "Invalid JSON at position 10: the property 'a' is named twice!")]
+        [TestCase("{\"a\":1e30,\"a\":2}",                       "The mantissa of the number '1e30' is above 96 bits, which a decimal can not hold!")]
+        public void POIJSON_refuses_a_property_named_twice_in_the_words_of_WWCP_POI_TS(String Text, String Error)
+        {
+
+            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(Text));
+            using var reader = POIJSON.Reader(Text);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() => POIJSON.Read(Text),              Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo(Error));
+                Assert.That(() => POIJSON.Read(stream),            Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo(Error));
+                Assert.That(() => POIJSON.ReadFrom(reader, Text),  Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo(Error));
+            }
+
+        }
+
+        #endregion
+
+        #region POIJSON_refuses_a_property_named_twice_behind_the_first_buffer_of_a_stream()
+
+        /// <summary>
+        /// Read(Stream) reads a stream in pieces: a property named twice behind the first one is found at its position
+        /// in the whole text, as WWCP_POI.TS finds it, also behind a name of more than one byte of UTF-8.
+        /// </summary>
+        [Test]
+        public void POIJSON_refuses_a_property_named_twice_behind_the_first_buffer_of_a_stream()
+        {
+
+            var text = "{\"\u00e4\":\"" + new String('x', 70000) + "\",\"a\":1,\"a\":2}";
+
+            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text));
+
+            Assert.That(() => POIJSON.Read(stream),
+                        Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo($"Invalid JSON at position {text.LastIndexOf("\"a\"") + 3}: the property 'a' is named twice!"));
+
+        }
+
+        #endregion
+
         #region POIJSON_reads_a_first_value_and_leaves_what_follows_to_its_caller()
 
         /// <summary>
