@@ -60,7 +60,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
         /// A network of the given number of operators of the given number of charging pools, each with 4 charging stations
         /// of 5 EVSEs: with templates giving them their properties, or with their own.
         /// </summary>
-        private static RoamingNetwork Network(Int32    Operators,
+        internal static RoamingNetwork Network(Int32    Operators,
                                               Int32    Pools,
                                               Boolean  WithTemplates)
         {

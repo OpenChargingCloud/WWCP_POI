@@ -17,7 +17,10 @@
 
 #region Usings
 
+using System.Collections.Immutable;
 using System.Text;
+
+using Newtonsoft.Json.Linq;
 
 using NUnit.Framework;
 
@@ -659,6 +662,234 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
             using var store3 = new RoamingNetworkHistoryFileStore(directory!);
             Assert.That(RoamingNetworkHistory.TryLoad(store3, out var again, out var againError), Is.True, againError);
             AssertSame(again!, original);
+
+        }
+
+        #endregion
+
+
+        #region (private) StoredHistory(Directory)
+
+        /// <summary>
+        /// A history in a file store, with a merge commit (Fill), detached from it.
+        /// </summary>
+        private static RoamingNetworkHistory StoredHistory(String Directory)
+        {
+
+            using var store  = new RoamingNetworkHistoryFileStore(Directory);
+            var history      = RoamingNetworkHistory.Start(NewNetwork(), Store: store);
+
+            Fill(history);
+            history.DetachStore();
+
+            return history;
+
+        }
+
+        #endregion
+
+        #region (private) StoreTamperedMerge(Directory, Original, Tamper)
+
+        /// <summary>
+        /// Write the merge commit of a file store again with its change set tampered with, as a commit identified by its
+        /// content and leading to the ETags of the merge: the store holds a valid commit which is not the merge of its
+        /// parents.
+        /// </summary>
+        private static void StoreTamperedMerge(String                                                                       Directory,
+                                               RoamingNetworkHistory                                                        Original,
+                                               Func<RoamingNetworkCommit, RoamingNetworkChangeSet, RoamingNetworkChangeSet>  Tamper)
+        {
+
+            var generation  = File.ReadAllText(Path.Combine(Directory, RoamingNetworkHistoryFileStore.CurrentFileName)).Trim();
+            var logFile     = Path.Combine(Directory, generation, RoamingNetworkHistoryFileStore.LogFileName);
+            var lines       = File.ReadAllLines(logFile);
+
+            RoamingNetworkHistoryStoreContent content;
+
+            using (var store = new RoamingNetworkHistoryFileStore(Directory))
+                content = store.Load()!;
+
+            var commits     = content.Entries.Where(entry => entry.Type == RoamingNetworkHistoryLogEntryType.Commit).Select(entry => entry.Commit!).ToArray();
+            var merge       = commits.Single(commit => commit.IsMerge);
+            var mergeLine   = Array.FindIndex(lines, line => line.Contains(merge.Id.ToString()));
+
+            var tampered    = RoamingNetworkCommit.Merge(commits.Single(commit => commit.Id == merge.ParentIds[0]),
+                                                         commits.Single(commit => commit.Id == merge.ParentIds[1]),
+                                                         Tamper(merge, merge.ChangeSet!),
+                                                         Original.Tips.Single(tip => tip.Commit.Id == merge.Id).RoamingNetwork);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(mergeLine,    Is.GreaterThanOrEqualTo(0));
+                Assert.That(tampered.Id,  Is.Not.EqualTo(merge.Id));
+            }
+
+            lines[mergeLine] = RoamingNetworkHistoryLogEntry.ForCommit(tampered).ToJSON().ToString(Newtonsoft.Json.Formatting.None);
+
+            File.WriteAllLines(logFile, lines);
+
+        }
+
+        #endregion
+
+        #region (private static) With(ChangeSet, Id = null, Changes = null)
+
+        /// <summary>
+        /// The given change set with another identification or other changes.
+        /// </summary>
+        private static RoamingNetworkChangeSet With(RoamingNetworkChangeSet                 ChangeSet,
+                                                    ChangeSet_Id?                           Id        = null,
+                                                    ImmutableArray<RoamingNetworkChange>?  Changes   = null)
+
+            => new (Id      ?? ChangeSet.Id,
+                    ChangeSet.RoamingNetworkId,
+                    ChangeSet.CreatedAt,
+                    Changes ?? ChangeSet.Changes,
+                    ChangeSet.BeforeETags,
+                    ChangeSet.AfterETags,
+                    ChangeSet.Description,
+                    ChangeSet.Metadata,
+                    Preconditions: ChangeSet.Preconditions);
+
+        #endregion
+
+
+        #region A_stored_merge_commit_leads_to_the_version_it_merged_to()
+
+        /// <summary>
+        /// A merge commit read from the store is not merged again: its change set is applied to the version of its first
+        /// parent, as when its version is calculated again. The version it leads to is the merge, with its effective tree,
+        /// and the history goes on from it.
+        /// </summary>
+        [Test]
+        public void A_stored_merge_commit_leads_to_the_version_it_merged_to()
+        {
+
+            var original = StoredHistory(directory!);
+
+            using var store = new RoamingNetworkHistoryFileStore(directory!);
+
+            Assert.That(RoamingNetworkHistory.TryLoad(store, out var loaded, out var error), Is.True, error);
+
+            AssertSame(loaded!, original);
+
+            var merge          = store.Load()!.Entries.Single(entry => entry.Type == RoamingNetworkHistoryLogEntryType.Commit && entry.Commit!.IsMerge).Commit!;
+            var loadedMerge    = loaded!.Tips.Single(tip => tip.Commit.Id == merge.Id).RoamingNetwork;
+            var originalMerge  = original.Tips.Single(tip => tip.Commit.Id == merge.Id).RoamingNetwork;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(loadedMerge.ETags,                                        Is.EqualTo(originalMerge.ETags));
+                Assert.That(loadedMerge.EffectiveTreeETag(ETagHashAlgorithm.SHA256),  Is.EqualTo(originalMerge.EffectiveTreeETag(ETagHashAlgorithm.SHA256)));
+                Assert.That(loadedMerge.DataSource,                                   Is.EqualTo("v2"));
+                Assert.That(loadedMerge.Name[Languages.en],                           Is.EqualTo("Network"));
+            }
+
+            Assert.That(Change(loaded, 9, "description", "Go on").Status,  Is.EqualTo(RoamingNetworkCommitStatus.Committed));
+
+        }
+
+        #endregion
+
+        #region A_stored_merge_commit_named_as_another_merge_is_refused()
+
+        /// <summary>
+        /// A merge commit of the store whose change set is not named as the merge of its parents, in their order, is
+        /// refused when the store is loaded, though it leads to the ETags of the merge.
+        /// </summary>
+        [Test]
+        public void A_stored_merge_commit_named_as_another_merge_is_refused()
+        {
+
+            var original = StoredHistory(directory!);
+
+            // Named as the merge of its parents the other way round.
+            StoreTamperedMerge(directory!,
+                               original,
+                               (merge, changeSet) => With(changeSet, Id: RoamingNetworkHistory.MergeChangeSetId(merge.ParentIds[1], merge.ParentIds[0])));
+
+            using var tampered = new RoamingNetworkHistoryFileStore(directory!);
+
+            Assert.That(RoamingNetworkHistory.TryLoad(tampered, out _, out var error),  Is.False);
+            Assert.That(error,                                                          Does.Contain("is not the merge of its parents"));
+
+        }
+
+        #endregion
+
+        #region A_stored_merge_commit_leading_elsewhere_is_refused()
+
+        /// <summary>
+        /// A merge commit of the store whose change set does not lead to its after ETags, the ones of the merge, is refused
+        /// when the store is loaded.
+        /// </summary>
+        [Test]
+        public void A_stored_merge_commit_leading_elsewhere_is_refused()
+        {
+
+            var original = StoredHistory(directory!);
+
+            StoreTamperedMerge(directory!,
+                               original,
+                               (merge, changeSet) => With(changeSet, Changes: [ .. changeSet.Changes.Select(change => new RoamingNetworkChange(change.Kind,
+                                                                                                                                               change.EntityType,
+                                                                                                                                               change.EntityId,
+                                                                                                                                               change.PropertyName,
+                                                                                                                                               change.OldValue,
+                                                                                                                                               new JValue("v9"),
+                                                                                                                                               change.ParentEntityType,
+                                                                                                                                               change.ParentEntityId,
+                                                                                                                                               change.ElementPath)) ]));
+
+            using var tampered = new RoamingNetworkHistoryFileStore(directory!);
+
+            Assert.That(RoamingNetworkHistory.TryLoad(tampered, out _, out var error),  Is.False);
+            Assert.That(error,                                                          Does.Contain("is not the merge of its parents"));
+
+        }
+
+        #endregion
+
+        #region A_stored_merge_commit_keeps_the_status_of_what_it_changes()
+
+        /// <summary>
+        /// The version of a merge commit read from the store takes the runtime status of its parents, as the merge did: an
+        /// operator the merge changes in the version of its first parent keeps the status it had.
+        /// </summary>
+        [Test]
+        public void A_stored_merge_commit_keeps_the_status_of_what_it_changes()
+        {
+
+            var store    = new RoamingNetworkHistoryMemoryStore();
+            var history  = RoamingNetworkHistory.Start(NewNetwork(), Store: store);
+            var root     = history.Head.RoamingNetwork;
+
+            // The first parent of the merge, of the higher revision, leaves the operator as it is.
+            Assert.That(Change(history, 1, "dataSource", "v2").IsCommitted);
+            Assert.That(Change(history, 2, "name",       "Network").IsCommitted);
+
+            history.RuntimeStatus.TryUpdate(POIRuntimeStatusKind.Status, Operator, "DE*GEF", "offline", T0.AddMinutes(3), out _, out _);
+
+            // The second one, made for the root, changes it: the merge changes it in the first one.
+            var rootOperator = root.ChargingStationOperators.Single();
+
+            Assert.That(history.Commit(root.CreateSignedChangeSet([ RoamingNetworkChange.UpdateProperty(rootOperator, "dataSource", null, "operator") ],
+                                                                  CreatedAt: T0.AddMinutes(4))).IsCommitted);
+
+            Assert.That(history.Head.Commit.IsMerge,  Is.True);
+            Assert.That(history.Head.RoamingNetwork.ChargingStationOperators.Single().DataSource,  Is.EqualTo("operator"));
+
+            Assert.That(RoamingNetworkHistory.TryLoad(store, out var loaded, out var error), Is.True, error);
+
+            var original  = history.Head.RoamingNetwork.ChargingStationOperators.Single();
+            var reloaded  = loaded!.Head.RoamingNetwork.ChargingStationOperators.Single();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(loaded.Head.Commit.Id,     Is.EqualTo(history.Head.Commit.Id));
+                Assert.That(reloaded.Status.Value,     Is.EqualTo(original.Status.Value));
+                Assert.That(reloaded.Status.Timestamp, Is.EqualTo(T0.AddMinutes(3)));
+            }
 
         }
 

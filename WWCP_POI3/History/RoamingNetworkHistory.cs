@@ -1180,16 +1180,29 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         return false;
                     }
 
-                    if (!TryMerge(parents[0], parents[1], out roamingNetwork, out var mergeChangeSet, out var mergeConflicts, out var mergeError))
+                    // From the store: taken as the merge of its parents before, so its change set is applied to the version of
+                    // its first parent, as when its version is calculated again, instead of merging the two once more.
+                    if (Known)
                     {
-                        ErrorResponse = $"The merge commit '{Commit.Id}' merges conflicting commits: {mergeError ?? String.Join(" ", mergeConflicts.Select(conflict => conflict.Description))}";
-                        return false;
+                        if (!TryApplyStoredMerge(Commit, parents, out roamingNetwork, out ErrorResponse))
+                            return false;
                     }
 
-                    if (!JToken.DeepEquals(mergeChangeSet.ToJSON(Embedded: true, IncludeSignatures: false), Commit.ChangeSet!.ToJSON(Embedded: true, IncludeSignatures: false)))
+                    else
                     {
-                        ErrorResponse = $"The merge commit '{Commit.Id}' is not the merge of its parents!";
-                        return false;
+
+                        if (!TryMerge(parents[0], parents[1], out roamingNetwork, out var mergeChangeSet, out var mergeConflicts, out var mergeError))
+                        {
+                            ErrorResponse = $"The merge commit '{Commit.Id}' merges conflicting commits: {mergeError ?? String.Join(" ", mergeConflicts.Select(conflict => conflict.Description))}";
+                            return false;
+                        }
+
+                        if (!JToken.DeepEquals(mergeChangeSet.ToJSON(Embedded: true, IncludeSignatures: false), Commit.ChangeSet!.ToJSON(Embedded: true, IncludeSignatures: false)))
+                        {
+                            ErrorResponse = $"The merge commit '{Commit.Id}' is not the merge of its parents!";
+                            return false;
+                        }
+
                     }
 
                 }
@@ -2145,6 +2158,53 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private RoamingNetworkMergeConflict InvalidResult(String Description)
 
             => new (RoamingNetworkMergeConflictKind.InvalidResult, nameof(RoamingNetwork), RoamingNetworkId.ToString(), null, null, null, null, Description);
+
+        #endregion
+
+        #region (private) TryApplyStoredMerge(Commit, Parents, out Version, out ErrorResponse)
+
+        /// <summary>
+        /// The version of a merge commit read from the store: its change set, named as the merge of its parents, applied to
+        /// the version of its first parent, with the runtime status of both, as when its version is calculated again
+        /// (TryCalculateVersion). It was taken as the merge of its parents when it was stored; its version must still have
+        /// the ETags of the commit.
+        /// </summary>
+        /// <param name="Commit">The merge commit.</param>
+        /// <param name="Parents">Its parents, in its order.</param>
+        /// <param name="Version">The version it leads to.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        private Boolean TryApplyStoredMerge(RoamingNetworkCommit                          Commit,
+                                            RoamingNetworkCommit[]                        Parents,
+                                            [NotNullWhen(true)]  out POI.RoamingNetwork?  Version,
+                                            [NotNullWhen(false)] out String?              ErrorResponse)
+        {
+
+            Version = null;
+
+            if (Commit.ChangeSet!.Id != MergeChangeSetId(Parents[0].Id, Parents[1].Id))
+            {
+                ErrorResponse = $"The merge commit '{Commit.Id}' is not the merge of its parents!";
+                return false;
+            }
+
+            if (!TryGetVersion(Parents[0].Id, out var left,  out ErrorResponse) ||
+                !TryGetVersion(Parents[1].Id, out var right, out ErrorResponse))
+            {
+                return false;
+            }
+
+            if (!left.TryApplyKnown(Commit.ChangeSet, out Version, out var applyError))
+            {
+                ErrorResponse = $"The merge commit '{Commit.Id}' is not the merge of its parents: {applyError}";
+                return false;
+            }
+
+            Version.ShareRuntimeOfMergedParents(left, right);
+
+            ErrorResponse = null;
+            return true;
+
+        }
 
         #endregion
 
