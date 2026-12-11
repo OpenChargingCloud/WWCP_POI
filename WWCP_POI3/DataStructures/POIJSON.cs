@@ -607,6 +607,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (Value1 is null || Value2 is null)
                 return Value1 is null && Value2 is null;
 
+            // E.g. the own properties of an entity a virtual merge base took of a version.
+            if (ReferenceEquals(Value1, Value2))
+                return true;
+
             switch (Value1)
             {
 

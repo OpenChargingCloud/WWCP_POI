@@ -23,6 +23,7 @@ using System.Diagnostics.CodeAnalysis;
 using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod;
 
 #endregion
 
@@ -67,32 +68,158 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                         String     Id,
                                         MergeKey?  Parent   = null)
 
+                => With(Type, TypedId(Type, Id) ?? Id, Parent);
+
+            /// <summary>
+            /// The key of the entity of the given type with the given typed identification, or text its type does not read.
+            /// </summary>
+            /// <param name="Type">An entity type.</param>
+            /// <param name="Id">Its typed identification, or the text its type does not read.</param>
+            /// <param name="Parent">The key of the entity embedding it.</param>
+            internal static MergeKey With(String     Type,
+                                          Object     Id,
+                                          MergeKey?  Parent)
+
                 => new (Type,
                         UniqueInParent.Contains(Type) && Parent is MergeKey parent
-                            ? (parent.Id, TypedId(Type, Id) ?? Id)
-                            : TypedId(Type, Id) ?? Id);
+                            ? (parent.Id, Id)
+                            : Id);
 
         }
 
         /// <summary>
         /// An entity of a version, as the merge compares it.
         /// </summary>
-        /// <param name="Type">Its entity type.</param>
-        /// <param name="Id">Its identification, as this version writes it.</param>
-        /// <param name="Parent">The key of the entity embedding it, unless it is the roaming network itself.</param>
-        /// <param name="Own">Its properties, without its identification, its embedded children and its last change.</param>
-        /// <param name="Full">Its complete JSON representation, with its embedded children.</param>
-        internal sealed record MergeEntity(String                            Type,
-                                           String                            Id,
-                                           MergeKey?                         Parent,
-                                           JObject                           Own,
-                                           JObject                           Full)
+        /// <remarks>
+        /// One of a version read of its immutable entities writes what the merge compares of it only where it is asked
+        /// for: an entity the versions share is the very same one (IsKeptAs), and is not written at all.
+        /// </remarks>
+        internal sealed class MergeEntity
         {
+
+            private readonly Object?      source;
+            private readonly MergeShape?  shape;
+            private readonly Object?      typedId;
+            private readonly Boolean      ownOnly;
+            private          String?      id;
+            private          JObject?     own;
+            private          JObject?     full;
+
+            /// <summary>
+            /// Its entity type.
+            /// </summary>
+            internal String     Type    { get; }
+
+            /// <summary>
+            /// Its identification, as this version writes it.
+            /// </summary>
+            internal String     Id
+
+                => id ??= typedId!.ToString()!;
+
+            /// <summary>
+            /// The key of the entity embedding it, unless it is the roaming network itself.
+            /// </summary>
+            internal MergeKey?  Parent  { get; }
 
             /// <summary>
             /// Its key, as the merge finds it in every version.
             /// </summary>
-            internal MergeKey Key { get; } = MergeKey.Of(Type, Id, Parent);
+            internal MergeKey   Key     { get; }
+
+            /// <summary>
+            /// Its properties, without its identification, its embedded children and its last change.
+            /// </summary>
+            internal JObject    Own
+
+                => own ??= OwnOf(shape!, source!);
+
+            /// <summary>
+            /// Its complete JSON representation, with its embedded children; of an entity of a virtual merge base, its own
+            /// properties.
+            /// </summary>
+            internal JObject    Full
+
+                => full ??= ownOnly
+                                ? Own
+                                : shape!.Embedded(source!);
+
+            /// <summary>
+            /// An entity of the given properties, e.g. of a virtual merge base.
+            /// </summary>
+            /// <param name="Type">Its entity type.</param>
+            /// <param name="Id">Its identification, as this version writes it.</param>
+            /// <param name="Parent">The key of the entity embedding it, unless it is the roaming network itself.</param>
+            /// <param name="Own">Its properties, without its identification, its embedded children and its last change.</param>
+            /// <param name="Full">Its complete JSON representation, with its embedded children.</param>
+            internal MergeEntity(String     Type,
+                                 String     Id,
+                                 MergeKey?  Parent,
+                                 JObject    Own,
+                                 JObject    Full)
+            {
+                this.Type    = Type;
+                this.id      = Id;
+                this.Parent  = Parent;
+                this.own     = Own;
+                this.full    = Full;
+                this.Key     = MergeKey.Of(Type, Id, Parent);
+            }
+
+            /// <summary>
+            /// The given immutable entity of the given type, of a version.
+            /// </summary>
+            /// <param name="Type">Its entity type.</param>
+            /// <param name="Parent">The key of the entity embedding it, unless it is the roaming network itself.</param>
+            /// <param name="Shape">The shape of its type.</param>
+            /// <param name="Source">The entity.</param>
+            internal MergeEntity(String      Type,
+                                 MergeKey?   Parent,
+                                 MergeShape  Shape,
+                                 Object      Source)
+            {
+                this.Type     = Type;
+                this.typedId  = Shape.Id(Source);
+                this.Parent   = Parent;
+                this.shape    = Shape;
+                this.source   = Source;
+                this.Key      = MergeKey.With(Type, typedId, Parent);
+            }
+
+            private MergeEntity(MergeEntity Entity)
+            {
+                this.Type     = Entity.Type;
+                this.typedId  = Entity.typedId;
+                this.id       = Entity.id;
+                this.Parent   = Entity.Parent;
+                this.Key      = Entity.Key;
+                this.shape    = Entity.shape;
+                this.source   = Entity.source;
+                this.own      = Entity.own;
+                this.ownOnly  = true;
+            }
+
+            /// <summary>
+            /// The given entity as an entity of a virtual merge base has it: its own properties, as its full JSON as well.
+            /// </summary>
+            /// <param name="Entity">An entity of a version.</param>
+            internal static MergeEntity OwnOnly(MergeEntity Entity)
+
+                => Entity.source is not null
+                       ? new MergeEntity(Entity)
+                       : new MergeEntity(Entity.Type, Entity.Id, Entity.Parent, Entity.Own, Entity.Own);
+
+            /// <summary>
+            /// Whether the given entity is the very same one under the same parent, in another version: the same immutable
+            /// entity, kept by both, so that neither changed what it holds as its own.
+            /// </summary>
+            /// <param name="Other">An entity of another version.</param>
+            internal Boolean IsKeptAs(MergeEntity? Other)
+
+                => source is not null &&
+                   Other  is not null &&
+                   ReferenceEquals(source, Other.source) &&
+                   Parent == Other.Parent;
 
         }
 
@@ -162,55 +289,199 @@ namespace cloud.charging.open.protocols.WWCP.POI
         ];
 
         /// <summary>
+        /// What the merge reads of an entity of a type: its typed identification, its JSON without its child arrays and as its
+        /// parent embeds it, and its child arrays a change set addresses on their own, each with its JSON key, entity type
+        /// and children.
+        /// </summary>
+        internal sealed record MergeShape(Func<Object, Object>                                                 Id,
+                                         Func<Object, JObject>                                                WithoutChildren,
+                                         Func<Object, JObject>                                                Embedded,
+                                         (String Key, String Type, Func<Object, IEnumerable<Object>> Of)[]  Children);
+
+        private static MergeShape Leaf<T>(Func<T, Object>   Id,
+                                          Func<T, JObject>  Embedded)
+
+            => new (entity => Id((T) entity),
+                    entity => Embedded((T) entity),
+                    entity => Embedded((T) entity),
+                    []);
+
+        private static MergeShape Parent<T>(Func<T, Object>                                                      Id,
+                                            Func<T, JObject>                                                     WithoutChildren,
+                                            Func<T, JObject>                                                     Embedded,
+                                            params (String Key, String Type, Func<T, IEnumerable<Object>> Of)[]  Children)
+
+            => new (entity => Id((T) entity),
+                    entity => WithoutChildren((T) entity),
+                    entity => Embedded((T) entity),
+                    [ .. Children.Select(child => (child.Key, child.Type, (Func<Object, IEnumerable<Object>>) (entity => child.Of((T) entity)))) ]);
+
+        /// <summary>
+        /// The shapes of the entity types a change set can address, by their type, in the order a roaming network writes
+        /// them: each as its parent embeds it, and without its child arrays as its content is composed of them
+        /// (POIContentRepresentations).
+        /// </summary>
+        private static readonly Dictionary<String, MergeShape> MergeShapes = new () {
+
+            { nameof(RoamingNetwork),                    Parent<RoamingNetwork>(
+                                                             roamingNetwork => roamingNetwork.Id,
+                                                             roamingNetwork => roamingNetwork.ToJSON(Embedded:                                 false,
+                                                                                                     ExpandRoamingNetworkIds:                  InfoStatus.ShowIdOnly,
+                                                                                                     ExpandChargingStationOperatorIds:         InfoStatus.Expanded,
+                                                                                                     ExpandChargingPoolIds:                    InfoStatus.ShowIdOnly,
+                                                                                                     ExpandChargingStationIds:                 InfoStatus.ShowIdOnly,
+                                                                                                     ExpandEVSEIds:                            InfoStatus.ShowIdOnly,
+                                                                                                     ExpandBrandIds:                           InfoStatus.ShowIdOnly,
+                                                                                                     ExpandDataLicenses:                       InfoStatus.Expanded,
+                                                                                                     ExpandEMobilityProviderId:                InfoStatus.ShowIdOnly,
+                                                                                                     CustomRoamingNetworkSerializer:           null,
+                                                                                                     CustomChargingStationOperatorSerializer:  null,
+                                                                                                     IncludeETags:                             false,
+                                                                                                     ETagDigestEncoding:                       null,
+                                                                                                     IncludeChildArrays:                       false),
+                                                             roamingNetwork => roamingNetwork.ToJSON(IncludeETags: false),
+                                                             (PropertyKeys.Operator,                          nameof(RoamingNetworkOperator),            roamingNetwork => roamingNetwork.Operator is RoamingNetworkOperator networkOperator ? [ networkOperator ] : []),
+                                                             (PropertyKeys.ChargingStationOperators,          nameof(ChargingStationOperator),           roamingNetwork => roamingNetwork.ChargingStationOperators),
+                                                             (PropertyKeys.ChargingStationManufacturers,      nameof(ChargingStationManufacturer),       roamingNetwork => roamingNetwork.ChargingStationManufacturers),
+                                                             (PropertyKeys.EMobilityProviders,                nameof(EMobilityProvider),                 roamingNetwork => roamingNetwork.EMobilityProviders),
+                                                             (PropertyKeys.GridOperators,                     nameof(GridOperator),                      roamingNetwork => roamingNetwork.GridOperators),
+                                                             (PropertyKeys.ParkingOperators,                  nameof(ParkingOperator),                   roamingNetwork => roamingNetwork.ParkingOperators),
+                                                             (PropertyKeys.EnergyMeterManufacturers,          nameof(EnergyMeterManufacturer),           roamingNetwork => roamingNetwork.EnergyMeterManufacturers),
+                                                             (PropertyKeys.TransparencySoftwareManufacturers, nameof(TransparencySoftwareManufacturer),  roamingNetwork => roamingNetwork.TransparencySoftwareManufacturers),
+                                                             (PropertyKeys.ConformityAssessmentBodies,        nameof(ConformityAssessmentBody),          roamingNetwork => roamingNetwork.ConformityAssessmentBodies)) },
+
+            { nameof(ChargingStationOperator),           Parent<ChargingStationOperator>(
+                                                             chargingStationOperator => chargingStationOperator.Id,
+                                                             chargingStationOperator => chargingStationOperator.ToJSON(Embedded:                                 true,
+                                                                                                                       ExpandChargingPoolIds:                    InfoStatus.ShowIdOnly,
+                                                                                                                       ExpandChargingStationIds:                 InfoStatus.ShowIdOnly,
+                                                                                                                       ExpandEVSEIds:                            InfoStatus.ShowIdOnly,
+                                                                                                                       ExpandBrandIds:                           InfoStatus.ShowIdOnly,
+                                                                                                                       ExpandDataLicenses:                       InfoStatus.Expanded,
+                                                                                                                       CustomChargingStationOperatorSerializer:  null,
+                                                                                                                       IncludeChildArrays:                       false),
+                                                             chargingStationOperator => chargingStationOperator.ToJSON(Embedded:                                 true,
+                                                                                                                       ExpandChargingPoolIds:                    InfoStatus.ShowIdOnly,
+                                                                                                                       ExpandChargingStationIds:                 InfoStatus.ShowIdOnly,
+                                                                                                                       ExpandEVSEIds:                            InfoStatus.ShowIdOnly,
+                                                                                                                       ExpandBrandIds:                           InfoStatus.ShowIdOnly,
+                                                                                                                       ExpandDataLicenses:                       InfoStatus.Expanded,
+                                                                                                                       CustomChargingStationOperatorSerializer:  null),
+                                                             (ChargingStationOperator.PropertyKeys.ChargingTariffTemplates,   nameof(ChargingTariffTemplate),   chargingStationOperator => chargingStationOperator.ChargingTariffTemplates),
+                                                             (ChargingStationOperator.PropertyKeys.ChargingTariffs,           nameof(ChargingTariff),           chargingStationOperator => chargingStationOperator.ChargingTariffs),
+                                                             (ChargingStationOperator.PropertyKeys.EVSETemplates,             nameof(EVSETemplate),             chargingStationOperator => chargingStationOperator.EVSETemplates),
+                                                             (ChargingStationOperator.PropertyKeys.ChargingStationTemplates,  nameof(ChargingStationTemplate),  chargingStationOperator => chargingStationOperator.ChargingStationTemplates),
+                                                             (ChargingStationOperator.PropertyKeys.ChargingPoolTemplates,     nameof(ChargingPoolTemplate),     chargingStationOperator => chargingStationOperator.ChargingPoolTemplates),
+                                                             (ChargingStationOperator.PropertyKeys.EnergyMeterTemplates,      nameof(EnergyMeterTemplate),      chargingStationOperator => chargingStationOperator.EnergyMeterTemplates),
+                                                             (ChargingStationOperator.PropertyKeys.ChargingPools,             nameof(ChargingPool),             chargingStationOperator => chargingStationOperator.ChargingPools),
+                                                             (ChargingStationOperator.PropertyKeys.EVSEGroups,                nameof(EVSEGroup),                chargingStationOperator => chargingStationOperator.EVSEGroups),
+                                                             (ChargingStationOperator.PropertyKeys.ChargingStationGroups,     nameof(ChargingStationGroup),     chargingStationOperator => chargingStationOperator.ChargingStationGroups),
+                                                             (ChargingStationOperator.PropertyKeys.ChargingPoolGroups,        nameof(ChargingPoolGroup),        chargingStationOperator => chargingStationOperator.ChargingPoolGroups),
+                                                             (ChargingStationOperator.PropertyKeys.ChargingTariffGroups,      nameof(ChargingTariffGroup),      chargingStationOperator => chargingStationOperator.ChargingTariffGroups),
+                                                             (ChargingStationOperator.PropertyKeys.EnergyMeterGroups,         nameof(EnergyMeterGroup),         chargingStationOperator => chargingStationOperator.EnergyMeterGroups),
+                                                             (ChargingStationOperator.PropertyKeys.ChargingTariffOffers,      nameof(ChargingTariffOffer),      chargingStationOperator => chargingStationOperator.ChargingTariffOffers),
+                                                             (ChargingStationOperator.PropertyKeys.ParkingSpaces,             nameof(ParkingSpace),             chargingStationOperator => chargingStationOperator.ParkingSpaces)) },
+
+            { nameof(ChargingStationManufacturer),       Parent<ChargingStationManufacturer>(
+                                                             manufacturer => manufacturer.Id,
+                                                             manufacturer => manufacturer.ToJSON(Embedded: true, IncludeChildArrays: false),
+                                                             manufacturer => manufacturer.ToJSON(Embedded: true),
+                                                             (ChargingStationManufacturer.PropertyKeys.Models,  nameof(ChargingStationModel),  manufacturer => manufacturer.Models)) },
+
+            { nameof(EnergyMeterManufacturer),           Parent<EnergyMeterManufacturer>(
+                                                             manufacturer => manufacturer.Id,
+                                                             manufacturer => manufacturer.ToJSON(Embedded: true, IncludeChildArrays: false),
+                                                             manufacturer => manufacturer.ToJSON(Embedded: true),
+                                                             (EnergyMeterManufacturer.PropertyKeys.Models,  nameof(EnergyMeterModel),  manufacturer => manufacturer.Models)) },
+
+            { nameof(TransparencySoftwareManufacturer),  Parent<TransparencySoftwareManufacturer>(
+                                                             manufacturer => manufacturer.Id,
+                                                             manufacturer => manufacturer.ToJSON(Embedded: true, IncludeChildArrays: false),
+                                                             manufacturer => manufacturer.ToJSON(Embedded: true),
+                                                             (TransparencySoftwareManufacturer.PropertyKeys.TransparencySoftware,  nameof(TransparencySoftware),  manufacturer => manufacturer.TransparencySoftware)) },
+
+            { nameof(ConformityAssessmentBody),          Parent<ConformityAssessmentBody>(
+                                                             body => body.Id,
+                                                             body => body.ToJSON(Embedded: true, IncludeChildArrays: false),
+                                                             body => body.ToJSON(Embedded: true),
+                                                             (ConformityAssessmentBody.PropertyKeys.Certificates,  nameof(ConformityCertificate),  body => body.Certificates)) },
+
+            { nameof(ChargingPool),                      Parent<ChargingPool>(
+                                                             chargingPool => chargingPool.Id,
+                                                             chargingPool => chargingPool.ToJSON(Embedded: true, IncludeChildArrays: false),
+                                                             chargingPool => chargingPool.ToJSON(Embedded: true),
+                                                             (ChargingPool.PropertyKeys.ChargingStations,  nameof(ChargingStation),  chargingPool => chargingPool.ChargingStations)) },
+
+            { nameof(ChargingStation),                   Parent<ChargingStation>(
+                                                             chargingStation => chargingStation.Id,
+                                                             chargingStation => chargingStation.ToJSON(Embedded: true, IncludeETags: false, ETagDigestEncoding: null, CustomChargingStationSerializer: null, IncludeChildArrays: false),
+                                                             chargingStation => chargingStation.ToJSON(Embedded: true),
+                                                             (ChargingStation.PropertyKeys.EVSEs,  nameof(EVSE),  chargingStation => chargingStation.EVSEs)) },
+
+            { nameof(EMobilityProvider),                 Parent<EMobilityProvider>(
+                                                             provider => provider.Id,
+                                                             provider => provider.ToJSON(Embedded: true, IncludeETags: false, ETagDigestEncoding: null, CustomEMobilityProviderSerializer: null, IncludeChildArrays: false),
+                                                             provider => provider.ToJSON(Embedded: true),
+                                                             (EMobilityProvider.PropertyKeys.EVSEGroups,             nameof(EVSEGroup),             provider => provider.EVSEGroups),
+                                                             (EMobilityProvider.PropertyKeys.ChargingStationGroups,  nameof(ChargingStationGroup),  provider => provider.ChargingStationGroups),
+                                                             (EMobilityProvider.PropertyKeys.ChargingPoolGroups,     nameof(ChargingPoolGroup),     provider => provider.ChargingPoolGroups),
+                                                             (EMobilityProvider.PropertyKeys.ChargingTariffOffers,   nameof(ChargingTariffOffer),   provider => provider.ChargingTariffOffers)) },
+
+            { nameof(GridOperator),                      Parent<GridOperator>(
+                                                             gridOperator => gridOperator.Id,
+                                                             gridOperator => gridOperator.ToJSON(IncludeChildArrays: false),
+                                                             gridOperator => gridOperator.ToJSON(Embedded: true),
+                                                             (GridOperator.PropertyKeys.EnergyMeterTemplates,  nameof(EnergyMeterTemplate),  gridOperator => gridOperator.EnergyMeterTemplates),
+                                                             (GridOperator.PropertyKeys.GridConnectionPoints,  nameof(GridConnectionPoint),  gridOperator => gridOperator.GridConnectionPoints),
+                                                             (GridOperator.PropertyKeys.EnergyMeterGroups,     nameof(EnergyMeterGroup),     gridOperator => gridOperator.EnergyMeterGroups)) },
+
+            { nameof(ParkingOperator),                   Parent<ParkingOperator>(
+                                                             parkingOperator => parkingOperator.Id,
+                                                             parkingOperator => parkingOperator.ToJSON(IncludeChildArrays: false),
+                                                             parkingOperator => parkingOperator.ToJSON(Embedded: true),
+                                                             (ParkingOperator.PropertyKeys.ParkingGarages,         nameof(ParkingGarage),         parkingOperator => parkingOperator.ParkingGarages),
+                                                             (ParkingOperator.PropertyKeys.ParkingSpaceTemplates,  nameof(ParkingSpaceTemplate),  parkingOperator => parkingOperator.ParkingSpaceTemplates),
+                                                             (ParkingOperator.PropertyKeys.ParkingSpaces,          nameof(ParkingSpace),          parkingOperator => parkingOperator.ParkingSpaces),
+                                                             (ParkingOperator.PropertyKeys.ParkingSensors,         nameof(ParkingSensor),         parkingOperator => parkingOperator.ParkingSensors),
+                                                             (ParkingOperator.PropertyKeys.ParkingSpaceGroups,     nameof(ParkingSpaceGroup),     parkingOperator => parkingOperator.ParkingSpaceGroups),
+                                                             (ParkingOperator.PropertyKeys.ParkingProducts,        nameof(ParkingProduct),        parkingOperator => parkingOperator.ParkingProducts)) },
+
+            { nameof(RoamingNetworkOperator),            Leaf<RoamingNetworkOperator>  (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ChargingTariffTemplate),            Leaf<ChargingTariffTemplate>  (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ChargingTariff),                    Leaf<ChargingTariff>          (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(EVSETemplate),                      Leaf<EVSETemplate>            (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ChargingStationTemplate),           Leaf<ChargingStationTemplate> (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ChargingPoolTemplate),              Leaf<ChargingPoolTemplate>    (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(EnergyMeterTemplate),               Leaf<EnergyMeterTemplate>     (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(EVSEGroup),                         Leaf<EVSEGroup>               (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ChargingStationGroup),              Leaf<ChargingStationGroup>    (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ChargingPoolGroup),                 Leaf<ChargingPoolGroup>       (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ChargingTariffGroup),               Leaf<ChargingTariffGroup>     (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(EnergyMeterGroup),                  Leaf<EnergyMeterGroup>        (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ChargingTariffOffer),               Leaf<ChargingTariffOffer>     (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ParkingSpace),                      Leaf<ParkingSpace>            (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ChargingStationModel),              Leaf<ChargingStationModel>    (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(EnergyMeterModel),                  Leaf<EnergyMeterModel>        (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(TransparencySoftware),              Leaf<TransparencySoftware>    (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ConformityCertificate),             Leaf<ConformityCertificate>   (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(EVSE),                              Leaf<EVSE>                    (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(GridConnectionPoint),               Leaf<GridConnectionPoint>     (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ParkingGarage),                     Leaf<ParkingGarage>           (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ParkingSpaceTemplate),              Leaf<ParkingSpaceTemplate>    (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ParkingSensor),                     Leaf<ParkingSensor>           (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ParkingSpaceGroup),                 Leaf<ParkingSpaceGroup>       (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(ParkingProduct),                    Leaf<ParkingProduct>          (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) }
+
+        };
+
+        /// <summary>
         /// The embedded children a change set addresses on their own: their JSON key and entity type, by the entity type embedding them.
         /// A key holds an array of them, or, as the roaming network operator, one.
         /// </summary>
-        private static readonly Dictionary<String, (String Key, String Type)[]> MergeChildren = new () {
-            { nameof(RoamingNetwork),           [ (PropertyKeys.Operator,                                          nameof(RoamingNetworkOperator)),
-                                                  (PropertyKeys.ChargingStationOperators,                          nameof(ChargingStationOperator)),
-                                                  (PropertyKeys.ChargingStationManufacturers,                      nameof(ChargingStationManufacturer)),
-                                                  (PropertyKeys.EMobilityProviders,                                nameof(EMobilityProvider)),
-                                                  (PropertyKeys.GridOperators,                                     nameof(GridOperator)),
-                                                  (PropertyKeys.ParkingOperators,                                  nameof(ParkingOperator)),
-                                                  (PropertyKeys.EnergyMeterManufacturers,                          nameof(EnergyMeterManufacturer)),
-                                                  (PropertyKeys.TransparencySoftwareManufacturers,                 nameof(TransparencySoftwareManufacturer)),
-                                                  (PropertyKeys.ConformityAssessmentBodies,                        nameof(ConformityAssessmentBody)) ] },
-            { nameof(ChargingStationOperator),  [ (ChargingStationOperator.PropertyKeys.ChargingTariffTemplates,   nameof(ChargingTariffTemplate)),
-                                                  (ChargingStationOperator.PropertyKeys.ChargingTariffs,           nameof(ChargingTariff)),
-                                                  (ChargingStationOperator.PropertyKeys.EVSETemplates,             nameof(EVSETemplate)),
-                                                  (ChargingStationOperator.PropertyKeys.ChargingStationTemplates,  nameof(ChargingStationTemplate)),
-                                                  (ChargingStationOperator.PropertyKeys.ChargingPoolTemplates,     nameof(ChargingPoolTemplate)),
-                                                  (ChargingStationOperator.PropertyKeys.EnergyMeterTemplates,      nameof(EnergyMeterTemplate)),
-                                                  (ChargingStationOperator.PropertyKeys.ChargingPools,             nameof(ChargingPool)),
-                                                  (ChargingStationOperator.PropertyKeys.EVSEGroups,                nameof(EVSEGroup)),
-                                                  (ChargingStationOperator.PropertyKeys.ChargingStationGroups,     nameof(ChargingStationGroup)),
-                                                  (ChargingStationOperator.PropertyKeys.ChargingPoolGroups,        nameof(ChargingPoolGroup)),
-                                                  (ChargingStationOperator.PropertyKeys.ChargingTariffGroups,      nameof(ChargingTariffGroup)),
-                                                  (ChargingStationOperator.PropertyKeys.EnergyMeterGroups,         nameof(EnergyMeterGroup)),
-                                                  (ChargingStationOperator.PropertyKeys.ChargingTariffOffers,      nameof(ChargingTariffOffer)),
-                                                  (ChargingStationOperator.PropertyKeys.ParkingSpaces,             nameof(ParkingSpace)) ] },
-            { nameof(ChargingStationManufacturer),
-                                                [ (ChargingStationManufacturer.PropertyKeys.Models,                nameof(ChargingStationModel)) ] },
-            { nameof(EnergyMeterManufacturer),  [ (EnergyMeterManufacturer.PropertyKeys.Models,                    nameof(EnergyMeterModel)) ] },
-            { nameof(TransparencySoftwareManufacturer),
-                                                [ (TransparencySoftwareManufacturer.PropertyKeys.TransparencySoftware, nameof(TransparencySoftware)) ] },
-            { nameof(ConformityAssessmentBody), [ (ConformityAssessmentBody.PropertyKeys.Certificates, nameof(ConformityCertificate)) ] },
-            { nameof(ChargingPool),             [ (ChargingPool.PropertyKeys.ChargingStations,                     nameof(ChargingStation)) ] },
-            { nameof(ChargingStation),          [ (ChargingStation.PropertyKeys.EVSEs,                             nameof(EVSE)) ] },
-            { nameof(EMobilityProvider),        [ (EMobilityProvider.PropertyKeys.EVSEGroups,                      nameof(EVSEGroup)),
-                                                  (EMobilityProvider.PropertyKeys.ChargingStationGroups,           nameof(ChargingStationGroup)),
-                                                  (EMobilityProvider.PropertyKeys.ChargingPoolGroups,              nameof(ChargingPoolGroup)),
-                                                  (EMobilityProvider.PropertyKeys.ChargingTariffOffers,            nameof(ChargingTariffOffer)) ] },
-            { nameof(GridOperator),             [ (GridOperator.PropertyKeys.EnergyMeterTemplates,                 nameof(EnergyMeterTemplate)),
-                                                  (GridOperator.PropertyKeys.GridConnectionPoints,                 nameof(GridConnectionPoint)),
-                                                  (GridOperator.PropertyKeys.EnergyMeterGroups,                    nameof(EnergyMeterGroup)) ] },
-            { nameof(ParkingOperator),          [ (ParkingOperator.PropertyKeys.ParkingGarages,                    nameof(ParkingGarage)),
-                                                  (ParkingOperator.PropertyKeys.ParkingSpaceTemplates,             nameof(ParkingSpaceTemplate)),
-                                                  (ParkingOperator.PropertyKeys.ParkingSpaces,                     nameof(ParkingSpace)),
-                                                  (ParkingOperator.PropertyKeys.ParkingSensors,                    nameof(ParkingSensor)),
-                                                  (ParkingOperator.PropertyKeys.ParkingSpaceGroups,                nameof(ParkingSpaceGroup)),
-                                                  (ParkingOperator.PropertyKeys.ParkingProducts,                   nameof(ParkingProduct)) ] }
-        };
+        private static readonly Dictionary<String, (String Key, String Type)[]> MergeChildren = MergeShapes.
+                                                                                                    Where (shape => shape.Value.Children.Length > 0).
+                                                                                                    ToDictionary(shape => shape.Key,
+                                                                                                                 shape => shape.Value.Children.Select(child => (child.Key, child.Type)).ToArray());
 
         /// <summary>
         /// The properties of the roaming network itself a change set can update or remove.
@@ -384,49 +655,58 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// The entities of the given version, in the order of its JSON representation: parents before their children.
         /// </summary>
+        /// <remarks>
+        /// Read of its immutable entities, not of its JSON representation: what the merge compares of an entity is written
+        /// only where it is asked for, and an entity another version shares is the very same one (MergeEntity.IsKeptAs).
+        /// A version is flattened at the cost of walking it, not of writing it.
+        /// </remarks>
         private static Dictionary<MergeKey, MergeEntity> Flatten(RoamingNetwork RoamingNetwork)
         {
 
             var entities = new Dictionary<MergeKey, MergeEntity>();
 
             void Walk(String     Type,
-                      String     Id,
-                      MergeKey?  Parent,
-                      JObject    JSON)
+                      Object     Entity,
+                      MergeKey?  Parent)
             {
 
-                var own       = (JObject) JSON.DeepClone();
-                var children  = MergeChildren.TryGetValue(Type, out var childArrays) ? childArrays : [];
-
-                foreach (var (key, _) in children)
-                    own.Remove(key);
-
-                // Its identification is its key: another spelling of it is the same entity.
-                own.Remove(BasePropertyKeys.Id);
-                own.Remove(BasePropertyKeys.LastChange);
-                own.Remove(BasePropertyKeys.ETags);
-
-                var entity = new MergeEntity(Type, Id, Parent, own, JSON);
+                var shape   = MergeShapes[Type];
+                var entity  = new MergeEntity(Type, Parent, shape, Entity);
 
                 entities[entity.Key] = entity;
 
-                foreach (var (key, childType) in children)
-                {
-
-                    IEnumerable<JObject> childObjects = JSON[key] is JObject single
-                                                            ? [ single ]
-                                                            : (JSON[key] as JArray ?? []).OfType<JObject>();
-
-                    foreach (var child in childObjects)
-                        Walk(childType, child[BasePropertyKeys.Id]!.Value<String>()!, entity.Key, child);
-
-                }
+                foreach (var (_, childType, children) in shape.Children)
+                    foreach (var child in children(Entity))
+                        Walk(childType, child, entity.Key);
 
             }
 
-            Walk(nameof(RoamingNetwork), RoamingNetwork.Id.ToString(), null, RoamingNetwork.ToJSON(IncludeETags: false));
+            Walk(nameof(RoamingNetwork), RoamingNetwork, null);
 
             return entities;
+
+        }
+
+        /// <summary>
+        /// The properties of the given entity of the given shape, without its identification, its embedded children and its
+        /// last change.
+        /// </summary>
+        private static JObject OwnOf(MergeShape  Shape,
+                                     Object      Entity)
+        {
+
+            var own = Shape.WithoutChildren(Entity);
+
+            // The roaming network operator is written with the roaming network, and is a child of its own.
+            foreach (var (key, _, _) in Shape.Children)
+                own.Remove(key);
+
+            // Its identification is its key: another spelling of it is the same entity.
+            own.Remove(BasePropertyKeys.Id);
+            own.Remove(BasePropertyKeys.LastChange);
+            own.Remove(BasePropertyKeys.ETags);
+
+            return own;
 
         }
 
@@ -452,8 +732,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var removed   = new HashSet<MergeKey>();
             var replaced  = new HashSet<MergeKey>();
 
+            // Copies: a conflict outlives the merge, and what it gives out is nothing of the versions it compared.
             void Conflict(RoamingNetworkMergeConflictKind Kind, MergeEntity Entity, String? PropertyName, JToken? BaseValue, JToken? LeftValue, JToken? RightValue, String Description)
-                => Conflicts.Add(new (Kind, Entity.Type, Entity.Id, PropertyName, BaseValue, LeftValue, RightValue, Description));
+                => Conflicts.Add(new (Kind, Entity.Type, Entity.Id, PropertyName, BaseValue?.DeepClone(), LeftValue?.DeepClone(), RightValue?.DeepClone(), Description));
 
             Boolean UnderAny(MergeEntity Entity, HashSet<MergeKey> Keys, Dictionary<MergeKey, MergeEntity> Version)
             {
@@ -479,6 +760,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 Base. TryGetValue(key, out var b);
                 Left. TryGetValue(key, out var l);
                 Right.TryGetValue(key, out var r);
+
+                // The very same entity in all three, under the same parent: nothing to merge of its own, and what it
+                // embeds is compared on its own. Most of a large roaming network is kept so, and costs no comparison.
+                if (l is not null && l.IsKeptAs(r) && l.IsKeptAs(b))
+                    continue;
 
                 #region Removed by both, or only by the left one
 
@@ -767,6 +1053,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                     continue;
 
+                }
+
+                // The very same entity in both: its properties as it has them, as property by property would take them.
+                if (l.IsKeptAs(r))
+                {
+                    entities[key] = MergeEntity.OwnOnly(l);
+                    continue;
                 }
 
                 var own            = new JObject();

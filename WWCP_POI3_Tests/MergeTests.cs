@@ -593,6 +593,49 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
 
         #endregion
 
+        #region What_a_conflict_gives_out_is_a_copy()
+
+        /// <summary>
+        /// What the merge compares of an entity is kept with it, for every merge of the versions keeping it: the values a
+        /// conflict gives out are copies, so that whoever changes them changes no later merge.
+        /// </summary>
+        [Test]
+        public void What_a_conflict_gives_out_is_a_copy()
+        {
+
+            var head = NewNetwork();
+
+            RoamingNetwork Changed(Int32 Minutes, Int32 MaxPower)
+            {
+                Assert.That(head.TryApplyChangeSet(head.CreateSignedChangeSet([ RoamingNetworkChange.UpdateProperty(EVSE(head), "maxPower", null, MaxPower) ],
+                                                                              CreatedAt: T0.AddMinutes(Minutes)),
+                                                   out var version,
+                                                   out var error),
+                            Is.True, error);
+                return version!;
+            }
+
+            var left   = Changed(1, 11000);
+            var right  = Changed(2,  7400);
+
+            Assert.That(RoamingNetwork.TryMerge(head, left, right, ChangeSet_Id.NewRandom(), out _, out _, out var conflicts), Is.False);
+
+            foreach (var value in new[] { conflicts.Single().Base!, conflicts.Single().Left!, conflicts.Single().Right! })
+                ((JValue) value).Value = 1m;
+
+            Assert.That(RoamingNetwork.TryMerge(head, left, right, ChangeSet_Id.NewRandom(), out _, out _, out var again), Is.False);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(again.Single().Base!. Value<Decimal>(),  Is.EqualTo(22000m));
+                Assert.That(again.Single().Left!. Value<Decimal>(),  Is.EqualTo(11000m));
+                Assert.That(again.Single().Right!.Value<Decimal>(),  Is.EqualTo( 7400m));
+            }
+
+        }
+
+        #endregion
+
         #region A_removed_entity_changed_elsewhere_conflicts()
 
         [Test]
