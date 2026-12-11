@@ -451,6 +451,79 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.ChangeSets
 
         #endregion
 
+        #region POIJSON_reads_each_value_as_WWCP_POI_TS(Text, Canonical)
+
+        /// <summary>
+        /// Read(Text), Read(Stream) and ReadFrom() read each value as WWCP_POI.TS reads it, so that its canonical JSON,
+        /// and with it its ETags and signatures, are the ones WWCP_POI.TS computes: a number of more than 29 digits as
+        /// written, which Newtonsoft rounded, 0e-28 with its 28 decimal places, which Newtonsoft read as 0, 0e30 as 0,
+        /// which Newtonsoft refused, and an unpaired surrogate as U+FFFD, as canonical JSON writes it.
+        /// </summary>
+        [TestCase("[0e30]",                                     "[0]")]
+        [TestCase("[-0.000E+40]",                               "[0]")]
+        [TestCase("[0.0e+31]",                                  "[0]")]
+        [TestCase("[-0E+40]",                                    "[0]")]
+        [TestCase("[0e-28]",                                    "[0.0000000000000000000000000000]")]
+        [TestCase("[-0.025079898646343627805525684883E+13]",    "[-250798986463.43627805525684883]")]
+        [TestCase("[0.007304095356640839556702203836e31]",      "[73040953566408395567022038360]")]
+        [TestCase("[1.5e1]",                                    "[15]")]
+        [TestCase("[1.50]",                                     "[1.50]")]
+        [TestCase("[-0.0]",                                     "[0.0]")]
+        [TestCase("[-0]",                                       "[0]")]
+        [TestCase("[12345678901234567890]",                     "[12345678901234567890]")]
+        [TestCase("[1e2]",                                      "[100]")]
+        [TestCase("[1.50e-1]",                                  "[0.150]")]
+        [TestCase("[79228162514264337593543950335]",            "[79228162514264337593543950335]")]
+        [TestCase("[7922816251426433759354395033.5]",           "[7922816251426433759354395033.5]")]
+        [TestCase("[\"\\uD800\"]",                              "[\"\uFFFD\"]")]
+        [TestCase("[\"a\\uDC00b\"]",                            "[\"a\uFFFDb\"]")]
+        [TestCase("[\"\\uD83D\\uDE00\"]",                       "[\"\\uD83D\\uDE00\"]")]
+        [TestCase("{\"\\uD83D\":\"\\uD83D\"}",                  "{\"\uFFFD\":\"\uFFFD\"}")]
+        public void POIJSON_reads_each_value_as_WWCP_POI_TS(String Text, String Canonical)
+        {
+
+            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(Text));
+            using var reader = POIJSON.Reader(Text);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(CanonicalJSON.Serialize(POIJSON.Read(Text)),              Is.EqualTo(Canonical));
+                Assert.That(CanonicalJSON.Serialize(POIJSON.Read(stream)),            Is.EqualTo(Canonical));
+                Assert.That(CanonicalJSON.Serialize(POIJSON.ReadFrom(reader, Text)),  Is.EqualTo(Canonical));
+                Assert.That(reader.Read(),                                            Is.False, "the reader is past the value");
+            }
+
+        }
+
+        #endregion
+
+        #region POIJSON_reads_an_unpaired_surrogate_of_the_text_as_canonical_JSON_writes_it()
+
+        /// <summary>
+        /// An unpaired surrogate written as it is, in a string of .NET, is read as U+FFFD as well; two names that are
+        /// alike so are refused as named twice, as WWCP_POI.TS refuses them (D27 of WWCPPOIConformanceTests).
+        /// </summary>
+        [Test]
+        public void POIJSON_reads_an_unpaired_surrogate_of_the_text_as_canonical_JSON_writes_it()
+        {
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(CanonicalJSON.Serialize(POIJSON.Read("[\"a\uD800b\uDC00\"]")),  Is.EqualTo("[\"a\uFFFDb\uFFFD\"]"));
+                Assert.That(() => POIJSON.Read("{\"\\uD800\":1,\"\\uDC00\":2}"),
+                            Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("Invalid JSON at position 20: the property '\uFFFD' is named twice!"));
+                Assert.That(() => POIJSON.Read("{\"\\uD800\":1,\"\\uFFFD\":2}"),
+                            Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("Invalid JSON at position 20: the property '\uFFFD' is named twice!"));
+                Assert.That(() => POIJSON.Read("{\"\\uD800\":1,\"\uFFFD\":2}"),
+                            Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("Invalid JSON at position 15: the property '\uFFFD' is named twice!"));
+                Assert.That(() => POIJSON.Read("{\"\uFFFD\":1,\"\\uDC00\":2}"),
+                            Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("Invalid JSON at position 15: the property '\uFFFD' is named twice!"));
+            }
+
+        }
+
+        #endregion
+
         #region POIJSON_refuses_what_RFC_8259_does_not_call_JSON_in_the_words_of_WWCP_POI_TS(Text, Error)
 
         /// <summary>

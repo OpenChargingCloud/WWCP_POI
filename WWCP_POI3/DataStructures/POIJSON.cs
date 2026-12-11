@@ -218,7 +218,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// value after the first, which it dropped. A change set so written was taken here and refused by every reader of
         /// JSON. Each is refused as WWCP_POI.TS refuses it, in its words, at its position: "Invalid JSON at position 3:
         /// unexpected ']'!" of [1,], in UTF-16 code units; also a value nested deeper than MaxDepth, a value of an object
-        /// or array of that depth.
+        /// or array of that depth. And each value is the one WWCP_POI.TS reads: Newtonsoft, which read the text before,
+        /// rounded a number of more than 29 digits, e.g. 0.025079898646343627805525684883E+13, read 0e-28 as 0 and
+        /// refused 0e30. An unpaired surrogate of a string is read as U+FFFD, as canonical JSON writes it.
         /// JObject.Parse() takes most of it, makes a double of 1.50 and a date of a string that looks like one: whatever
         /// is signed or hashed again is read here, e.g. a file a client verifies itself.
         /// </remarks>
@@ -227,16 +229,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <exception cref="JsonReaderException">When the text is no JSON, or no JSON so read.</exception>
         public static JToken Read(String  Text,
                                   Int32   MaxDepth   = DefaultMaxDepth)
-        {
 
-            // Checked first: a number a decimal cannot hold, e.g. 1e30, Newtonsoft refuses in words of its own, or rounds.
-            Check(Text, MaxDepth, Alone: true);
-
-            using var reader = Reader(Text, MaxDepth);
-
-            return JToken.ReadFrom(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-
-        }
+            => Parse(Text, MaxDepth, Alone: true);
 
         #endregion
 
@@ -244,36 +238,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// The JSON value of the given stream of UTF-8, read as Read(Text) reads it, without making it a string first:
-        /// also a JSON longer than a string may be, e.g. the snapshot of a large roaming network in a store. The stream
-        /// must be seekable, as it is checked in a second pass over it; it is not closed.
+        /// also a JSON longer than a string may be, e.g. the snapshot of a large roaming network in a store. The stream is
+        /// read once, to its end, and not closed.
         /// </summary>
-        /// <param name="Stream">A seekable stream of UTF-8 JSON.</param>
+        /// <param name="Stream">A stream of UTF-8 JSON.</param>
         /// <param name="MaxDepth">The maximum depth of a value of the JSON, as Read(Text) counts it.</param>
         /// <exception cref="JsonReaderException">When the stream holds no JSON, or no JSON so read; a byte order mark is no JSON.</exception>
         public static JToken Read(Stream  Stream,
                                   Int32   MaxDepth   = DefaultMaxDepth)
-        {
 
-            var start = Stream.Position;
-
-            // Checked first, as Read(Text) checks it.
-            Check(Stream, MaxDepth);
-            Stream.Position = start;
-
-            JToken json;
-
-            using (var reader = new JsonTextReader(new StreamReader(Stream, new UTF8Encoding(false), false, 1 << 16, leaveOpen: true)) {
-                                    DateParseHandling   = DateParseHandling.None,
-                                    FloatParseHandling  = FloatParseHandling.Decimal,
-                                    MaxDepth            = NewtonsoftDepth(MaxDepth)
-                                })
-            {
-                json = JToken.ReadFrom(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-            }
-
-            return json;
-
-        }
+            => Parse(Stream, MaxDepth);
 
         #endregion
 
@@ -309,7 +283,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// What follows the first value is not checked: whether there is more, Reader.Read() tells, false at the end of
         /// the text, a JsonReaderException before a second value; what to answer to it is the caller's, e.g. to a
         /// WebSocket message that must be one JSON array. A reader already past the start of the text is not one
-        /// ReadFrom() reads: the text is checked from its first value on.
+        /// ReadFrom() reads: the text is read from its first value on, as Read() reads it, and the reader is moved past
+        /// that value.
         /// </remarks>
         /// <param name="Reader">A reader of the JSON text, from Reader().</param>
         /// <param name="Text">The JSON text the reader reads.</param>
@@ -318,48 +293,63 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                       String          Text)
         {
 
-            // Checked first, as Read(Text) checks it.
-            Check(Text, Reader.MaxDepth is Int32 depth ? depth - 1 : DefaultMaxDepth, Alone: false);
+            var json = Parse(Text, Reader.MaxDepth is Int32 depth ? depth - 1 : DefaultMaxDepth, Alone: false);
 
-            return JToken.ReadFrom(Reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+            // Past the value, for what follows it: its numbers as doubles, which Newtonsoft reads all of the ones read.
+            var floats = Reader.FloatParseHandling;
+
+            try
+            {
+                Reader.FloatParseHandling = FloatParseHandling.Double;
+                Reader.Read();
+                Reader.Skip();
+            }
+            finally
+            {
+                Reader.FloatParseHandling = floats;
+            }
+
+            return json;
 
         }
 
         #endregion
 
-        #region (private static) Check(Text, MaxDepth, Alone)
+        #region (private static) Parse(Text, MaxDepth, Alone)
 
         /// <summary>
-        /// Whether the first JSON value of the given text is JSON as RFC 8259 writes it, alone in the text if so asked, each
-        /// of its objects names a property once, and a decimal holds each of its numbers as written: Newtonsoft, which reads
-        /// it after, takes more than JSON, takes the last of a property named twice, does not tell which numbers it rounds,
-        /// and refuses one beyond a decimal, e.g. 1e30, in words of its own.
+        /// The first JSON value of the given text, alone in the text if so asked, as WWCP_POI.TS (src/json/parse.ts)
+        /// reads it: JSON as RFC 8259 writes it, each of its objects naming a property once, each number with a fraction or
+        /// an exponent the decimal it is written as, else refused, with the same error at the same position, in UTF-16 code
+        /// units, where the parser stops, in the document order of its errors.
         /// </summary>
         /// <remarks>
-        /// The parser of WWCP_POI.TS (src/json/parse.ts), so that both refuse the same text with the same error, at the
-        /// same position: in UTF-16 code units, where the parser stops, in the document order of its errors.
+        /// Newtonsoft, which read it before, takes more than JSON, takes the last of a property named twice, rounds a
+        /// number of more than 29 digits, refuses 0e30, makes U+FFFD of an escaped unpaired surrogate, and words its
+        /// errors in its own way: whatever was signed or hashed again was another value than WWCP_POI.TS read.
         /// </remarks>
-        private static void Check(String   Text,
-                                  Int32    MaxDepth,
-                                  Boolean  Alone)
+        private static JToken Parse(String   Text,
+                                    Int32    MaxDepth,
+                                    Boolean  Alone)
         {
 
             ArgumentNullException.ThrowIfNull(Text);
 
-            var parser = new SyntaxCheck(Text, MaxDepth);
+            var parser = new Parser(Text, MaxDepth);
 
             parser.SkipWhitespace();
-            parser.CheckValue(0);
+
+            var value = parser.ParseValue(0);
 
             // What follows the first value is its caller's; but a number or literal must end where Newtonsoft ends it,
-            // e.g. not 0 of 0x10, which it would refuse in words of its own.
+            // which the caller reads on with, e.g. not 0 of 0x10.
             if (!Alone)
             {
 
                 if (parser.EndsGlued)
                     throw parser.Fail("more than one JSON value");
 
-                return;
+                return value;
 
             }
 
@@ -368,28 +358,34 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!parser.AtEnd)
                 throw parser.Fail("more than one JSON value");
 
+            return value;
+
         }
 
         /// <summary>
         /// The same for the JSON value of the given stream of UTF-8, alone in it, read piece by piece. A byte order mark is
         /// no JSON, as of WWCP_POI.TS (parseJSONBytes).
         /// </summary>
-        private static void Check(Stream  Stream,
-                                  Int32   MaxDepth)
+        private static JToken Parse(Stream  Stream,
+                                    Int32   MaxDepth)
         {
 
             using var text    = new StreamReader(Stream, new UTF8Encoding(false, throwOnInvalidBytes: true), false, 1 << 16, leaveOpen: true);
-            var       parser  = new SyntaxCheck(text, MaxDepth);
+            var       parser  = new Parser(text, MaxDepth);
 
             try
             {
 
                 parser.SkipWhitespace();
-                parser.CheckValue(0);
+
+                var value = parser.ParseValue(0);
+
                 parser.SkipWhitespace();
 
                 if (!parser.AtEnd)
                     throw parser.Fail("more than one JSON value");
+
+                return value;
 
             }
             catch (DecoderFallbackException e)
@@ -401,10 +397,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         }
 
         /// <summary>
-        /// The parser of WWCP_POI.TS, checking alone: it builds no value, but keeps the names of the properties of each
-        /// object and the text of each number with a fraction or an exponent.
+        /// The parser of WWCP_POI.TS, building the JSON as Newtonsoft builds it with FloatParseHandling.Decimal and
+        /// DateParseHandling.None: strings as strings, whole numbers as Int64 or, beyond, BigInteger, numbers with a
+        /// fraction or an exponent as decimals, with as many decimal places as WWCP_POI.TS gives them.
         /// </summary>
-        private sealed class SyntaxCheck
+        private sealed class Parser
         {
 
             private readonly TextReader?            more;
@@ -415,17 +412,18 @@ namespace cloud.charging.open.protocols.WWCP.POI
             private readonly Int32                  maxDepth;
             private readonly List<HashSet<String>>  names   = [];
             private readonly StringBuilder          builder = new();
+            private          Boolean                scalar;
 
-            public SyntaxCheck(String  Text,
-                               Int32   MaxDepth)
+            public Parser(String  Text,
+                          Int32   MaxDepth)
             {
                 this.buffer    = [];
                 this.window    = Text.AsMemory();
                 this.maxDepth  = MaxDepth;
             }
 
-            public SyntaxCheck(TextReader  Text,
-                               Int32       MaxDepth)
+            public Parser(TextReader  Text,
+                          Int32       MaxDepth)
             {
                 this.more      = Text;
                 this.buffer    = new Char[1 << 16];
@@ -448,8 +446,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
             /// </summary>
             public Boolean EndsGlued
                 => scalar && Peek() is >= 0 and not (' ' or '\t' or '\n' or '\r');
-
-            private Boolean scalar;
 
             public JsonReaderException Fail(String What)
                 => new ($"Invalid JSON at position {Position}: {What}!");
@@ -531,7 +527,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
             }
 
-            public void CheckValue(Int32 Depth)
+            public JToken ParseValue(Int32 Depth)
             {
 
                 if (Depth > maxDepth)
@@ -542,19 +538,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 switch (c)
                 {
 
-                    case '{':  CheckObject(Depth);        return;
-                    case '[':  CheckArray (Depth);        return;
-                    case '"':  CheckString(Keep: false);  return;
-                    case 't':  CheckLiteral("true");      scalar = Depth == 0;  return;
-                    case 'f':  CheckLiteral("false");     scalar = Depth == 0;  return;
-                    case 'n':  CheckLiteral("null");      scalar = Depth == 0;  return;
+                    case '{':  return ParseObject(Depth);
+                    case '[':  return ParseArray (Depth);
+                    case '"':  return new JValue(ParseString());
+                    case 't':  ParseLiteral("true");   scalar = Depth == 0;  return new JValue(true);
+                    case 'f':  ParseLiteral("false");  scalar = Depth == 0;  return new JValue(false);
+                    case 'n':  ParseLiteral("null");   scalar = Depth == 0;  return JValue.CreateNull();
 
                     default:
                         if (c == '-' || (c >= '0' && c <= '9'))
                         {
-                            CheckNumber();
+                            var number = ParseNumber();
                             scalar = Depth == 0;
-                            return;
+                            return number;
                         }
                         throw Fail(c < 0 ? "unexpected end" : $"unexpected '{(Char) c}'");
 
@@ -562,7 +558,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             }
 
-            private void CheckLiteral(String Word)
+            private void ParseLiteral(String Word)
             {
 
                 for (var i = 0; i < Word.Length; i++)
@@ -573,8 +569,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             }
 
-            private void CheckObject(Int32 Depth)
+            private JObject ParseObject(Int32 Depth)
             {
+
+                var json = new JObject();
 
                 while (names.Count <= Depth)
                     names.Add(new HashSet<String>(StringComparer.Ordinal));
@@ -588,7 +586,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (Peek() == '}')
                 {
                     at++;
-                    return;
+                    return json;
                 }
 
                 while (true)
@@ -599,8 +597,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     if (Peek() != '"')
                         throw Fail("expected a property name");
 
-                    var name = CheckString(Keep: true)!;
+                    var name = ParseString();
 
+                    // Also two names alike as read, e.g. "\uD800" and "\uDC00", both U+FFFD.
                     if (!named.Add(name))
                         throw Fail($"the property '{name}' is named twice");
 
@@ -612,7 +611,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     at++;
                     SkipWhitespace();
 
-                    CheckValue(Depth + 1);
+                    json.Add(new JProperty(name, ParseValue(Depth + 1)));
                     SkipWhitespace();
 
                     var next = Peek();
@@ -626,7 +625,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     if (next == '}')
                     {
                         at++;
-                        return;
+                        return json;
                     }
 
                     throw Fail("expected ',' or '}'");
@@ -635,8 +634,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             }
 
-            private void CheckArray(Int32 Depth)
+            private JArray ParseArray(Int32 Depth)
             {
+
+                var json = new JArray();
 
                 at++;
                 SkipWhitespace();
@@ -644,14 +645,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (Peek() == ']')
                 {
                     at++;
-                    return;
+                    return json;
                 }
 
                 while (true)
                 {
 
                     SkipWhitespace();
-                    CheckValue(Depth + 1);
+                    json.Add(ParseValue(Depth + 1));
                     SkipWhitespace();
 
                     var next = Peek();
@@ -665,7 +666,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     if (next == ']')
                     {
                         at++;
-                        return;
+                        return json;
                     }
 
                     throw Fail("expected ',' or ']'");
@@ -675,16 +676,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
 
             /// <summary>
-            /// Check the string the parser is at, its opening quote, and give its value, if so asked, e.g. of the name of
-            /// a property.
+            /// The string the parser is at, at its opening quote: its UTF-16 code units as written or escaped, an unpaired
+            /// surrogate as U+FFFD, as WWCP_POI.TS reads it.
             /// </summary>
-            private String? CheckString(Boolean Keep)
+            private String ParseString()
             {
 
                 at++;
-
-                if (Keep)
-                    builder.Clear();
+                builder.Clear();
 
                 while (true)
                 {
@@ -701,8 +700,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         at++;
                     }
 
-                    if (Keep)
-                        builder.Append(span[start..at]);
+                    builder.Append(span[start..at]);
 
                     var next = Peek();
 
@@ -712,7 +710,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     if (next == '"')
                     {
                         at++;
-                        return Keep ? builder.ToString() : null;
+                        return WellFormed(builder.ToString());
                     }
 
                     if (next < 0x20)
@@ -726,16 +724,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     switch (Peek())
                     {
 
-                        case '"':   if (Keep) builder.Append('"');   break;
-                        case '\\':  if (Keep) builder.Append('\\');  break;
-                        case '/':   if (Keep) builder.Append('/');   break;
-                        case 'b':   if (Keep) builder.Append('\b');  break;
-                        case 'f':   if (Keep) builder.Append('\f');  break;
-                        case 'n':   if (Keep) builder.Append('\n');  break;
-                        case 'r':   if (Keep) builder.Append('\r');  break;
-                        case 't':   if (Keep) builder.Append('\t');  break;
+                        case '"':   builder.Append('"');   break;
+                        case '\\':  builder.Append('\\');  break;
+                        case '/':   builder.Append('/');   break;
+                        case 'b':   builder.Append('\b');  break;
+                        case 'f':   builder.Append('\f');  break;
+                        case 'n':   builder.Append('\n');  break;
+                        case 'r':   builder.Append('\r');  break;
+                        case 't':   builder.Append('\t');  break;
 
-                        // Also of an unpaired surrogate, as of JSON.parse().
                         case 'u':
                             var unit = 0;
                             for (var i = 1; i <= 4; i++)
@@ -745,8 +742,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                     throw Fail("an invalid \\u escape");
                                 unit = unit * 16 + digit;
                             }
-                            if (Keep)
-                                builder.Append((Char) unit);
+                            builder.Append((Char) unit);
                             at += 4;
                             break;
 
@@ -761,6 +757,34 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             }
 
+            /// <summary>
+            /// The given string, an unpaired surrogate in it U+FFFD, as WWCP_POI.TS reads it and canonical JSON writes it
+            /// (Styx section 2.3): a property is ordered and compared by the character canonical JSON writes for it. A
+            /// surrogate pair, escaped or not, stays the character it encodes. Newtonsoft read an escaped one so as well.
+            /// </summary>
+            private static String WellFormed(String Text)
+            {
+
+                if (Text.AsSpan().IndexOfAnyInRange('\uD800', '\uDFFF') < 0)
+                    return Text;
+
+                var chars = Text.ToCharArray();
+
+                for (var i = 0; i < chars.Length; i++)
+                {
+
+                    if (Char.IsHighSurrogate(chars[i]) && i + 1 < chars.Length && Char.IsLowSurrogate(chars[i + 1]))
+                        i++;
+
+                    else if (Char.IsSurrogate(chars[i]))
+                        chars[i] = '�';
+
+                }
+
+                return new String(chars);
+
+            }
+
             private static Int32 HexDigit(Int32 c)
 
                 => c >= '0' && c <= '9' ? c - '0'
@@ -772,16 +796,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 => c >= '0' && c <= '9';
 
             /// <summary>
-            /// Check the number the parser is at, as WWCP_POI.TS reads it: the longest number of RFC 8259 there, which
-            /// ends before e.g. the second digit of 01 or the point of 1., and a decimal holds it, if it has a fraction or
-            /// an exponent.
+            /// The number the parser is at, as WWCP_POI.TS reads it: the longest number of RFC 8259 there, which ends
+            /// before e.g. the second digit of 01 or the point of 1., a whole number as Int64 or BigInteger, one with a
+            /// fraction or an exponent as the decimal it is written as, if a decimal holds it.
             /// </summary>
-            private void CheckNumber()
+            private JValue ParseNumber()
             {
 
-                var length = 0;
+                var length    = 0;
+                var negative  = Peek() == '-';
 
-                if (Peek() == '-')
+                if (negative)
                     length++;
 
                 if (Peek(length) == '0')
@@ -794,14 +819,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 else
                     throw Fail("an invalid number");
 
-                var integer = true;
+                var integerEnd  = length;
+                var fraction    = 0;
+                var exponent    = false;
 
                 if (Peek(length) == '.' && IsDigit(Peek(length + 1)))
                 {
-                    integer  = false;
-                    length  += 2;
+                    length += 2;
                     while (IsDigit(Peek(length)))
                         length++;
+                    fraction = length - integerEnd - 1;
                 }
 
                 if (Peek(length) is 'e' or 'E')
@@ -811,28 +838,62 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                     if (IsDigit(Peek(length + 1 + sign)))
                     {
-                        integer  = false;
-                        length  += 2 + sign;
+                        exponent  = true;
+                        length   += 2 + sign;
                         while (IsDigit(Peek(length)))
                             length++;
                     }
 
                 }
 
-                // An integer a decimal holds always: Newtonsoft reads one of any size as a BigInteger.
-                if (!integer)
+                var digits = integerEnd - (negative ? 1 : 0) + fraction;
+
+                // Up to 18 digits and no exponent, the most numbers, a decimal or Int64 holds exactly as written.
+                if (!exponent && digits <= 18)
                 {
 
-                    builder.Clear();
-                    for (var i = 0; i < length; i++)
-                        builder.Append((Char) Peek(i));
+                    var mantissa = 0L;
 
-                    if (WhyNoDecimal(builder.ToString()) is String why)
-                        throw new JsonReaderException(why);
+                    for (var i = negative ? 1 : 0; i < length; i++)
+                    {
+                        var c = Peek(i);
+                        if (c != '.')
+                            mantissa = mantissa * 10 + (c - '0');
+                    }
+
+                    at += length;
+
+                    if (fraction == 0)
+                        return new JValue(negative ? -mantissa : mantissa);
+
+                    return new JValue(new Decimal((Int32) mantissa, (Int32) (mantissa >> 32), 0, negative && mantissa != 0, (Byte) fraction));
 
                 }
 
+                builder.Clear();
+                for (var i = 0; i < length; i++)
+                    builder.Append((Char) Peek(i));
+
+                var text = builder.ToString();
+
+                // A whole number of any size: Newtonsoft reads one beyond Int64 as a BigInteger.
+                if (fraction == 0 && !exponent)
+                {
+
+                    at += length;
+
+                    return Int64.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var whole)
+                               ? new JValue(whole)
+                               : new JValue(BigInteger.Parse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture));
+
+                }
+
+                if (WhyNoDecimal(text) is String why)
+                    throw new JsonReaderException(why);
+
                 at += length;
+
+                return new JValue(DecimalOf(text));
 
             }
 
@@ -884,6 +945,42 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return $"The mantissa of the number '{Number}' is above 96 bits, which a decimal can not hold!";
 
             return null;
+
+        }
+
+        #endregion
+
+        #region (private static) DecimalOf(Number)
+
+        /// <summary>
+        /// The decimal of the given JSON number a decimal holds, as WWCP_POI.TS reads it (Decimal.parse): its digits the
+        /// mantissa, its decimal places those it is written with less its exponent, at least none. 1.50 is 1.50, 1.5e1 is
+        /// 15, 0e-28 is 0 with 28 decimal places, -0.0 is 0.0.
+        /// </summary>
+        private static Decimal DecimalOf(String Number)
+        {
+
+            var e            = Number.IndexOfAny(['e', 'E']);
+            var significand  = e < 0 ? Number : Number[..e];
+            var point        = significand.IndexOf('.');
+            var exponent     = e < 0 ? BigInteger.Zero : BigInteger.Parse(Number[(e + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+            var mantissa     = BigInteger.Abs(BigInteger.Parse(point < 0 ? significand : significand.Remove(point, 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture));
+            var scale        = (point < 0 ? 0 : significand.Length - point - 1) - exponent;
+
+            if (scale < 0)
+            {
+                mantissa *= BigInteger.Pow(10, (Int32) (-scale));
+                scale     = 0;
+            }
+
+            var bits = new Byte[12];
+            mantissa.TryWriteBytes(bits, out _, isUnsigned: true, isBigEndian: false);
+
+            return new Decimal(BitConverter.ToInt32(bits, 0),
+                               BitConverter.ToInt32(bits, 4),
+                               BitConverter.ToInt32(bits, 8),
+                               Number[0] == '-' && !mantissa.IsZero,
+                               (Byte) scale);
 
         }
 
