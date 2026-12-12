@@ -42,6 +42,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
     /// writes its JSON without them, a marker in the place of each child array having children, and its content is the
     /// pieces between the markers and, in their places, the arrays of the contents of its children, each as its parent
     /// embeds it (ToJSON(Embedded: true)). The CBOR content is the keys and values of the JSON content (CBORJSON).
+    /// A child without child arrays, e.g. an EVSE, writes its JSON once for both: the JSON and the CBOR ETags of a
+    /// version are calculated together (ETag.cs), and the effective tree takes its canonical JSON as well (LeafJSON).
     /// </remarks>
     internal static class POIContentRepresentations
     {
@@ -383,7 +385,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private static Representation Of(ChargingStation  ChargingStation,
                                          ETagFormat       Format)
 
-            => Leaf(ChargingStation, () => ChargingStation.ToJSON(Embedded: true), Format);
+            => Kept(ChargingStation, Format, () => Compose(
+
+                   ChargingStation.ToJSON(Embedded: true, IncludeETags: false, ETagDigestEncoding: null, CustomChargingStationSerializer: null, IncludeChildArrays: false),
+
+                   [ Array(ChargingStation.PropertyKeys.EVSEs, ChargingStation.EVSEs, value => () => Leaf(value, () => value.ToJSON(Embedded: true), Format)) ],
+
+                   Format));
 
         #endregion
 
@@ -406,8 +414,39 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private static Representation Leaf(Object         Child,
                                            Func<JObject>  JSON,
                                            ETagFormat     Format)
+        {
 
-            => Kept(Child, Format, () => new Representation([ Serialize(JSON(), Format) ]));
+            var entry = entries.GetValue(Child, _ => new Entry());
+
+            if (Volatile.Read(ref Format == ETagFormat.JSON ? ref entry.JSON : ref entry.CBOR) is Representation kept)
+                return kept;
+
+            // Its JSON written once for both formats: the ETags of a version name both (ETag.cs).
+            var json  = JSON();
+            var asJSON  = Volatile.Read(ref entry.JSON) ?? new Representation([ Serialize(json, ETagFormat.JSON) ]);
+            var asCBOR  = Volatile.Read(ref entry.CBOR) ?? new Representation([ Serialize(json, ETagFormat.CBOR) ]);
+
+            Volatile.Write(ref entry.JSON, asJSON);
+            Volatile.Write(ref entry.CBOR, asCBOR);
+
+            return Format == ETagFormat.JSON ? asJSON : asCBOR;
+
+        }
+
+        #endregion
+
+        #region (internal) LeafJSON(Child, JSON)
+
+        /// <summary>
+        /// The canonical JSON of the given child without child arrays, as its parent embeds it, kept as its content is:
+        /// written once for its content and its effective tree leaf.
+        /// </summary>
+        /// <param name="Child">A child without child arrays, e.g. an EVSE.</param>
+        /// <param name="JSON">Its JSON, as its parent embeds it (ToJSON(Embedded: true)).</param>
+        internal static Byte[] LeafJSON(Object         Child,
+                                        Func<JObject>  JSON)
+
+            => (Byte[]) Leaf(Child, JSON, ETagFormat.JSON).Pieces[0];
 
         #endregion
 

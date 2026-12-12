@@ -242,6 +242,50 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region Where_in_an_EVSE()
+
+        /// <summary>
+        /// What is not written as the content holds it is named by its path through the elements of the lists holding it,
+        /// down to an EVSE; texts and numbers the same as written are taken.
+        /// </summary>
+        [Test]
+        public void Where_in_an_EVSE()
+        {
+
+            static String? RefusalOfEVSE(Action<JObject> Change)
+            {
+
+                var json = (JObject) POIJSON.Read(CommitCostBenchmark.Network(1, 1, false).ToJSON().ToString(Formatting.None));
+                json.Remove("eTags");
+
+                Change((JObject) json["chargingStationOperators"]![0]!["chargingPools"]![0]!["chargingStations"]![1]!["EVSEs"]![2]!);
+
+                return RoamingNetwork.TryParse(json.ToString(Formatting.None), out _, out var error)
+                           ? null
+                           : error;
+
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(RefusalOfEVSE(evse => evse["maxPower"] = 22000),  Is.Null);
+
+                Assert.That(RefusalOfEVSE(evse => evse["maxPower"] = "22000"),
+                            Is.EqualTo("'chargingStationOperators[0].chargingPools[0].chargingStations[1].EVSEs[2].maxPower' is not written as the content holds it: the content holds it as '22000'!"));
+
+                Assert.That(RefusalOfEVSE(evse => evse["colour"] = "green"),
+                            Is.EqualTo("'chargingStationOperators[0].chargingPools[0].chargingStations[1].EVSEs[2].colour' is not written as the content holds it: the content leaves it out!"));
+
+                Assert.That(RefusalOfEVSE(evse => evse["created"] = "2026-01-01T01:00:00.000+01:00"),
+                            Is.EqualTo("'chargingStationOperators[0].chargingPools[0].chargingStations[1].EVSEs[2].created' is not written as the content holds it: a timestamp is UTC to the millisecond, yyyy-MM-ddTHH:mm:ss.fffZ!"));
+
+            }
+
+        }
+
+        #endregion
+
         #region A_key_of_a_party_names_nothing_else()
 
         /// <summary>

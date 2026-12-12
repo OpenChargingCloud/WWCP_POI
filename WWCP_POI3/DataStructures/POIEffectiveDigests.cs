@@ -373,7 +373,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                    var json = ChargingStation.ToJSON(Embedded: true, IncludeETags: false, ETagDigestEncoding: null, CustomChargingStationSerializer: null, IncludeChildArrays: false);
 
                    if (ChargingStation.EVSEs.Count > 0)
-                       json[ChargingStation.PropertyKeys.EVSEs] = Pruned(Leaves(ChargingStation.EVSEs, evse => evse.ToJSON(Embedded: true), HashAlgorithm), HashAlgorithm);
+                       // The canonical JSON of each EVSE as its content has it: written once for both.
+                       json[ChargingStation.PropertyKeys.EVSEs] = Pruned([ .. ChargingStation.EVSEs.Select(evse => KeptDigest(evse, HashAlgorithm, () => POIMerkleTree.LeafHash(HashAlgorithm, POIContentRepresentations.LeafJSON(evse, () => evse.ToJSON(Embedded: true))))) ], HashAlgorithm);
 
                    return POIMerkleTree.LeafHash(HashAlgorithm, CanonicalJSON.ToUTF8Bytes(json));
 

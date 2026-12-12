@@ -26,8 +26,9 @@ namespace cloud.charging.open.protocols.WWCP.POI;
 /// </summary>
 public abstract class AImmutableInternalData : IImmutableInternalData
 {
+    // A CustomDataNew is immutable (its changes return new ones): it is shared, not copied.
     private readonly CustomDataNew customData;
-    public CustomDataNew CustomData => customData.Clone();
+    public CustomDataNew CustomData => customData;
     public UserDefinedDictionary InternalData { get; private set; }
     public DateTimeOffset Created { get; private set; }
     public DateTimeOffset LastChangeDate { get; private set; }
@@ -38,10 +39,11 @@ public abstract class AImmutableInternalData : IImmutableInternalData
     protected AImmutableInternalData(CustomDataNew? customData, UserDefinedDictionary? internalData,
                                      DateTimeOffset? created, DateTimeOffset? lastChange)
     {
-        var now = Timestamp.Now;
+        // The clock is read only when neither timestamp is given.
+        var now = created ?? lastChange ?? Timestamp.Now;
         Created = created ?? lastChange ?? now;
         LastChangeDate = lastChange ?? created ?? now;
-        this.customData = (customData ?? CustomDataNew.Empty).Clone();
+        this.customData = customData ?? CustomDataNew.Empty;
         InternalData = internalData ?? new UserDefinedDictionary();
     }
 

@@ -301,7 +301,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
             lock (statusSchedule)
             {
 
-                CheckCurrentStatus();
+                // An empty schedule has no status to bring up to date.
+                if (statusSchedule.Count > 0)
+                    CheckCurrentStatus();
 
                 // Ignore 'insert' if it repeats the value in effect right before it,
                 // unless it replaces an entry having the same timestamp
@@ -325,20 +327,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     var oldStatus          = currentStatus;
 
                     // Remove any old status having the same timestamp!
-                    var newStatusSchedule  = statusSchedule.
-                                                 Where (status => status.Timestamp != Timestamp).
-                                                 ToList();
+                    statusSchedule.RemoveAll(status => status.Timestamp == Timestamp);
 
-                    newStatusSchedule.Add(
-                        new Timestamped<T>(Timestamp, Value)
-                    );
+                    // In its place among the others, the latest first, as a stable ordering by their timestamps puts it,
+                    // and only as many as are kept.
+                    var index = 0;
 
-                    statusSchedule.Clear();
-                    statusSchedule.AddRange(
-                        newStatusSchedule.
-                            OrderByDescending(v => v.Timestamp).
-                            Take(MaxStatusHistorySize)
-                    );
+                    while (index < statusSchedule.Count && statusSchedule[index].Timestamp > Timestamp)
+                        index++;
+
+                    statusSchedule.Insert(index, new Timestamped<T>(Timestamp, Value));
+
+                    if (statusSchedule.Count > MaxStatusHistorySize)
+                        statusSchedule.RemoveRange(MaxStatusHistorySize, statusSchedule.Count - MaxStatusHistorySize);
 
                     // Will also call the change-events!
                     CheckCurrentStatus(
@@ -457,22 +458,26 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 var oldStatus      = OldStatus ?? currentStatus;
                 var now            = Timestamp.Now;
 
-                var historyList    = statusSchedule.
-                                         Where(status => status.Timestamp <= now).
-                                         OrderByDescending(status => status.Timestamp).
-                                         ToArray();
+                // In one pass: the latest status up to now and the earliest one after it, the first of those having the
+                // same timestamp, as a stable ordering by their timestamps finds them.
+                Timestamped<T>? latest    = null;
+                Timestamped<T>? earliest  = null;
 
-                if (historyList.Length > 0)
-                    currentStatus  = historyList.First();
+                foreach (var status in statusSchedule)
+                {
+                    if (status.Timestamp <= now)
+                    {
+                        if (latest is null || status.Timestamp > latest.Value.Timestamp)
+                            latest   = status;
+                    }
+                    else if (earliest is null || status.Timestamp < earliest.Value.Timestamp)
+                        earliest = status;
+                }
 
-                var futureList     = statusSchedule.
-                                         Where(status => status.Timestamp  > now).
-                                         OrderBy(status => status.Timestamp).
-                                         ToArray();
+                if (latest is Timestamped<T> current)
+                    currentStatus  = current;
 
-                    nextStatus     = futureList.Length > 0
-                                         ? futureList.First()
-                                         : null;
+                    nextStatus     = earliest;
 
                 if (!EqualityComparer<T>.Default.Equals(currentStatus.Value, oldStatus.Value))
                 {

@@ -99,6 +99,45 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                       HashSet<String>?      Ignored   = null)
         {
 
+            if (NotWritten(Given, Written, Property, Ignored) is not (var steps, String reason))
+                return null;
+
+            // The path of what is not written as held, written only now: a version written as held writes none.
+            var path = Path;
+
+            for (var step = steps; step is not null; step = step.Next)
+                path = step.Index is Int32 index
+                           ? $"{path}[{index}]"
+                           : path.Length == 0 ? step.Property! : $"{path}.{step.Property}";
+
+            return (path, reason);
+
+        }
+
+        #endregion
+
+        #region (private static) NotWritten(Given, Written, Property, Ignored)
+
+        /// <summary>
+        /// One step of the path from a value to what in it is not written as held: a property or an element of a list.
+        /// </summary>
+        private sealed class PathStep(String? Property, Int32? Index, PathStep? Next)
+        {
+            public readonly String?    Property  = Property;
+            public readonly Int32?     Index     = Index;
+            public readonly PathStep?  Next      = Next;
+        }
+
+        /// <summary>
+        /// What in the given value is not written as the content holds it: the steps from the value to it, none for the
+        /// value itself, and how the content holds it; null when it is.
+        /// </summary>
+        private static (PathStep? Steps, String Reason)? NotWritten(JToken            Given,
+                                                                   JToken            Written,
+                                                                   String?           Property,
+                                                                   HashSet<String>?  Ignored   = null)
+        {
+
             switch (Given)
             {
 
@@ -108,19 +147,22 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         !givenObject.Properties().Select(property => property.Name).Order(StringComparer.Ordinal).
                              SequenceEqual(writtenObject.Properties().Select(property => property.Name).Order(StringComparer.Ordinal)))
                     {
-                        return (Path, "a text in languages names each language as Styx writes it, in lower case, with a text");
+                        return (null, "a text in languages names each language as Styx writes it, in lower case, with a text");
                     }
 
-                    foreach (var property in givenObject.Properties().Where(property => Ignored?.Contains(property.Name) != true))
+                    foreach (var property in givenObject.Properties())
                     {
 
-                        var at = Path.Length == 0 ? property.Name : $"{Path}.{property.Name}";
+                        if (Ignored?.Contains(property.Name) == true)
+                            continue;
 
                         if (writtenObject[property.Name] is not JToken written)
                         {
 
                             if (property.Name == BasePropertyKeys.Context)
-                                return (Path, "embedded, an object names no JSON-LD context");
+                                return (null, "embedded, an object names no JSON-LD context");
+
+                            var at = new PathStep(property.Name, null, null);
 
                             if (property.Value.Type == JTokenType.Null)
                                 return (at,   "a property without a value is left out");
@@ -132,14 +174,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                         }
 
-                        if (FirstNotWritten(property.Value, written, at, property.Name) is (String, String) found)
-                            return found;
+                        if (NotWritten(property.Value, written, property.Name) is (var steps, String reason))
+                            return (new PathStep(property.Name, null, steps), reason);
 
                     }
 
-                    foreach (var property in writtenObject.Properties().Where(property => Ignored?.Contains(property.Name) != true))
-                        if (givenObject[property.Name] is null)
-                            return (Path.Length == 0 ? property.Name : $"{Path}.{property.Name}",
+                    foreach (var property in writtenObject.Properties())
+                        if (Ignored?.Contains(property.Name) != true && givenObject[property.Name] is null)
+                            return (new PathStep(property.Name, null, null),
                                     $"the content holds it as '{POIJSON.ContentText(property.Value)}'");
 
                     return null;
@@ -154,33 +196,33 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         givenArray. Select(element => element.Value<String>()!.Trim()).ToHashSet(StringComparer.Ordinal).
                             SetEquals(writtenArray.Select(element => element.Value<String>()!)))
                     {
-                        return (Path, "the texts of its elements are trimmed");
+                        return (null, "the texts of its elements are trimmed");
                     }
 
                     // Its elements by their identification, others by what they are.
-                    var givenKeys    = givenArray.  Select(ElementKey).ToArray();
-                    var writtenKeys  = writtenArray.Select(ElementKey).ToArray();
-
-                    if (!givenKeys.SequenceEqual(writtenKeys, StringComparer.Ordinal))
+                    if (!SameElementKeys(givenArray, writtenArray))
                     {
 
+                        var givenKeys    = givenArray.  Select(ElementKey).ToArray();
+                        var writtenKeys  = writtenArray.Select(ElementKey).ToArray();
+
                         if (givenKeys.Order(StringComparer.Ordinal).SequenceEqual(writtenKeys.Order(StringComparer.Ordinal), StringComparer.Ordinal))
-                            return (Path, "its elements are in the order the content holds them in");
+                            return (null, "its elements are in the order the content holds them in");
 
                         if (givenKeys.Length > writtenKeys.Length &&
                             givenKeys.ToHashSet(StringComparer.Ordinal).SetEquals(writtenKeys))
                         {
-                            return (Path, "its elements are in the order the content holds them in, each once");
+                            return (null, "its elements are in the order the content holds them in, each once");
                         }
 
                         if (givenKeys.Length != writtenKeys.Length)
-                            return (Path, $"the content holds it as '{POIJSON.ContentText(writtenArray)}'");
+                            return (null, $"the content holds it as '{POIJSON.ContentText(writtenArray)}'");
 
                     }
 
                     for (var index = 0; index < givenArray.Count; index++)
-                        if (FirstNotWritten(givenArray[index], writtenArray[index], $"{Path}[{index}]", null) is (String, String) found)
-                            return found;
+                        if (NotWritten(givenArray[index], writtenArray[index], null) is (var steps, String reason))
+                            return (new PathStep(null, index, steps), reason);
 
                     return null;
 
@@ -189,7 +231,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                      givenText.Value<String>() != writtenText.Value<String>() &&
                                                                      heldTimestamp.IsMatch(writtenText.Value<String>()!):
 
-                    return (Path, "a timestamp is UTC to the millisecond, yyyy-MM-ddTHH:mm:ss.fffZ");
+                    return (null, "a timestamp is UTC to the millisecond, yyyy-MM-ddTHH:mm:ss.fffZ");
 
 
                 // Read by a reader making dates of texts, e.g. JObject.Parse(), not by POIJSON.Read(), a timestamp has lost
@@ -207,15 +249,78 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                     return givenTimestamp?.UtcTicks == writtenTimestamp.UtcTicks
                                ? null
-                               : (Path, $"the content holds it as '{POIJSON.ContentText(Written)}'");
+                               : (null, $"the content holds it as '{POIJSON.ContentText(Written)}'");
 
 
                 default:
-                    return POIJSON.SameContent(Given, Written)
+                    return SameValueOfSameType(Given, Written) || POIJSON.SameContent(Given, Written)
                                ? null
-                               : (Path, $"the content holds it as '{POIJSON.ContentText(Written)}'");
+                               : (null, $"the content holds it as '{POIJSON.ContentText(Written)}'");
 
             }
+
+        }
+
+        #endregion
+
+        #region (private static) SameValueOfSameType(Given, Written)
+
+        /// <summary>
+        /// Whether the given values are a text, a boolean, an integer or null of the same type and the same value: the same
+        /// canonical JSON, known without writing it. Others are compared by their canonical JSON.
+        /// </summary>
+        /// <param name="Given">The value as it was given.</param>
+        /// <param name="Written">The value as it is written again.</param>
+        private static Boolean SameValueOfSameType(JToken  Given,
+                                                   JToken  Written)
+
+            => Given   is JValue given   &&
+               Written is JValue written &&
+               given.Type == written.Type &&
+               given.Type is JTokenType.String or JTokenType.Boolean or JTokenType.Integer or JTokenType.Null &&
+               Equals(given.Value, written.Value);
+
+        #endregion
+
+        #region (private static) SameElementKeys(Given, Written)
+
+        /// <summary>
+        /// Whether the elements of the given lists have the same keys (ElementKey) in the same order, the keys of two
+        /// elements calculated only when their identifications, or what they are, do not tell it.
+        /// </summary>
+        /// <param name="Given">The list as it was given.</param>
+        /// <param name="Written">The list as it is written again.</param>
+        private static Boolean SameElementKeys(JArray  Given,
+                                               JArray  Written)
+        {
+
+            if (Given.Count != Written.Count)
+                return false;
+
+            for (var index = 0; index < Given.Count; index++)
+            {
+
+                var given    = Given  [index];
+                var written  = Written[index];
+
+                // Elements with an identification: the same key when they name the same one ("@id " + it).
+                if (given   is JObject && given  [BasePropertyKeys.Id] is JValue { Type: JTokenType.String } givenId &&
+                    written is JObject && written[BasePropertyKeys.Id] is JValue { Type: JTokenType.String } writtenId)
+                {
+                    if (givenId.Value<String>() != writtenId.Value<String>())
+                        return false;
+                    continue;
+                }
+
+                if (SameValueOfSameType(given, written))
+                    continue;
+
+                if (!String.Equals(ElementKey(given), ElementKey(written), StringComparison.Ordinal))
+                    return false;
+
+            }
+
+            return true;
 
         }
 

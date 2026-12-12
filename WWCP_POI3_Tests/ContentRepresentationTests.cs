@@ -124,7 +124,10 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                             Assert.That(chargingPool.ContentETag(ETagFormat.CBOR, hashAlgorithm),  Is.EqualTo(ETag.Compute(ETagFormat.CBOR, hashAlgorithm, CBORJSON.ToCBOR(chargingPool.ToJSON(Embedded: true)).ToByteArray(CBORWriterOptions.Canonical))));
 
                             foreach (var chargingStation in chargingPool.ChargingStations)
+                            {
                                 Assert.That(chargingStation.ContentETag(ETagFormat.JSON, hashAlgorithm),  Is.EqualTo(ETag.Compute(ETagFormat.JSON, hashAlgorithm, CanonicalJSON.ToUTF8Bytes(chargingStation.ToJSON(Embedded: true)))));
+                                Assert.That(chargingStation.ContentETag(ETagFormat.CBOR, hashAlgorithm),  Is.EqualTo(ETag.Compute(ETagFormat.CBOR, hashAlgorithm, CBORJSON.ToCBOR(chargingStation.ToJSON(Embedded: true)).ToByteArray(CBORWriterOptions.Canonical))));
+                            }
 
                         }
 
