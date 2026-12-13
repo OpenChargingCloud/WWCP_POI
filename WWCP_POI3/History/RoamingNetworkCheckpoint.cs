@@ -874,6 +874,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
+                // What the constructor requires of an epoch is refused here, in the words of WWCP_POI.TS, not as its
+                // ArgumentException: a refusal of what was read, not a wrong argument of a caller.
+                if (epoch == 1 && id.HashAlgorithm != ETagHashAlgorithm.SHA256)
+                {
+                    ErrorResponse = $"The checkpoint '{id}' of the first epoch is identified with SHA-256!";
+                    return false;
+                }
+
                 RoamingNetworkCheckpoint_Id? previousId = null;
 
                 if (JSON[PropertyKeys.PreviousId] is JToken)
@@ -957,7 +965,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (JSON[PropertyKeys.Final] is JToken finalJSON)
                 {
 
-                    if (finalJSON.Type != JTokenType.Boolean || !finalJSON.Value<Boolean>())
+                    if (finalJSON.Type != JTokenType.Boolean || !finalJSON.Value<Boolean>() || JSON[PropertyKeys.Next] is null)
                     {
                         ErrorResponse = $"A final checkpoint is \"{PropertyKeys.Final}\": true, with the next epoch as \"{PropertyKeys.Next}\"!";
                         return false;
@@ -966,6 +974,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     if (!RoamingNetworkEpoch.TryParse(JSON[PropertyKeys.Next], out next, out var nextError))
                     {
                         ErrorResponse = "Invalid next epoch of the final checkpoint: " + nextError;
+                        return false;
+                    }
+
+                    if (next.Number != epoch + 1)
+                    {
+                        ErrorResponse = $"The final checkpoint '{id}' of the epoch {epoch} names the epoch {next.Number}, not the next one!";
                         return false;
                     }
 
@@ -983,6 +997,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     !RoamingNetworkEpochLink.TryParse(previousEpochJSON, out previousEpoch, out var previousEpochError))
                 {
                     ErrorResponse = previousEpochError;
+                    return false;
+                }
+
+                if (previousEpoch is not null && previousEpoch.Epoch != epoch - 1)
+                {
+                    ErrorResponse = $"The first checkpoint '{id}' of the epoch {epoch} names a checkpoint of the epoch {previousEpoch.Epoch}, not of the one just before!";
                     return false;
                 }
 

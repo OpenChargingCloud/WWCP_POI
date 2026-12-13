@@ -351,6 +351,53 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
 
         #endregion
 
+        #region What_a_checkpoint_says_of_its_epoch_is_refused_as_read()
+
+        /// <summary>
+        /// A checkpoint read whose epoch is not followed by the one its final checkpoint names, which is final without the
+        /// next epoch, which names a checkpoint of another epoch than the one before, or which is of the first epoch and
+        /// not identified with SHA-256, is refused in the words of WWCP_POI.TS, not by the constructor's ArgumentException.
+        /// </summary>
+        [Test]
+        public void What_a_checkpoint_says_of_its_epoch_is_refused_as_read()
+        {
+
+            var (history, final)  = Close();
+            var earlier           = history.Checkpoints[0];
+
+            Assert.That(history.TryStartNextEpoch(out var next, out var startError),                               Is.True, startError);
+            Assert.That(next!.TryMakeCheckpoint(out var first, out var firstError, CreatedAt: T0.AddMinutes(5)),  Is.True, firstError);
+
+            static String? RefusalOf(RoamingNetworkCheckpoint Checkpoint, Action<JObject> Change)
+            {
+                var json = Checkpoint.ToJSON();
+                Change(json);
+                return RoamingNetworkCheckpoint.TryParse(json, out _, out var error) ? null : error;
+            }
+
+            var sha512Id = new String('a', 128);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(RefusalOf(final,   json => json["next"]!["epoch"] = 3),
+                            Is.EqualTo($"The final checkpoint '{final.Id}' of the epoch 1 names the epoch 3, not the next one!"));
+
+                Assert.That(RefusalOf(final,   json => json.Remove("next")),
+                            Is.EqualTo("A final checkpoint is \"final\": true, with the next epoch as \"next\"!"));
+
+                Assert.That(RefusalOf(first!,  json => json["previous"]!["epoch"] = 2),
+                            Is.EqualTo($"The first checkpoint '{first!.Id}' of the epoch 2 names a checkpoint of the epoch 2, not of the one just before!"));
+
+                Assert.That(RefusalOf(earlier, json => json["@id"] = sha512Id),
+                            Is.EqualTo($"The checkpoint '{sha512Id}' of the first epoch is identified with SHA-256!"));
+
+            }
+
+        }
+
+        #endregion
+
         #region An_epoch_accepts_only_its_signature_algorithms()
 
         [Test]
