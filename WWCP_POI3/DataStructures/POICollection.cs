@@ -82,7 +82,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private readonly ImmutableArray<TEntity>                                                       items;
         private readonly ImmutableArray<TId>                                                           ids;
         private readonly ImmutableDictionary<TId, TEntity>                                             index;
-        private readonly ConcurrentDictionary<(String View, ETagFormat Format), Lazy<POIRepresentation>>  representations = new ();
+        // Created when a representation is asked for: most collections, e.g. the brands of an EVSE, are never asked for one.
+        private          ConcurrentDictionary<(String View, ETagFormat Format), Lazy<POIRepresentation>>? representations;
         private          ImmutableArray<TEntity>?                                                      inNaturalOrder;
 
         #endregion
@@ -246,8 +247,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                 ETagFormat    Format,
                                                 Func<JToken>  JSON)
 
-            => representations.GetOrAdd((View, Format),
-                                        _ => new Lazy<POIRepresentation>(() => POIRepresentation.Of(JSON(), Format))).Value;
+        {
+
+            if (representations is null)
+                Interlocked.CompareExchange(ref representations, new (concurrencyLevel: 1, capacity: 4), null);
+
+            return representations.GetOrAdd((View, Format),
+                                            _ => new Lazy<POIRepresentation>(() => POIRepresentation.Of(JSON(), Format))).Value;
+
+        }
 
         #endregion
 

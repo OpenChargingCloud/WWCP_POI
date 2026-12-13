@@ -58,7 +58,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// The current energy status, if there is one already.
         /// </summary>
         public Timestamped<EnergyInfo>?  Current
-            => Schedule.Any(energyStatus => energyStatus.Timestamp <= Timestamp.Now)
+            => Schedule.HasStatusAtOrBefore(Timestamp.Now)
                    ? Schedule.CurrentStatus
                    : null;
 

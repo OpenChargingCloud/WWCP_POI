@@ -229,16 +229,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
             try
             {
 
-                var matchCollection = ChargingStationOperatorId_RegEx.Matches(Text.ToUpperInvariant());
-
-                if (matchCollection.Count != 1)
+                // What ChargingStationOperatorId_RegEx matches, read without it (InfrastructureIdSyntax).
+                if (!InfrastructureIdSyntax.TrySplitOperatorId(Text.ToUpperInvariant(), out var alpha2Code, out var suffix))
                     return false;
 
-                if (Country.TryParseAlpha2Code(matchCollection[0].Groups[1].Value, out var countryCode))
+                if (Country.TryParseAlpha2Code(alpha2Code, out var countryCode))
                 {
 
                     ChargingStationOperatorId = new (countryCode,
-                                                     matchCollection[0].Groups[2].Value);
+                                                     suffix);
 
                     return true;
 

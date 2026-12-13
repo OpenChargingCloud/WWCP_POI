@@ -577,17 +577,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
             try
             {
 
-                var matchCollection = ChargingStationId_RegEx.Matches(Text);
-
-                if (matchCollection.Count != 1)
+                // What ChargingStationId_RegEx matches, read without it (InfrastructureIdSyntax).
+                if (!InfrastructureIdSyntax.TrySplit(Text, 'S', out var operatorIdText, out var suffix))
                     return false;
 
-                if (ChargingStationOperator_Id.TryParse(matchCollection[0].Groups[1].Value, out var chargingStationOperatorId))
+                if (ChargingStationOperator_Id.TryParse(operatorIdText, out var chargingStationOperatorId))
                 {
 
                     ChargingStationId = new ChargingStation_Id(
                                             chargingStationOperatorId,
-                                            matchCollection[0].Groups[2].Value
+                                            suffix
                                         );
 
                     return true;

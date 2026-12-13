@@ -532,6 +532,26 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region (internal) HasStatusAtOrBefore(At)
+
+        /// <summary>
+        /// Whether a status of the schedule is in effect at the given time or before: without the sorted copy enumerating
+        /// it takes.
+        /// </summary>
+        /// <param name="At">The time.</param>
+        internal Boolean HasStatusAtOrBefore(DateTimeOffset At)
+        {
+            lock (statusSchedule)
+            {
+                foreach (var status in statusSchedule)
+                    if (status.Timestamp <= At)
+                        return true;
+            }
+            return false;
+        }
+
+        #endregion
+
         #region IEnumerable<Timestamped<T>> Members
 
         /// <summary>

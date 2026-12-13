@@ -483,7 +483,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// The current admin status, if there is one already.
         /// </summary>
         internal Timestamped<TAdminStatus>? CurrentAdminStatus
-            => adminStatusSchedule.Any(status => status.Timestamp <= Timestamp.Now)
+            => adminStatusSchedule.HasStatusAtOrBefore(Timestamp.Now)
                    ? adminStatusSchedule.CurrentStatus
                    : null;
 
@@ -688,7 +688,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// The current status, if there is one already.
         /// </summary>
         internal Timestamped<TStatus>? CurrentStatus
-            => statusSchedule.Any(status => status.Timestamp <= Timestamp.Now)
+            => statusSchedule.HasStatusAtOrBefore(Timestamp.Now)
                    ? statusSchedule.CurrentStatus
                    : null;
 
@@ -766,8 +766,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                 ETagHashAlgorithm  HashAlgorithm   = ETagHashAlgorithm.SHA256)
         {
 
+            // One lock, not one per processor: an entity has a few ETags, calculated once each.
             if (contentETags is null)
-                Interlocked.CompareExchange(ref contentETags, new (), null);
+                Interlocked.CompareExchange(ref contentETags, new (concurrencyLevel: 1, capacity: 4), null);
 
             return contentETags.GetOrAdd((Format, HashAlgorithm), key => CalcContentETag(key.Format, key.HashAlgorithm));
 

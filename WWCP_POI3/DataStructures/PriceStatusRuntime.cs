@@ -58,7 +58,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// The current price status, if there is one already.
         /// </summary>
         public Timestamped<ChargingPrices>?  Current
-            => Schedule.Any(priceStatus => priceStatus.Timestamp <= Timestamp.Now)
+            => Schedule.HasStatusAtOrBefore(Timestamp.Now)
                    ? Schedule.CurrentStatus
                    // Not a bare null: it would become a Timestamped<ChargingPrices> of no prices, since now.
                    : (Timestamped<ChargingPrices>?) null;
