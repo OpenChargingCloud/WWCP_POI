@@ -609,8 +609,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// Apply a change set checked before, e.g. one of a commit of a history whose version is calculated again,
-        /// or the change set of a merge calculated by TryMerge, without checking the signatures of its owners:
-        /// it must fit this version by its before ETags, and lead to its after ETags.
+        /// or the change set of a merge calculated by TryMerge, without checking the signatures of its owners, nor what the
+        /// whole network must keep after it (TryApplyChanges, CheckedBefore): it must fit this version by its before ETags
+        /// and its preconditions, and lead to its after ETags.
         /// </summary>
         internal Boolean TryApplyKnown(RoamingNetworkChangeSet                   ChangeSet,
                                        [NotNullWhen(true)]  out RoamingNetwork?  RoamingNetwork,
@@ -631,7 +632,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (!TryApplyChanges(ChangeSet, AsHeld: false, out var result, out _, out ErrorResponse))
+            if (!TryApplyChanges(ChangeSet, AsHeld: false, out var result, out _, out ErrorResponse, CheckedBefore: true))
                 return false;
 
             result.CalcETags();

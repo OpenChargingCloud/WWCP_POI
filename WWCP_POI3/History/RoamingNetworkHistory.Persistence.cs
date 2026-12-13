@@ -202,7 +202,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// Load a history from the given store: its base, and every log entry again, in their order.
         /// Every commit is checked again: signed by its owners and leading to its ETags; a merge commit, taken as the merge
         /// of its parents when it was stored, by its change set applied to the version of its first parent, leading to its
-        /// ETags, not merged once more; its own signatures and the ones added later count as checked. Tips that do not conflict are merged afterwards,
+        /// ETags, not merged once more; its own signatures and the ones added later count as checked. What the whole network
+        /// must keep after a commit, its references, what must be unique and what models rate, was checked when it was
+        /// committed and is not checked again: it depends on nothing but the version before and the change set, which the
+        /// ETags show to be the same. Tips that do not conflict are merged afterwards,
         /// e.g. when a crash came before a merge commit was written. The history keeps the store.
         /// </summary>
         /// <param name="Store">The store.</param>

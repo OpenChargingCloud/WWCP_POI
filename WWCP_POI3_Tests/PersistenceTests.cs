@@ -895,6 +895,112 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
 
         #endregion
 
+
+        #region (private) StoreTamperedCommit(Directory, Original, Tamper)
+
+        /// <summary>
+        /// Write the commit of the branch which was not merged (the conflicting one of Fill) again with its change set
+        /// tampered with, leading to the ETags of that commit: the store holds a commit identified by its content.
+        /// </summary>
+        private static void StoreTamperedCommit(String                                                                       Directory,
+                                                RoamingNetworkHistory                                                        Original,
+                                                Func<RoamingNetwork, RoamingNetworkChangeSet, RoamingNetworkChangeSet>        Tamper)
+        {
+
+            var generation  = File.ReadAllText(Path.Combine(Directory, RoamingNetworkHistoryFileStore.CurrentFileName)).Trim();
+            var logFile     = Path.Combine(Directory, generation, RoamingNetworkHistoryFileStore.LogFileName);
+            var lines       = File.ReadAllLines(logFile);
+
+            RoamingNetworkHistoryStoreContent content;
+
+            using (var store = new RoamingNetworkHistoryFileStore(Directory))
+                content = store.Load()!;
+
+            var commits     = content.Entries.Where(entry => entry.Type == RoamingNetworkHistoryLogEntryType.Commit).Select(entry => entry.Commit!).ToArray();
+            var tip         = Original.Tips.Single(tip => !tip.Commit.IsMerge);
+            var commit      = commits.Single(commit => commit.Id == tip.Commit.Id);
+            var commitLine  = Array.FindIndex(lines, line => line.Contains(commit.Id.ToString()));
+
+            // Its parent is the root, which the store holds as its base, or a commit of its log.
+            var parent      = commit.ParentIds[0] == Original.Root.Id
+                                  ? Original.Root
+                                  : commits.Single(parent => parent.Id == commit.ParentIds[0]);
+
+            var tampered    = RoamingNetworkCommit.Next(parent,
+                                                        Tamper(tip.RoamingNetwork, commit.ChangeSet!),
+                                                        tip.RoamingNetwork);
+
+            Assert.That(commitLine, Is.GreaterThanOrEqualTo(0));
+
+            lines[commitLine] = RoamingNetworkHistoryLogEntry.ForCommit(tampered).ToJSON().ToString(Newtonsoft.Json.Formatting.None);
+
+            File.WriteAllLines(logFile, lines);
+
+        }
+
+        #endregion
+
+        #region A_stored_commit_not_signed_by_its_owners_is_refused()
+
+        /// <summary>
+        /// A commit read from the store is not checked again for what the whole network must keep after it, but its change
+        /// set must still be signed by the owners of what it changes: one whose signatures were removed is refused when the
+        /// store is loaded, though it leads to its ETags.
+        /// </summary>
+        [Test]
+        public void A_stored_commit_not_signed_by_its_owners_is_refused()
+        {
+
+            var original = StoredHistory(directory!);
+
+            StoreTamperedCommit(directory!,
+                                original,
+                                (version, changeSet) => changeSet.WithSignatures([]));
+
+            using var tampered = new RoamingNetworkHistoryFileStore(directory!);
+
+            Assert.That(RoamingNetworkHistory.TryLoad(tampered, out _, out var error),  Is.False);
+            Assert.That(error,                                                          Does.Contain("The change set is unsigned"));
+
+        }
+
+        #endregion
+
+        #region A_stored_commit_leading_elsewhere_is_refused()
+
+        /// <summary>
+        /// A commit read from the store, signed by the owners of what it changes, whose change set does not lead to its
+        /// after ETags is refused when the store is loaded.
+        /// </summary>
+        [Test]
+        public void A_stored_commit_leading_elsewhere_is_refused()
+        {
+
+            var original = StoredHistory(directory!);
+
+            StoreTamperedCommit(directory!,
+                                original,
+                                (version, changeSet) => With(changeSet, Changes: [ .. changeSet.Changes.Select(change => new RoamingNetworkChange(change.Kind,
+                                                                                                                                                change.EntityType,
+                                                                                                                                                change.EntityId,
+                                                                                                                                                change.PropertyName,
+                                                                                                                                                change.OldValue,
+                                                                                                                                                new JValue("v9"),
+                                                                                                                                                change.ParentEntityType,
+                                                                                                                                                change.ParentEntityId,
+                                                                                                                                                change.ElementPath)) ]).
+                                                           WithContentId().
+                                                           SignedByAll(version));
+
+            using var tampered = new RoamingNetworkHistoryFileStore(directory!);
+
+            Assert.That(RoamingNetworkHistory.TryLoad(tampered, out _, out var error),  Is.False);
+            Assert.That(error,                                                          Does.Contain("The result does not match the change set"));
+
+        }
+
+        #endregion
+
     }
 
 }

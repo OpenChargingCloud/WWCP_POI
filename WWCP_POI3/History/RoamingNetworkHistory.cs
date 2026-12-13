@@ -1213,8 +1213,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
+                // From the store: checked when it was committed, so what the whole network must keep after it is not checked
+                // again; the signatures of its owners and its ETags are.
                 else if (!TryGetVersion(parents[0].Id, out var parentVersion, out ErrorResponse) ||
-                         !parentVersion.TryApplyChangeSet(Commit.ChangeSet!, out roamingNetwork, out ErrorResponse, VerifySignature))
+                         !(Known
+                               ? parentVersion.TryApplyStoredChangeSet(Commit.ChangeSet!, out roamingNetwork, out ErrorResponse)
+                               : parentVersion.TryApplyChangeSet      (Commit.ChangeSet!, out roamingNetwork, out ErrorResponse, VerifySignature)))
                 {
                     return false;
                 }

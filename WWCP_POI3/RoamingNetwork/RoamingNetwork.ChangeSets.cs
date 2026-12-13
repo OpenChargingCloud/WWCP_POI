@@ -368,6 +368,27 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region (internal) TryApplyStoredChangeSet(ChangeSet, out RoamingNetwork, out ErrorResponse)
+
+        /// <summary>
+        /// Try to apply the change set of a commit read from the store of a history to the version of its parent, as
+        /// TryApplyChangeSet(…) does: signed by the owners of everything it changes, fitting this version by its before
+        /// ETags and its preconditions, each change applied as it is checked, leading to its after ETags. What the whole
+        /// network must keep after it, its references, what must be unique and what models rate, was checked when it was
+        /// committed and is not checked again: it depends on nothing but this version and the change set, which its ETags
+        /// show to be the same.
+        /// </summary>
+        /// <param name="ChangeSet">The change set.</param>
+        /// <param name="RoamingNetwork">The new version of this roaming network.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        internal Boolean TryApplyStoredChangeSet(RoamingNetworkChangeSet                   ChangeSet,
+                                                 [NotNullWhen(true)]  out RoamingNetwork?  RoamingNetwork,
+                                                 [NotNullWhen(false)] out String?          ErrorResponse)
+
+            => TryApplyChangeSet(ChangeSet, true, null, out RoamingNetwork, out ErrorResponse, null, CheckedBefore: true);
+
+        #endregion
+
         #region (private) ChangedKeyHolder(Next)
 
         /// <summary>
@@ -396,14 +417,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region (private) TryApplyChangeSet(ChangeSet, CheckOwnership, ValidAt, out RoamingNetwork, out ErrorResponse, VerifySignature)
+        #region (private) TryApplyChangeSet(ChangeSet, CheckOwnership, ValidAt, out RoamingNetwork, out ErrorResponse, VerifySignature, CheckedBefore = false)
 
+        /// <param name="CheckedBefore">Whether the change set was applied to this very version and checked before: see
+        /// TryApplyChanges. Its signatures and ETags are checked all the same.</param>
         private Boolean TryApplyChangeSet(RoamingNetworkChangeSet                   ChangeSet,
                                           Boolean                                   CheckOwnership,
                                           IEnumerable<DateTimeOffset>?              ValidAt,
                                           [NotNullWhen(true)]  out RoamingNetwork?  RoamingNetwork,
                                           [NotNullWhen(false)] out String?          ErrorResponse,
-                                          VerifyChangeSetSignatureDelegate?         VerifySignature)
+                                          VerifyChangeSetSignatureDelegate?         VerifySignature,
+                                          Boolean                                   CheckedBefore   = false)
         {
 
             RoamingNetwork = null;
@@ -465,7 +489,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 var result = TakePrepared(ChangeSet);
 
                 if (result is null &&
-                    !TryApplyChanges(ChangeSet, AsHeld: false, out result, out _, out ErrorResponse))
+                    !TryApplyChanges(ChangeSet, AsHeld: false, out result, out _, out ErrorResponse, CheckedBefore))
                 {
                     return false;
                 }
@@ -668,7 +692,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #endregion
 
 
-        #region (private) TryApplyChanges(ChangeSet, AsHeld, out RoamingNetwork, out ChangesWithOldValues, out ErrorResponse)
+        #region (private) TryApplyChanges(ChangeSet, AsHeld, out RoamingNetwork, out ChangesWithOldValues, out ErrorResponse, CheckedBefore = false)
 
         /// <summary>
         /// Apply the changes to a new version, without checking signatures or ETags.
@@ -683,11 +707,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="RoamingNetwork">The new version.</param>
         /// <param name="ChangesWithOldValues">The changes with their old values, and, prepared, with their new values as held.</param>
         /// <param name="ErrorResponse">An optional error response.</param>
+        /// <param name="CheckedBefore">Whether the change set was applied to this very version and checked before, e.g. as a
+        /// commit of the store of a history: what the whole network must keep after it (references, uniqueness, models) is
+        /// then not checked again, as it depends on nothing but this version and the change set. Each change is still
+        /// applied as it is checked, and whoever calls it checks the after ETags.</param>
         private Boolean TryApplyChanges(RoamingNetworkChangeSet                                    ChangeSet,
                                         Boolean                                                    AsHeld,
                                         [NotNullWhen(true)]  out RoamingNetwork?                   RoamingNetwork,
                                         out ImmutableArray<RoamingNetworkChange>                   ChangesWithOldValues,
-                                        [NotNullWhen(false)] out String?                           ErrorResponse)
+                                        [NotNullWhen(false)] out String?                           ErrorResponse,
+                                        Boolean                                                    CheckedBefore   = false)
         {
 
             RoamingNetwork        = null;
@@ -1321,7 +1350,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             // The groups and charging tariff offers of every operator the change set changed or added, after its last change:
             // a charging station it moved to another charging pool was no member of its operator in between. So is the payment
             // option EVTaler, which needs the operator's EV Taler merchant: a change set may add the two in either order.
-            foreach (var changedOperator in operators.Values.OrderBy(chargingStationOperator => chargingStationOperator.Id.ToString(), StringComparer.Ordinal))
+            foreach (var changedOperator in CheckedBefore ? Enumerable.Empty<ChargingStationOperator>() : operators.Values.OrderBy(chargingStationOperator => chargingStationOperator.Id.ToString(), StringComparer.Ordinal))
                 if (!(chargingStationOperators.TryGet(changedOperator.Id, out var previousOperator) && ReferenceEquals(previousOperator, changedOperator)) &&
                     (changedOperator.InvalidGroupOrOffer() ?? changedOperator.InvalidPaymentOption()) is String groupOrOfferError)
                 {
@@ -1330,7 +1359,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
 
             // Who states a certificate the change set adds or changes: the body itself, or the roaming network operator in its place.
-            if (CertificateStatedByError(ChangeSet, bodies) is String statedByError)
+            if (!CheckedBefore && CertificateStatedByError(ChangeSet, bodies) is String statedByError)
             {
                 ErrorResponse = statedByError;
                 return false;
@@ -1352,7 +1381,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
             // The quorum of the roaming network operator fits its keys in the version after the change set: its changes
             // change them one by one, a second holder joining the only one or the last but one leaving
             // (SPECIFICATION.md, section 4.1).
-            if ((networkOperators.Values.SingleOrDefault()?.QuorumError()         ??
+            if (!CheckedBefore &&
+                (networkOperators.Values.SingleOrDefault()?.QuorumError()         ??
                  networkOperators.Values.SingleOrDefault()?.KeyStatementError(Id) ??
                  UnknownManufacturer (operators.Values, manufacturers) ??
                  DuplicateGridConnectionPoint(gridOps.Values)          ??
@@ -1419,7 +1449,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             // No charging station and no energy meter contradicts the model it names (SPECIFICATION.md 4.1, "What a model
             // rates"): after a change of either, of a template giving them their values, or of the model.
-            if ((ContradictedChargingStationModel(operators.Values, manufacturers) ??
+            if (!CheckedBefore &&
+                (ContradictedChargingStationModel(operators.Values, manufacturers) ??
                  ContradictedEnergyMeterModel    (EffectiveEnergyMeters(), meterManufacturers)) is String contradiction)
             {
                 ErrorResponse = contradiction;
