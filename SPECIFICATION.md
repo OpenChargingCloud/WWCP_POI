@@ -2085,8 +2085,7 @@ identification, version ETag and checkpoint Merkle proof:
   keeping `"@id"` (`commitId`), `"roamingNetworkId"`, `"revision"`, `"eTags"` and `"parentIds"` unchanged. Because a
   checkpoint's `commits` Merkle tree (10.4) hashes leaves `{ commitId, eTags, revision }` without `changeSet`, every
   redacted commit's `@id`, `revision` and `eTags` remain cryptographically verifiable against the signed checkpoint's
-  `commits` root (`verifyArchiveSegment` / `RoamingNetworkArchiveSegment.TryVerify`).
-
+  `commits` root (`verifyArchiveSegment` / `ArchiveSegmentRedactor.TryVerify`).
 
 **Verifying a segment** (`verifyArchiveSegment` / `ArchiveSegmentRedactor.TryVerify`): its commits, redacted or not,
 follow each other from the root on, each of the network of the root, of the revision after the one before and naming
@@ -2847,7 +2846,7 @@ meter sources or party keys, or trying keys until a signature verifies:
   `"ML-DSA-44"`, `"ML-DSA-65"`, `"ML-DSA-87"`, or the name of a composite profile, e.g. `"MLDSA44-Ed25519-SHA512"`),
   compared ordinally. A writer that names it MUST use these names. When
   `algorithm` is present and is not a string equal to the algorithm of the key, a verifier MUST refuse the key as
-  `invalid-key` with "The declared measurement key algorithm does not match the key!", before it reads
+  `invalid-key` with "The declared measurement key algorithm does not match the key", before it reads
   `certificateChain`.
 - **X.509 `certificateChain` and optional CA anchoring:** when `certificateChain` is present on the selected key, it
   MUST be a non-empty array of at most **4** canonical Base64 strings of strict DER X.509 certificates, none of them
@@ -3576,8 +3575,6 @@ re-attest historical checkpoints in a **checkpoint evidence record** (after RFC 
     over without spoiling a valid quorum (10.2).
   - A record MUST carry at least one valid signature of an RNO holder or of a trusted witness, also where
     `requireOperatorQuorum` is `false` and `requiredWitnesses` is `0`; one without is refused, as anybody could make it.
-
-
 - **Long-term evidence chains** (`verifyCheckpointEvidenceChain` / `CheckpointEvidenceChain.TryVerify`): a verifier
   replays the whole chain of evidence records of the checkpoints it keeps, from `sequence` 0 on, under its local
   authority (which fixes `evaluatedAt` and the authority lineage) and a versioned local **long-term verification
