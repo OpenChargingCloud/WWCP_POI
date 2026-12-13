@@ -356,7 +356,9 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
         /// <summary>
         /// A checkpoint read whose epoch is not followed by the one its final checkpoint names, which is final without the
         /// next epoch, which names a checkpoint of another epoch than the one before, or which is of the first epoch and
-        /// not identified with SHA-256, is refused in the words of WWCP_POI.TS, not by the constructor's ArgumentException.
+        /// not identified with SHA-256, which names the final checkpoint before where it must not or not where it must, or
+        /// whose next epoch names another property, is refused in the words of WWCP_POI.TS, not by the constructor's
+        /// ArgumentException.
         /// </summary>
         [Test]
         public void What_a_checkpoint_says_of_its_epoch_is_refused_as_read()
@@ -391,6 +393,76 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
 
                 Assert.That(RefusalOf(earlier, json => json["@id"] = sha512Id),
                             Is.EqualTo($"The checkpoint '{sha512Id}' of the first epoch is identified with SHA-256!"));
+
+                Assert.That(RefusalOf(earlier, json => json["previous"] = first.ToJSON()["previous"]),
+                            Is.EqualTo($"The first checkpoint of an epoch after the first one names the final checkpoint of the one before, no other checkpoint does: '{earlier.Id}'!"));
+
+                Assert.That(RefusalOf(first,   json => json.Remove("previous")),
+                            Is.EqualTo($"The first checkpoint of an epoch after the first one names the final checkpoint of the one before, no other checkpoint does: '{first.Id}'!"));
+
+                Assert.That(RefusalOf(final,   json => json["next"]!["comment"] = "more"),
+                            Is.EqualTo("Invalid next epoch of the final checkpoint: The next epoch must not name the property 'comment'!"));
+
+                Assert.That(RoamingNetworkEpoch.TryParse(new JObject(new JProperty("epoch", 2), new JProperty("profiles", final.Next!.Profiles.ToJSON()), new JProperty("comment", "more")), out _, out var epochError),
+                            Is.False);
+                Assert.That(epochError,
+                            Is.EqualTo("An epoch must not name the property 'comment'!"));
+
+                Assert.That(RoamingNetworkEpoch.TryParse(JObject.Parse(final.Next!.ToJSON().ToString()), out var readEpoch, out var readError),
+                            Is.True, readError);
+                Assert.That(readEpoch,
+                            Is.EqualTo(final.Next));
+
+            }
+
+        }
+
+        #endregion
+
+        #region What_a_commit_says_of_its_epoch_is_refused_as_read()
+
+        /// <summary>
+        /// A commit read which names the profiles of an epoch where it is not the genesis of an epoch after the first one,
+        /// or not where it is, or which is not identified with the identification hash of its epoch, is refused in the
+        /// words of WWCP_POI.TS, not by the constructor's ArgumentException.
+        /// </summary>
+        [Test]
+        public void What_a_commit_says_of_its_epoch_is_refused_as_read()
+        {
+
+            var (history, final)  = Close();
+            var commit            = history.Head.Commit;
+
+            Assert.That(history.TryStartNextEpoch(out var next, out var startError),  Is.True, startError);
+
+            var genesis           = next!.Root;
+
+            static String? RefusalOf(RoamingNetworkCommit Commit, Action<JObject> Change)
+            {
+                var json = Commit.ToJSON();
+                Change(json);
+                return RoamingNetworkCommit.TryParse(json, out _, out var error) ? null : error;
+            }
+
+            var sha512Id  = new String('a', 128);
+            var sha256Id  = new String('a',  64);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(genesis.Profiles,  Is.Not.Null);
+
+                Assert.That(RefusalOf(genesis, json => json.Remove("profiles")),
+                            Is.EqualTo($"The genesis of an epoch after the first one names the profiles of the epoch, no other commit does: '{genesis.Id}'!"));
+
+                Assert.That(RefusalOf(commit,  json => json["profiles"] = genesis.Profiles!.ToJSON(Embedded: true)),
+                            Is.EqualTo($"The genesis of an epoch after the first one names the profiles of the epoch, no other commit does: '{commit.Id}'!"));
+
+                Assert.That(RefusalOf(commit,  json => json["@id"] = sha512Id),
+                            Is.EqualTo($"The commit '{sha512Id}' is not identified with the identification hash of its epoch!"));
+
+                Assert.That(RefusalOf(genesis, json => json["@id"] = sha256Id),
+                            Is.EqualTo($"The commit '{sha256Id}' is not identified with the identification hash of its epoch!"));
 
             }
 

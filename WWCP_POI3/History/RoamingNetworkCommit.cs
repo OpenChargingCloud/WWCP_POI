@@ -664,6 +664,20 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
+                // What the constructor requires of the epoch of a commit is refused here, in the words of WWCP_POI.TS, not
+                // as its ArgumentException: a refusal of what was read, not a wrong argument of a caller.
+                if ((profiles is not null) != (parentIds.Count == 0 && epoch > 1))
+                {
+                    ErrorResponse = $"The genesis of an epoch after the first one names the profiles of the epoch, no other commit does: '{id}'!";
+                    return false;
+                }
+
+                if (profiles is not null ? profiles.IdentificationHash != id.HashAlgorithm : epoch == 1 && id.HashAlgorithm != ETagHashAlgorithm.SHA256)
+                {
+                    ErrorResponse = $"The commit '{id}' is not identified with the identification hash of its epoch!";
+                    return false;
+                }
+
                 #endregion
 
 

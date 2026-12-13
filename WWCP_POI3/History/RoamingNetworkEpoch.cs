@@ -489,14 +489,31 @@ namespace cloud.charging.open.protocols.WWCP.POI
         }
 
         /// <summary>
-        /// Try to parse the given JSON representation of an epoch: { epoch, profiles }.
+        /// Try to parse the given JSON representation of an epoch: { epoch, profiles }, and where it is the epoch of a
+        /// history, the final checkpoint and the profiles of the epoch before (RoamingNetworkHistory.EpochJSON). Any other
+        /// property is refused, as WWCP_POI.TS refuses it.
         /// </summary>
+        /// <param name="JSON">The JSON representation of an epoch.</param>
+        /// <param name="Epoch">The parsed epoch.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        /// <param name="What">What the epoch is, as a refusal of a property names it.</param>
         public static Boolean TryParse(JToken?                                        JSON,
                                        [NotNullWhen(true)]  out RoamingNetworkEpoch?  Epoch,
-                                       [NotNullWhen(false)] out String?               ErrorResponse)
+                                       [NotNullWhen(false)] out String?               ErrorResponse,
+                                       String                                         What   = "An epoch")
         {
 
             Epoch = null;
+
+            // In the words of WWCP_POI.TS (onlyProperties).
+            if (JSON is JObject properties)
+                foreach (var property in properties.Properties())
+                    if (property.Name is not (PropertyKeys.Context or PropertyKeys.Epoch or PropertyKeys.Profiles or
+                                              RoamingNetworkEpochLink.JSONProperty or RoamingNetworkHistory.PreviousProfilesJSONProperty))
+                    {
+                        ErrorResponse = $"{What} must not name the property '{property.Name}'!";
+                        return false;
+                    }
 
             if (JSON is not JObject json ||
                 json[PropertyKeys.Epoch] is not JValue { Type: JTokenType.Integer } number ||

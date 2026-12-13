@@ -264,7 +264,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
             var abandonedEpoch = (UInt32) abVal.Value<Int64>();
 
-            if (!RoamingNetworkEpoch.TryParse(json["newEpoch"], out var newEpoch, out ErrorResponse) || newEpoch is null)
+            if (!RoamingNetworkEpoch.TryParse(json["newEpoch"], out var newEpoch, out ErrorResponse, What: "Epoch recovery newEpoch") || newEpoch is null)
             {
                 ErrorResponse ??= "Invalid newEpoch in epoch recovery document!";
                 return false;

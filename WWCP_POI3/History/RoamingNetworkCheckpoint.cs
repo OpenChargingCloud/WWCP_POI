@@ -971,7 +971,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         return false;
                     }
 
-                    if (!RoamingNetworkEpoch.TryParse(JSON[PropertyKeys.Next], out next, out var nextError))
+                    if (!RoamingNetworkEpoch.TryParse(JSON[PropertyKeys.Next], out next, out var nextError, What: "The next epoch"))
                     {
                         ErrorResponse = "Invalid next epoch of the final checkpoint: " + nextError;
                         return false;
@@ -997,6 +997,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     !RoamingNetworkEpochLink.TryParse(previousEpochJSON, out previousEpoch, out var previousEpochError))
                 {
                     ErrorResponse = previousEpochError;
+                    return false;
+                }
+
+                if ((previousEpoch is not null) != (sequence == 0 && epoch > 1))
+                {
+                    ErrorResponse = $"The first checkpoint of an epoch after the first one names the final checkpoint of the one before, no other checkpoint does: '{id}'!";
                     return false;
                 }
 
