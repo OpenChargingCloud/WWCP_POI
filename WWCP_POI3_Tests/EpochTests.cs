@@ -317,6 +317,40 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
 
         #endregion
 
+        #region The_first_checkpoint_of_an_epoch_names_the_final_checkpoint_it_starts_from_with_its_ETags()
+
+        /// <summary>
+        /// The first checkpoint of an epoch naming the final checkpoint of the epoch before with other ETags is refused for
+        /// its ETags, one naming another checkpoint for that checkpoint.
+        /// </summary>
+        [Test]
+        public void The_first_checkpoint_of_an_epoch_names_the_final_checkpoint_it_starts_from_with_its_ETags()
+        {
+
+            var (history, final)  = Close();
+            var earlier           = history.Checkpoints[0];
+
+            Assert.That(history.TryStartNextEpoch(out var next, out var startError),  Is.True, startError);
+
+            RoamingNetworkCheckpoint FirstNaming(RoamingNetworkEpochLink Link)
+                => RoamingNetworkCheckpoint.Create(final.RoamingNetworkId, 2, 0, null, next!.Head.Commit, [ next.Head.Commit ], T0.AddMinutes(5), PreviousEpoch: Link);
+
+            var otherETags        = next!.TryAddCheckpoint(FirstNaming(RoamingNetworkEpochLink.To(final) with { ETags = earlier.ETags }), out var otherETagsError, CheckpointTests.Verify);
+            var otherCheckpoint   = next. TryAddCheckpoint(FirstNaming(RoamingNetworkEpochLink.To(final) with { CheckpointId = earlier.Id }), out var otherCheckpointError, CheckpointTests.Verify);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(earlier.ETags,         Is.Not.EqualTo(final.ETags));
+                Assert.That(otherETags,            Is.False);
+                Assert.That(otherETagsError,       Is.EqualTo($"The checkpoint names the final checkpoint '{final.Id}' of the epoch before with other ETags than this epoch starts from!"));
+                Assert.That(otherCheckpoint,       Is.False);
+                Assert.That(otherCheckpointError,  Is.EqualTo($"The checkpoint names the final checkpoint '{earlier.Id}' of the epoch before, but this epoch starts from '{final.Id}'!"));
+            }
+
+        }
+
+        #endregion
+
         #region An_epoch_accepts_only_its_signature_algorithms()
 
         [Test]

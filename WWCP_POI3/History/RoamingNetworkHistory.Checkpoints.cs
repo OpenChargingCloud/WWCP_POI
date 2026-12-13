@@ -1089,7 +1089,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (Checkpoint.PreviousEpoch is not null && previousEpoch is not null && !Checkpoint.PreviousEpoch.Equals(previousEpoch))
             {
-                ErrorResponse = $"The checkpoint names the final checkpoint '{Checkpoint.PreviousEpoch.CheckpointId}' of the epoch before, but this epoch starts from '{previousEpoch.CheckpointId}'!";
+                // The same final checkpoint with other ETags is told as such, not by naming one id twice (the epoch number of the
+                // link is the one before the checkpoint's, which is this history's).
+                ErrorResponse = Checkpoint.PreviousEpoch.CheckpointId == previousEpoch.CheckpointId
+                                    ? $"The checkpoint names the final checkpoint '{Checkpoint.PreviousEpoch.CheckpointId}' of the epoch before with other ETags than this epoch starts from!"
+                                    : $"The checkpoint names the final checkpoint '{Checkpoint.PreviousEpoch.CheckpointId}' of the epoch before, but this epoch starts from '{previousEpoch.CheckpointId}'!";
                 return false;
             }
 
