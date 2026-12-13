@@ -762,6 +762,31 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var algOid    = algId.Algorithm.Id;
             var keyOctets = spki.PublicKey.GetOctets();
 
+            // 0. Composite ML-DSA keys of RFC 10073: one key of one SubjectPublicKeyInfo, identified by the SHA-256
+            //    of its DER, without a COSE form; its components are never used on their own (P8).
+            if (CompositeMeasurementKeys.TryGetProfile(algOid, out var composite))
+            {
+
+                try
+                {
+                    Algorithm = CompositeMeasurementKeys.Check(spki, composite);
+                }
+                catch (Exception e)
+                {
+                    Problem        = MeasurementKeyProblem.InvalidKey;
+                    ErrorResponse  = $"Invalid measurement key: {e.Message}";
+                    return false;
+                }
+
+                CanonicalId    = Convert.ToHexStringLower(SHA256.HashData(Bytes));
+                Value          = Convert.ToBase64String(Bytes);
+                Encodings      = SPKIEncodings;
+                Problem        = null;
+                ErrorResponse  = null;
+                return true;
+
+            }
+
             // 1. Elliptic curve public keys (COSE EC2 + non-COSE metrology prime curves)
             if (algOid == X9ObjectIdentifiers.IdECPublicKey.Id)
             {

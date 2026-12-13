@@ -60,11 +60,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
     /// <param name="Revocations">Keys revoked from a point in time on.</param>
     /// <param name="AcceptedAlgorithms">The signature algorithms the verifier counts signatures of, besides the record
     /// listing them; <see cref="DefaultAcceptedAlgorithms"/> unless given (SPECIFICATION.md 14.13).</param>
+    /// <param name="At">When the record is evaluated, e.g. when it was observed; the time of the authority unless given.</param>
     public sealed record CheckpointEvidencePolicy(Boolean                        RequireOperatorQuorum = true,
                                                   IReadOnlyList<TrustedWitness>? Witnesses             = null,
                                                   UInt32                         RequiredWitnesses     = 0,
                                                   IReadOnlyList<KeyRevocation>?  Revocations           = null,
-                                                  IReadOnlyCollection<String>?   AcceptedAlgorithms    = null)
+                                                  IReadOnlyCollection<String>?   AcceptedAlgorithms    = null,
+                                                  DateTimeOffset?                At                    = null)
     {
 
         /// <summary>
@@ -577,11 +579,30 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                  [NotNullWhen(true)]  out VerifiedCheckpointEvidenceRecord? Verified,
                                  [NotNullWhen(false)] out String?                           ErrorResponse,
                                  CheckpointEvidenceRecord?                                  PreviousRecord = null)
+
+            => TryVerify(Authority, TargetOperator, CheckpointsToVerify, Policy, null, out Verified, out _, out ErrorResponse, PreviousRecord);
+
+
+        /// <summary>
+        /// Verify the record as the public TryVerify does, counting a verified signature only where the given
+        /// constraint allows it, and telling whether it was refused for its quorum.
+        /// </summary>
+        internal Boolean TryVerify(IRoamingNetworkTrustAuthority                              Authority,
+                                   JObject?                                                   TargetOperator,
+                                   IReadOnlyList<RoamingNetworkCheckpoint>                    CheckpointsToVerify,
+                                   CheckpointEvidencePolicy?                                  Policy,
+                                   SignatureConstraint?                                       Constraint,
+                                   [NotNullWhen(true)]  out VerifiedCheckpointEvidenceRecord? Verified,
+                                   out Boolean                                                QuorumNotReached,
+                                   [NotNullWhen(false)] out String?                           ErrorResponse,
+                                   CheckpointEvidenceRecord?                                  PreviousRecord = null)
         {
 
-            Verified      = null;
-            ErrorResponse = null;
-            var policy = Policy ?? new CheckpointEvidencePolicy();
+            Verified          = null;
+            QuorumNotReached  = false;
+            ErrorResponse     = null;
+            var policy        = Policy ?? new CheckpointEvidencePolicy();
+            var evaluatedAt   = policy.At ?? Authority.EvaluatedAt;
 
             if (!HistoricalTrustContext.IsActive(Authority, out ErrorResponse))
                 return false;
@@ -592,7 +613,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (CreatedAt > Authority.EvaluatedAt)
+            if (CreatedAt > evaluatedAt)
             {
                 ErrorResponse = "Checkpoint evidence record createdAt is in the future!";
                 return false;
@@ -668,7 +689,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (!SignatureAlgorithms.Contains(sig.Algorithm) ||
                     !policy.Accepts(sig.Algorithm)               ||
                     sig.SignedAt < CreatedAt                     ||
-                    sig.SignedAt > Authority.EvaluatedAt         ||
+                    sig.SignedAt > evaluatedAt                   ||
                     policy.IsRevoked(sig.KeyId, sig.SignedAt))
                 {
                     continue;
@@ -692,7 +713,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         trust.CertificateOf(sig.Role, sig.KeyId, sig.SignedAt) is RoamingNetworkSigningKeyCertificate cert &&
                         !policy.IsRevoked(cert.KeyId, sig.SignedAt) &&
                         trust.HolderOf(cert) is String holder &&
-                        VerifyRawSignature(sig.Algorithm, cert.SigningKey, signingBytes, sig.Value))
+                        VerifyRawSignature(sig.Algorithm, cert.SigningKey, signingBytes, sig.Value) &&
+                        (Constraint is null || Constraint(sig.Algorithm, sig.KeyId, sig.SignedAt, cert.SigningKey.Key)))
                     {
                         holders.Add(holder);
                     }
@@ -703,7 +725,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         wit.Key.IsValidAt(sig.SignedAt)        &&
                         wit.Key.MaySign(POIKeyUsages.Party)    &&
                         !witnessKeys.Contains(wit.Key.Id)      &&
-                        VerifyRawSignature(sig.Algorithm, wit.Key, signingBytes, sig.Value))
+                        VerifyRawSignature(sig.Algorithm, wit.Key, signingBytes, sig.Value) &&
+                        (Constraint is null || Constraint(sig.Algorithm, sig.KeyId, sig.SignedAt, wit.Key.Key)))
                     {
                         witnesses.  Add(wit.Witness);
                         witnessKeys.Add(wit.Key.Id);
@@ -713,6 +736,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (policy.RequireOperatorQuorum && holders.Count < requiredHolders)
             {
+                QuorumNotReached = true;
                 ErrorResponse = $"Checkpoint evidence record carries {holders.Count} RNO holder signature(s), requiring {requiredHolders}!";
                 return false;
             }
@@ -720,6 +744,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (witnesses.Count < policy.RequiredWitnesses ||
                 (!policy.RequireOperatorQuorum && policy.RequiredWitnesses == 0 && holders.Count == 0 && witnesses.Count == 0))
             {
+                QuorumNotReached = true;
                 ErrorResponse = $"Checkpoint evidence record is witnessed by {witnesses.Count} trusted witness(es), requiring {policy.RequiredWitnesses}!";
                 return false;
             }

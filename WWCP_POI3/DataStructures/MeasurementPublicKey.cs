@@ -111,8 +111,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// The algorithm of the key, in the names of the specification: "ECDSA-" and the name of its curve,
-        /// e.g. "ECDSA-secp256r1" or "ECDSA-brainpoolP256r1", "EdDSA-Ed25519", "EdDSA-Ed448" or "RSA",
-        /// else the object identifier of its algorithm.
+        /// e.g. "ECDSA-secp256r1" or "ECDSA-brainpoolP256r1", "EdDSA-Ed25519", "EdDSA-Ed448", the name of a
+        /// composite profile of RFC 10073, e.g. "MLDSA44-Ed25519-SHA512", or "RSA", else the object identifier
+        /// of its algorithm.
         /// </summary>
         public String                               Algorithm           { get; }
 
@@ -183,8 +184,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                // A valid key of a known algorithm, e.g. a point on its curve.
-                PublicKeyFactory.CreateKey(subjectPublicKeyInfo);
+                // A valid key of a known algorithm, e.g. a point on its curve; a composite key of RFC 10073 as
+                // WWCP_POI.TS checks it, which BouncyCastle does not know.
+                if (CompositeMeasurementKeys.TryGetProfile(subjectPublicKeyInfo.Algorithm.Algorithm.Id, out var composite))
+                    CompositeMeasurementKeys.Check(subjectPublicKeyInfo, composite);
+                else
+                    PublicKeyFactory.CreateKey(subjectPublicKeyInfo);
 
             }
             catch (Exception e)
@@ -254,6 +259,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         {
 
             var oid = AlgorithmIdentifier.Algorithm.Id;
+
+            if (CompositeMeasurementKeys.TryGetProfile(oid, out var composite))
+                return composite.Name;
 
             if (oid == X9ObjectIdentifiers.IdECPublicKey.Id &&
                 AlgorithmIdentifier.Parameters is DerObjectIdentifier curve)

@@ -22,6 +22,8 @@ using System.Diagnostics.CodeAnalysis;
 
 using Newtonsoft.Json.Linq;
 
+using org.GraphDefined.Vanaheimr.Illias;
+
 #endregion
 
 namespace cloud.charging.open.protocols.WWCP.POI
@@ -249,6 +251,21 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
 
     /// <summary>
+    /// An additional restriction on a verified signature before it counts towards a quorum (WWCP_POI.TS
+    /// SignatureConstraint), e.g. the algorithm lifetimes of a long-term evidence policy: its algorithm, key and time,
+    /// and the key it verified with.
+    /// </summary>
+    /// <param name="Algorithm">The algorithm of the signature.</param>
+    /// <param name="KeyId">The @id of the key of the signature.</param>
+    /// <param name="SignedAt">When it was signed.</param>
+    /// <param name="Key">The key it verified with.</param>
+    public delegate Boolean SignatureConstraint(String          Algorithm,
+                                                String          KeyId,
+                                                DateTimeOffset  SignedAt,
+                                                COSEKey         Key);
+
+
+    /// <summary>
     /// A checkpoint verified under the local authorization of a verifier (WWCP_POI.TS verifyAuthorizedCheckpoint), shared by
     /// historical meter and price evidence: signed by as many holders of the roaming network operator as required, each
     /// signature checked with the operator and at the time it was signed, and by as many witnesses the verifier trusts as
@@ -284,9 +301,27 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                         HistoricalPolicy?                                Policy,
                                         [NotNullWhen(true)]  out AuthorizedCheckpoint?   Verified,
                                         [NotNullWhen(false)] out String?                 ErrorResponse)
+
+            => TryVerify(Current, Checkpoint, Operator, Policy, null, out Verified, out _, out ErrorResponse);
+
+
+        /// <summary>
+        /// Verify the given checkpoint as <see cref="TryVerify(IRoamingNetworkTrustAuthority, RoamingNetworkCheckpoint, JToken?, HistoricalPolicy?, out AuthorizedCheckpoint?, out String?)"/>
+        /// does, counting a verified signature only where the given constraint allows it, and telling whether it was
+        /// refused for its quorum.
+        /// </summary>
+        internal static Boolean TryVerify(IRoamingNetworkTrustAuthority                    Current,
+                                          RoamingNetworkCheckpoint                         Checkpoint,
+                                          JToken?                                          Operator,
+                                          HistoricalPolicy?                                Policy,
+                                          SignatureConstraint?                             Constraint,
+                                          [NotNullWhen(true)]  out AuthorizedCheckpoint?   Verified,
+                                          out Boolean                                      QuorumNotReached,
+                                          [NotNullWhen(false)] out String?                 ErrorResponse)
         {
 
-            Verified = null;
+            Verified          = null;
+            QuorumNotReached  = false;
 
             if (!HistoricalTrustContext.IsActive(Current, out ErrorResponse))
                 return false;
@@ -339,7 +374,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         trust.CertificateOf(signature.Role, signature.KeyId, signature.SignedAt) is RoamingNetworkSigningKeyCertificate certificate &&
                         !policy.IsRevoked(certificate.KeyId, signature.SignedAt) &&
                         trust.HolderOf(certificate) is String holder &&
-                        Checkpoint.VerifySignature(signature, certificate.SigningKey.Key, certificate.SigningKey.Id, out _))
+                        Checkpoint.VerifySignature(signature, certificate.SigningKey.Key, certificate.SigningKey.Id, out _) &&
+                        (Constraint is null || Constraint(signature.Algorithm, signature.KeyId, signature.SignedAt, certificate.SigningKey.Key)))
                     {
                         holders.Add(holder);
                     }
@@ -353,7 +389,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         witness.Key.IsValidAt(signature.SignedAt)                &&
                         witness.Key.MaySign(POIKeyUsages.Party)                  &&
                         !witnessKeys.Contains(witness.Key.Id)                    &&
-                        Checkpoint.VerifySignature(signature, witness.Key.Key, witness.Key.Id, out _))
+                        Checkpoint.VerifySignature(signature, witness.Key.Key, witness.Key.Id, out _) &&
+                        (Constraint is null || Constraint(signature.Algorithm, signature.KeyId, signature.SignedAt, witness.Key.Key)))
                     {
                         witnesses.  Add(witness.Witness);
                         witnessKeys.Add(witness.Key.Id);
@@ -365,7 +402,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (holders.Count < required || witnesses.Count < policy.RequiredWitnesses)
             {
-                ErrorResponse = "Historical checkpoint lacks the locally required RNO/witness quorum!";
+                QuorumNotReached  = true;
+                ErrorResponse     = "Historical checkpoint lacks the locally required RNO/witness quorum!";
                 return false;
             }
 

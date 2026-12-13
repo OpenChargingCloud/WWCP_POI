@@ -364,6 +364,62 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #endregion
 
 
+        #region HasContinuousAuthority(From, Through, out ErrorResponse)
+
+        /// <summary>
+        /// Whether the authorities of this context cover the given interval without a gap or an overlap (WWCP_POI.TS
+        /// assertContinuousAuthority), as a long-term evidence chain reviews them from its first checkpoint to now; a
+        /// single, locally pinned authority covers any interval.
+        /// </summary>
+        /// <param name="From">The start of the interval.</param>
+        /// <param name="Through">The end of the interval, not after EvaluatedAt.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        public Boolean HasContinuousAuthority(DateTimeOffset                    From,
+                                              DateTimeOffset                    Through,
+                                              [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            if (!IsActive(out ErrorResponse))
+                return false;
+
+            if (Through < From || Through > EvaluatedAt)
+            {
+                ErrorResponse = "Invalid authority review interval!";
+                return false;
+            }
+
+            if (authorities.IsEmpty)
+                return true;
+
+            var next = From;
+
+            foreach (var authority in authorities.Where (authority => authority.Until > From && authority.From <= Through).
+                                                  OrderBy(authority => authority.From))
+            {
+
+                if ((authority.From > From ? authority.From : From) != next)
+                {
+                    ErrorResponse = "Gap or overlap in historical authority!";
+                    return false;
+                }
+
+                next = authority.Until;
+
+            }
+
+            if (next <= Through)
+            {
+                ErrorResponse = "Incomplete historical authority!";
+                return false;
+            }
+
+            return true;
+
+        }
+
+        #endregion
+
+
         #region (static) TryGetOperatorContext(Current, Operator, At, out Context, out ErrorResponse)
 
         /// <summary>

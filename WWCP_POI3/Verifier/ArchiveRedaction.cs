@@ -53,6 +53,40 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
 
     /// <summary>
+    /// How many archived statement batches of one kind a segment supplies, how many were read, how many match the root of
+    /// a checkpoint given, how many of an authenticated one, and the checkpoints of the batches not given
+    /// (WWCP_POI.TS ArchiveVerificationCoverage).
+    /// </summary>
+    public sealed record ArchiveVerificationCoverage(Int32                   Supplied,
+                                                     Int32                   Parsed,
+                                                     Int32                   IntegrityVerified,
+                                                     Int32                   AuthorityVerified,
+                                                     ImmutableArray<String>  MissingCheckpointIds)
+    {
+
+        /// <summary>
+        /// Return the JSON representation of this coverage.
+        /// </summary>
+        public JObject ToJSON()
+
+            => new (new JProperty("supplied",              Supplied),
+                    new JProperty("parsed",                Parsed),
+                    new JProperty("integrityVerified",     IntegrityVerified),
+                    new JProperty("authorityVerified",     AuthorityVerified),
+                    new JProperty("missingCheckpointIds",  new JArray(MissingCheckpointIds)));
+
+    }
+
+    /// <summary>
+    /// What the checkpoints of a segment prove: the coverage of its archived price and status statements, and the commits,
+    /// its base included, no checkpoint proves.
+    /// </summary>
+    public sealed record ArchiveSegmentCoverage(ArchiveVerificationCoverage  PriceCoverage,
+                                                ArchiveVerificationCoverage  StatusCoverage,
+                                                ImmutableArray<String>       UncoveredCommitIds);
+
+
+    /// <summary>
     /// Cryptographically verifiable GDPR redaction and verification of <see cref="RoamingNetworkArchiveSegment"/> JSON
     /// documents (SPECIFICATION.md, sections 10.6, 10.7 point 1, and 12.7 point 1).
     /// </summary>
@@ -227,9 +261,26 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                         IReadOnlyList<RoamingNetworkCheckpoint>?          Checkpoints,
                                         [NotNullWhen(true)]  out VerifiedArchiveSegment?  Verified,
                                         [NotNullWhen(false)] out String?                  ErrorResponse)
+
+            => TryCheck(SegmentJSON, Checkpoints, false, out Verified, out _, out ErrorResponse);
+
+
+        /// <summary>
+        /// Verify the given archive segment as <see cref="TryVerify"/> does; against authenticated checkpoints, each of the
+        /// epoch of the segment, and the head of each checkpoint the one of the segment, the first one authenticating its
+        /// base directly where the segment begins with the head of an earlier checkpoint (WWCP_POI.TS checkSegment). The
+        /// coverage tells which commits and archived statements the checkpoints prove.
+        /// </summary>
+        internal static Boolean TryCheck(JObject                                           SegmentJSON,
+                                         IReadOnlyList<RoamingNetworkCheckpoint>?          Checkpoints,
+                                         Boolean                                           Authenticated,
+                                         [NotNullWhen(true)]  out VerifiedArchiveSegment?  Verified,
+                                         out ArchiveSegmentCoverage?                       Coverage,
+                                         [NotNullWhen(false)] out String?                  ErrorResponse)
         {
 
             Verified      = null;
+            Coverage      = null;
             ErrorResponse = null;
 
             if (SegmentJSON is null ||
@@ -318,6 +369,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 [baseCommit.Id.ToString()] = (baseCommit.Id.ToString(), baseCommit.ETags, baseCommit.Revision)
             };
 
+            var prevCommitId = baseCommit.Id.ToString();
+            var prevRevision = baseCommit.Revision;
+            var rnId         = baseCommit.RoamingNetworkId.ToString();
+
             for (var i = 0; i < commitsArr.Count; i++)
             {
                 if (commitsArr[i] is not JObject cObj)
@@ -327,6 +382,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
 
                 var expectedId = info.CommitIds[i].ToString();
+
+                if (Authenticated &&
+                    (cObj["epoch"] is JValue { Type: JTokenType.Integer } epochValue ? epochValue.Value<Int64>() : 1) != baseCommit.Epoch)
+                {
+                    ErrorResponse = "Archive commits must belong to the same epoch!";
+                    return false;
+                }
 
                 if (cObj["redacted"] is JObject redObj)
                 {
@@ -353,8 +415,29 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         return false;
                     }
 
+                    if (cObj["roamingNetworkId"]?.Type != JTokenType.String || cObj["roamingNetworkId"]!.Value<String>() != rnId)
+                    {
+                        ErrorResponse = "Redacted commit roamingNetworkId mismatch!";
+                        return false;
+                    }
+
+                    if ((UInt64) revVal.Value<Int64>() != prevRevision + 1)
+                    {
+                        ErrorResponse = $"Redacted commit '{cid}' revision mismatch!";
+                        return false;
+                    }
+
+                    if (cObj["parentIds"] is not JArray parentIdsArr ||
+                        !parentIdsArr.Any(parentId => parentId.Type == JTokenType.String && parentId.Value<String>() == prevCommitId))
+                    {
+                        ErrorResponse = $"Redacted commit '{cid}' parentIds do not reference previous commit!";
+                        return false;
+                    }
+
                     redactedCommitIds.Add(cid);
                     commitLeavesById[cid] = (cid, parsedETags, (UInt64) revVal.Value<Int64>());
+                    prevCommitId = cid;
+                    prevRevision = (UInt64) revVal.Value<Int64>();
                 }
                 else
                 {
@@ -367,7 +450,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         return false;
                     }
 
+                    if (parsedCommit.RoamingNetworkId.ToString() != rnId            ||
+                        parsedCommit.Revision                    != prevRevision + 1 ||
+                        !parsedCommit.ParentIds.Any(parentId => parentId.ToString() == prevCommitId))
+                    {
+                        ErrorResponse = $"Unredacted commit '{parsedCommit.Id}' violates segment chain invariants!";
+                        return false;
+                    }
+
                     commitLeavesById[expectedId] = (expectedId, parsedCommit.ETags, parsedCommit.Revision);
+                    prevCommitId = expectedId;
+                    prevRevision = parsedCommit.Revision;
                 }
             }
 
@@ -377,16 +470,49 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            if (prevRevision != info.ToRevision)
+            {
+                ErrorResponse = "Archive segment does not terminate at info.endId / info.toRevision!";
+                return false;
+            }
+
             // Redacted commits require checkpoint Merkle verification so their {commitId, eTags, revision} cannot be forged!
             var checkpointsList = Checkpoints ?? [];
             var verifiedCpIds   = ImmutableArray.CreateBuilder<String>();
             var provenCommits   = new HashSet<String>(StringComparer.Ordinal);
 
             String prevBoundaryId = info.RootId.ToString();
+            var    firstCheckpoint = true;
             foreach (var cp in checkpointsList.OrderBy(c => c.Sequence))
             {
                 var cpCommitId = cp.CommitId.ToString();
-                if (!commitLeavesById.ContainsKey(cpCommitId))
+                var hasHead    = commitLeavesById.TryGetValue(cpCommitId, out var head);
+                var isFirst    = firstCheckpoint;
+                firstCheckpoint = false;
+
+                if (Authenticated)
+                {
+
+                    if (!hasHead                                                               ||
+                        cp.RoamingNetworkId.ToString() != baseCommit.RoamingNetworkId.ToString() ||
+                        cp.Epoch                       != baseCommit.Epoch                       ||
+                        cp.Revision                    != head.Revision                          ||
+                        !cp.ETags.SequenceEqual(head.ETags))
+                    {
+                        ErrorResponse = "Authenticated checkpoint head does not match the archive segment!";
+                        return false;
+                    }
+
+                    // The signed head authenticates this base directly: its earlier Merkle tree is not rebuilt.
+                    if (isFirst && cpCommitId == info.RootId.ToString() && info.FromRevision > 0)
+                    {
+                        provenCommits.Add(cpCommitId);
+                        continue;
+                    }
+
+                }
+
+                if (!hasHead)
                     continue;
 
                 // Collect canonical commits of this checkpoint:
@@ -454,6 +580,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             var cpMap = checkpointsList.ToDictionary(c => c.Id.ToString(), StringComparer.Ordinal);
 
+            var missingPrice  = new List<String>();
+            var missingStatus = new List<String>();
+
             // Verify optional checkpointPriceStatements
             var priceCpCount = 0;
             if (SegmentJSON["checkpointPriceStatements"] is JToken cpsToken)
@@ -491,6 +620,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                             return false;
                         }
                     }
+                    else
+                        missingPrice.Add(cpId);
 
                     priceCpCount++;
                 }
@@ -533,6 +664,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                             return false;
                         }
                     }
+                    else
+                        missingStatus.Add(cpId);
 
                     statusCpCount++;
                 }
@@ -551,6 +684,22 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 priceCpCount,
                 statusCpCount
             );
+
+            ArchiveVerificationCoverage coverageOf(Int32 Supplied, List<String> Missing)
+                => new (Supplied,
+                        Supplied,
+                        Supplied - Missing.Count,
+                        Authenticated ? Supplied - Missing.Count : 0,
+                        [.. Missing.Distinct(StringComparer.Ordinal)]);
+
+            Coverage = new ArchiveSegmentCoverage(
+                coverageOf(priceCpCount,  missingPrice),
+                coverageOf(statusCpCount, missingStatus),
+                [.. new[] { info.RootId.ToString() }.Concat(info.CommitIds.Select(id => id.ToString())).
+                                                     Distinct(StringComparer.Ordinal).
+                                                     Where(id => !provenCommits.Contains(id))]
+            );
+
             ErrorResponse = null;
             return true;
 
