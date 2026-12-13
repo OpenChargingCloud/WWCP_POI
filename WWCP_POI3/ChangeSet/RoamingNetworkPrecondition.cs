@@ -41,6 +41,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #region Properties
 
+        /// <summary>
+        /// The ETag the entity must have: a json or a cbor ETag, as an entity has no effectiveTree ETag
+        /// (SPECIFICATION.md, section 8.3).
+        /// </summary>
+        public ETag ETag { get; init; } = ETag.Format != ETagFormat.EffectiveTree
+                                              ? ETag
+                                              : throw new ArgumentException(NoEffectiveTree, nameof(ETag));
+
+        /// <summary>
+        /// Why a precondition naming an effectiveTree ETag is refused.
+        /// </summary>
+        public const String NoEffectiveTree = "A precondition names no effectiveTree ETag: an entity has none!";
+
         #region (static) class PropertyKeys
 
         /// <summary>
@@ -120,7 +133,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                Precondition   = new RoamingNetworkPrecondition(entityType, entityId, ETag.ParseHex(eTagJSON));
+                var eTag = ETag.ParseHex(eTagJSON);
+
+                if (eTag.Format == ETagFormat.EffectiveTree)
+                {
+                    ErrorResponse = NoEffectiveTree;
+                    return false;
+                }
+
+                Precondition   = new RoamingNetworkPrecondition(entityType, entityId, eTag);
                 ErrorResponse  = null;
                 return true;
 

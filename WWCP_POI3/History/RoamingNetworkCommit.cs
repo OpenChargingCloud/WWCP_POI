@@ -230,7 +230,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 throw new ArgumentException("A commit has at most two parents.", nameof(ParentIds));
 
             if (ParentIds.Distinct().Count() != ParentIds.Length)
-                throw new ArgumentException("A commit must not name a parent twice.", nameof(ParentIds));
+                throw new ArgumentException("A commit must not name a parent twice.");
 
             if (ChangeSet is not null && ChangeSet.RoamingNetworkId != RoamingNetworkId)
                 throw new ArgumentException("The change set is for another roaming network.", nameof(ChangeSet));
@@ -694,6 +694,20 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     ErrorResponse = changeSet.IsMerge
                                         ? $"The change set '{changeSet.Id}' of the commit '{id}' is identified as the change set of a merge, which only a merge commit has!"
                                         : $"The change set '{changeSet.Id}' of the commit '{id}' has no changes: it would change nothing!";
+                    return false;
+                }
+
+                // Revision 0 for a genesis commit, and only for it (SPECIFICATION.md, section 5.1): refused when read,
+                // not only when applied.
+                if (commit.Revision == 0 && !commit.ParentIds.IsEmpty)
+                {
+                    ErrorResponse = $"The commit '{id}' of revision 0 has parents!";
+                    return false;
+                }
+
+                if (commit.Revision != 0 && commit.ParentIds.IsEmpty)
+                {
+                    ErrorResponse = "A genesis commit must have revision 0!";
                     return false;
                 }
 

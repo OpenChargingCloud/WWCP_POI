@@ -338,6 +338,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             Verification = null;
 
+            if (!HistoricalTrustContext.IsActive(Current, out ErrorResponse))
+                return false;
+
             var policy = Policy ?? new HistoricalPolicy();
 
             if (ChargingStarted > Current.EvaluatedAt || !SHA256Hex().IsMatch(StartDocumentSHA256))
@@ -519,6 +522,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (policy.RequirePublication && publication != "valid")
                 diagnostics.Add("Required price publication evidence is incomplete");
+
+            if (!HistoricalTrustContext.IsActive(Current, out ErrorResponse))
+                return false;
 
             Verification = new SessionPriceVerification(station,
                                                         "valid",

@@ -645,7 +645,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 var json = HasCBORBody(Request)
                                ? CBORJSON.ToJSON(CBORValue.Parse(body)) as JObject
-                               : POIJSON.Read(Encoding.UTF8.GetString(body)) as JObject;
+                               : POIJSON.Read(POIJSON.UTF8Text(body)) as JObject;
 
                 if (json is null)
                     return false;

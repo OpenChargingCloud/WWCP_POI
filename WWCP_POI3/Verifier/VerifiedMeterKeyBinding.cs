@@ -208,6 +208,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public const String ECDSAsecp256r1         = "ECDSA-secp256r1";
 
+        /// <summary>
+        /// The refusal of a declared algorithm that is not the one of the key.
+        /// </summary>
+        public const String AlgorithmMismatch      = "The declared measurement key algorithm does not match the key!";
+
         private static readonly ImmutableArray<String> COSEEncodings  = [ "COSE_Key", "CBOR", "base64" ];
         private static readonly ImmutableArray<String> SPKIEncodings  = [ "SubjectPublicKeyInfo", "DER", "base64" ];
 
@@ -635,6 +640,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
             {
                 Problem        = MeasurementKeyProblem.InvalidKey;
                 ErrorResponse  = $"Invalid measurement key: {e.Message}";
+                return false;
+            }
+
+            // A declared algorithm must be the one of the key, in the names of the specification (P12).
+            if (json.TryGetValue(MeasurementPublicKey.PropertyKeys.Algorithm, out var declaredAlgorithm) &&
+                (declaredAlgorithm.Type != JTokenType.String || declaredAlgorithm.Value<String>() != algorithmName))
+            {
+                Problem        = MeasurementKeyProblem.InvalidKey;
+                ErrorResponse  = AlgorithmMismatch;
                 return false;
             }
 
@@ -1228,6 +1242,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         ErrorResponse  = anchorError;
                         return false;
                     }
+
+                    // The external issuer bounds the chain on both sides, as the certificates of the chain do.
+                    var anchorNotBefore = new DateTimeOffset(DateTime.SpecifyKind(issuingAnchor.Cert.NotBefore, DateTimeKind.Utc));
+                    if (anchorNotBefore > maxNotBefore)
+                        maxNotBefore = anchorNotBefore;
 
                     var anchorNotAfter = new DateTimeOffset(DateTime.SpecifyKind(issuingAnchor.Cert.NotAfter, DateTimeKind.Utc));
                     if (anchorNotAfter < minNotAfter)

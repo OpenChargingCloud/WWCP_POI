@@ -703,7 +703,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.ChangeSets
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(() => POIJSON.Read(invalid),  Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("The encoded data was not valid for encoding utf-8"));
+                Assert.That(() => POIJSON.Read(invalid),  Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("Invalid UTF-8 in JSON document!"));
                 Assert.That(() => POIJSON.Read(bom),      Throws.InstanceOf<JsonReaderException>().With.Message.EqualTo("Invalid JSON at position 0: unexpected '\uFEFF'!"));
             }
 

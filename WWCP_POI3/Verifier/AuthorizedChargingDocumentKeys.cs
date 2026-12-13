@@ -101,6 +101,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             Keys = null;
 
+            if (!HistoricalTrustContext.IsActive(Current, out ErrorResponse))
+                return false;
+
             if (At > Current.EvaluatedAt)
             {
                 ErrorResponse = "Invalid charging-document evaluation time!";
@@ -143,6 +146,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 ErrorResponse = "The proven CPO supplies no valid keys authorized for charge transparency records!";
                 return false;
             }
+
+            if (!HistoricalTrustContext.IsActive(Current, out ErrorResponse))
+                return false;
 
             Keys = new AuthorizedChargingDocumentKeys(EVSEId,
                                                       VerifiedChargingStation.IdOf(station.ChargingStation),

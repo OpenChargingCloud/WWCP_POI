@@ -117,6 +117,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public static readonly TimeSpan OperationDeadline = TimeSpan.FromMinutes(1);
 
+        /// <summary>
+        /// Why a historical trust context is refused when it is used outside its operation deadline.
+        /// </summary>
+        public const String OutsideOperationDeadline = "Historical authorization is outside its operation deadline!";
+
+        private readonly Func<DateTimeOffset> clock;
+
         private readonly ImmutableArray<(RoamingNetworkTrustContext Context, DateTimeOffset From, DateTimeOffset Until)> authorities;
 
         #endregion
@@ -166,8 +173,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         private HistoricalTrustContext(RoamingNetworkTrustContext                                                         Reference,
                                        DateTimeOffset                                                                     EvaluatedAt,
+                                       Func<DateTimeOffset>                                                               Clock,
                                        IEnumerable<(RoamingNetworkTrustContext Context, DateTimeOffset From, DateTimeOffset Until)>?  Authorities   = null)
         {
+
+            this.clock                     = Clock;
 
             this.AuthorizedTrustAnchor     = Reference.AuthorizedTrustAnchor;
             this.RoamingNetworkId          = Reference.RoamingNetworkId;
@@ -187,7 +197,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #endregion
 
 
-        #region (static) TryCreate(TrustAnchor, Reference, TrustedIdentityKeyIds, out Context, out ErrorResponse, OtherIdentityKeys = null, Now = null)
+        #region (static) TryCreate(TrustAnchor, Reference, TrustedIdentityKeyIds, out Context, out ErrorResponse, OtherIdentityKeys = null, Now = null, Clock = null)
 
         /// <summary>
         /// Authorize historical checks of the fresh local decisions of an app: the given saved key statement of reference,
@@ -199,19 +209,23 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="Context">The historical trust context.</param>
         /// <param name="ErrorResponse">An optional error response.</param>
         /// <param name="OtherIdentityKeys">Other identity keys, e.g. those of the operator the statement was saved with.</param>
-        /// <param name="Now">The time of the check, now by default.</param>
+        /// <param name="Now">The time of the check, the one of the clock by default.</param>
+        /// <param name="Clock">The clock of the operation, which must stay within its deadline; the system clock by default.
+        /// Supply a controlled clock to replay a check.</param>
         public static Boolean TryCreate(RoamingNetworkTrustAnchor                          TrustAnchor,
                                         RoamingNetworkKeyStatement                         Reference,
                                         IEnumerable<String>                                TrustedIdentityKeyIds,
                                         [NotNullWhen(true)]  out HistoricalTrustContext?   Context,
                                         [NotNullWhen(false)] out String?                   ErrorResponse,
                                         IEnumerable<POIPublicKey>?                         OtherIdentityKeys   = null,
-                                        DateTimeOffset?                                    Now                 = null)
+                                        DateTimeOffset?                                    Now                 = null,
+                                        Func<DateTimeOffset>?                              Clock               = null)
         {
 
             Context = null;
 
-            var now = Now ?? Timestamp.Now;
+            var clock = Clock ?? (() => Timestamp.Now);
+            var now   = Now   ?? clock();
 
             if (Reference.SignedAt > now)
             {
@@ -222,14 +236,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!RoamingNetworkTrustContext.TryCreate(TrustAnchor, Reference, TrustedIdentityKeyIds, out var verified, out ErrorResponse, OtherIdentityKeys, Reference.SignedAt))
                 return false;
 
-            Context = new HistoricalTrustContext(verified, now);
+            Context = new HistoricalTrustContext(verified, now, clock);
             return true;
 
         }
 
         #endregion
 
-        #region (static) TryCreate(Reference, Authorities, Now, out Context, out ErrorResponse)
+        #region (static) TryCreate(Reference, Authorities, Now, out Context, out ErrorResponse, Clock = null)
 
         /// <summary>
         /// Authorize historical checks of the given timeline of authorities, each a trust context of a verified trust
@@ -241,11 +255,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="Now">The time of the check.</param>
         /// <param name="Context">The historical trust context.</param>
         /// <param name="ErrorResponse">An optional error response.</param>
+        /// <param name="Clock">The clock of the operation, which must stay within its deadline; the system clock by default.
+        /// Supply a controlled clock to replay a check.</param>
         public static Boolean TryCreate(RoamingNetworkTrustContext                                                         Reference,
                                         IEnumerable<(RoamingNetworkTrustContext Context, DateTimeOffset From, DateTimeOffset Until)>  Authorities,
                                         DateTimeOffset                                                                     Now,
                                         [NotNullWhen(true)]  out HistoricalTrustContext?                                   Context,
-                                        [NotNullWhen(false)] out String?                                                   ErrorResponse)
+                                        [NotNullWhen(false)] out String?                                                   ErrorResponse,
+                                        Func<DateTimeOffset>?                                                              Clock   = null)
         {
 
             Context = null;
@@ -261,7 +278,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            Context        = new HistoricalTrustContext(Reference, Now, authorities);
+            Context        = new HistoricalTrustContext(Reference, Now, Clock ?? (() => Timestamp.Now), authorities);
             ErrorResponse  = null;
             return true;
 
@@ -269,6 +286,51 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+
+        #region IsActive(out ErrorResponse)
+
+        /// <summary>
+        /// Whether the clock of the operation is still within its deadline: not before EvaluatedAt and before ValidUntil
+        /// (SPECIFICATION.md, section 13.2). Checked when an operation begins, whenever it asks for the authority of a time,
+        /// and before it gives its result.
+        /// </summary>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        public Boolean IsActive([NotNullWhen(false)] out String? ErrorResponse)
+        {
+
+            var at = clock();
+
+            ErrorResponse = at < EvaluatedAt || at >= ValidUntil
+                                ? OutsideOperationDeadline
+                                : null;
+
+            return ErrorResponse is null;
+
+        }
+
+        #endregion
+
+        #region (static) IsActive(Authority, out ErrorResponse)
+
+        /// <summary>
+        /// Whether the given authority may still be used: a historical trust context only within its operation deadline,
+        /// a trust context of now at any time.
+        /// </summary>
+        /// <param name="Authority">The current local authorization.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        public static Boolean IsActive(IRoamingNetworkTrustAuthority?    Authority,
+                                       [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            if (Authority is HistoricalTrustContext historical)
+                return historical.IsActive(out ErrorResponse);
+
+            ErrorResponse = null;
+            return true;
+
+        }
+
+        #endregion
 
         #region TryGetAuthorityAt(At, out Authority, out ErrorResponse)
 
@@ -279,7 +341,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         {
 
             Authority      = null;
-            ErrorResponse  = null;
+
+            if (!IsActive(out ErrorResponse))
+                return false;
 
             if (authorities.IsEmpty)
                 return true;
@@ -322,6 +386,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             Context = null;
 
+            if (!IsActive(Current, out ErrorResponse))
+                return false;
+
             if (Operator is not JObject operatorJSON ||
                 operatorJSON[RoamingNetworkOperator.PropertyKeys.KeyStatement] is not JObject statementJSON)
             {
@@ -361,6 +428,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 ErrorResponse = "Historical verification must not weaken the current local quorum!";
                 return false;
             }
+
+            if (!IsActive(Current, out ErrorResponse))
+                return false;
 
             Context = context;
             return true;

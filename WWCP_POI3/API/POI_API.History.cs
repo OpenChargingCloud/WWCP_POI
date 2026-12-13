@@ -535,7 +535,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                            ? HasCBORBody(Request)
                                  ? CBORJSON.ToJSON(CBORValue.Parse(body)) as JObject
                                  // signedAt is signed as the text it is.
-                                 : POIJSON.Read(Encoding.UTF8.GetString(body)) as JObject
+                                 : POIJSON.Read(POIJSON.UTF8Text(body)) as JObject
                            : null;
             }
             catch
@@ -639,7 +639,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (HasCBORBody(Request)
                     ? !RoamingNetworkChangeSet.TryParseCBOR(body,                          out changeSet, out changeSetError, ChangeSetLimits)
-                    : !RoamingNetworkChangeSet.TryParse    (Encoding.UTF8.GetString(body), out changeSet, out changeSetError, ChangeSetLimits))
+                    : !POIJSON.TryUTF8Text(body, out var text, out changeSetError) ||
+                      !RoamingNetworkChangeSet.TryParse    (text,                          out changeSet, out changeSetError, ChangeSetLimits))
             {
                 return ErrorResponse(Request, HTTPStatusCode.BadRequest, "Invalid change set: " + changeSetError);
             }

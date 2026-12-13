@@ -583,6 +583,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
             ErrorResponse = null;
             var policy = Policy ?? new CheckpointEvidencePolicy();
 
+            if (!HistoricalTrustContext.IsActive(Authority, out ErrorResponse))
+                return false;
+
             if (RoamingNetworkId != Authority.RoamingNetworkId.ToString())
             {
                 ErrorResponse = "Checkpoint evidence record belongs to a different roaming network!";
@@ -720,6 +723,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 ErrorResponse = $"Checkpoint evidence record is witnessed by {witnesses.Count} trusted witness(es), requiring {policy.RequiredWitnesses}!";
                 return false;
             }
+
+            if (!HistoricalTrustContext.IsActive(Authority, out ErrorResponse))
+                return false;
 
             Verified = new VerifiedCheckpointEvidenceRecord(
                 this,

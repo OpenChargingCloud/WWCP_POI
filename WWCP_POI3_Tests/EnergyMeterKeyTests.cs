@@ -168,8 +168,8 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                             Is.EqualTo(keys.Select(publicKey => publicKey.Id).Order(StringComparer.Ordinal)));
 
                 Assert.That(MeterOf(fromJSON).PublicKeys.Select(publicKey => publicKey.Algorithm),
-                            Is.EquivalentTo(new[] { "secp256r1", "secp192r1", "secp224k1", "brainpoolP256r1" }));
-                Assert.That(MeterOf(fromJSON).PublicKeys.Single(publicKey => publicKey.Algorithm == "secp256r1").CertificateChain.Length,
+                            Is.EquivalentTo(new[] { "ECDSA-secp256r1", "ECDSA-secp192r1", "ECDSA-secp224k1", "ECDSA-brainpoolP256r1" }));
+                Assert.That(MeterOf(fromJSON).PublicKeys.Single(publicKey => publicKey.Algorithm == "ECDSA-secp256r1").CertificateChain.Length,
                             Is.EqualTo(2));
 
                 Assert.That(keys[0].Id,                                                      Is.EqualTo(Convert.ToHexStringLower(SHA256.HashData(key))));

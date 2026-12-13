@@ -142,7 +142,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 json = Request.HTTPBody is { Length: > 0 } body
                            ? HasCBORBody(Request)
                                  ? CBORJSON.ToJSON(CBORValue.Parse(body)) as JObject
-                                 : POIJSON.Read(Encoding.UTF8.GetString(body)) as JObject
+                                 : POIJSON.Read(POIJSON.UTF8Text(body)) as JObject
                            : null;
             }
             catch

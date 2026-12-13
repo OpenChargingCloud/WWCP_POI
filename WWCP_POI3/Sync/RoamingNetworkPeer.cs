@@ -2029,9 +2029,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                             return;
                         }
 
+                        POIWebSocketMessage? received = null;
+
                         var parsed = result.MessageType == WebSocketMessageType.Binary
-                                         ? POIWebSocketMessage.TryParse(message.ToArray(),                          out var received, out _)
-                                         : POIWebSocketMessage.TryParse(Encoding.UTF8.GetString(message.ToArray()), out received,     out _);
+                                         ? POIWebSocketMessage.TryParse(message.ToArray(), out received, out _)
+                                         : POIJSON.TryUTF8Text(message.ToArray(), out var text, out _) &&
+                                           POIWebSocketMessage.TryParse(text, out received, out _);
 
                         if (!parsed)
                             continue;

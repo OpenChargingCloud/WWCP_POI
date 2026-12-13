@@ -185,6 +185,93 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
 
 
         [Test]
+        public void A_reservation_names_its_eMobilityProviderId_in_canonical_form()
+        {
+
+            var (privateKey, publicKey) = TestParties.Key(TestParties.Party(GEF));
+            var commitment              = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("salt-9921:DE-EMP-C123456")));
+
+            // Given as DE*EMP, written as DE-EMP.
+            var statement = RoamingNetworkStatusStatement.Create(privateKey,
+                                                                 publicKey.Id,
+                                                                 COSEAlgorithm.ES256,
+                                                                 RN,
+                                                                 nameof(EVSE),
+                                                                 E11Text,
+                                                                 "reserved",
+                                                                 0,
+                                                                 null,
+                                                                 Reservation: new POIStatusReservation("RES-2026-0042",
+                                                                                                       t0.AddMinutes(30),
+                                                                                                       EMobilityProvider_Id.Parse("DE*EMP"),
+                                                                                                       commitment),
+                                                                 SignedAt:    t0,
+                                                                 ValidFrom:   t0.AddSeconds(2),
+                                                                 ValidUntil:  t0.AddMinutes(30));
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(statement.ToJSON()["reservation"]!["eMobilityProviderId"]!.Value<String>(),  Is.EqualTo("DE-EMP"));
+                Assert.That(RoamingNetworkStatusStatement.TryParse(statement.ToJSON(), out _, out var parseError),  Is.True, parseError);
+
+                foreach (var notCanonical in new[] { "DE*EMP", "DEEMP" })
+                {
+
+                    var json = statement.ToJSON();
+                    json["reservation"]!["eMobilityProviderId"] = notCanonical;
+
+                    Assert.That(RoamingNetworkStatusStatement.TryParse(json, out var parsed, out var error),  Is.False, notCanonical);
+                    Assert.That(parsed,  Is.Null);
+                    Assert.That(error,   Does.Contain("The eMobilityProviderId of a status reservation must be a canonical e-mobility provider identification!"));
+
+                }
+
+            }
+
+        }
+
+
+        [Test]
+        public void A_verified_station_refuses_status_statements_further_apart_than_a_server_takes()
+        {
+
+            var history = NewAttestedHistory(Timestamp.Now, out var trustAnchor, out _, EnableStatusSigner: true);
+
+            Assert.That(history.TryGetChargingStationProof(S1, out var proof, out var proofErr), Is.True, proofErr);
+            Assert.That(VerifiedChargingStation.TryVerify(trustAnchor, proof!, out var verifiedStation, out var vsErr, EVSEId: E11Text, At: Timestamp.Now), Is.True, vsErr);
+
+            var (privateKey, publicKey) = TestParties.Key(TestParties.Party(GEF));
+
+            RoamingNetworkStatusStatement Statement(UInt64 Sequence, String? Previous, Int32 Minute)
+
+                => RoamingNetworkStatusStatement.Create(privateKey,
+                                                        publicKey.Id,
+                                                        COSEAlgorithm.ES256,
+                                                        RN,
+                                                        nameof(EVSE),
+                                                        E11Text,
+                                                        "available",
+                                                        Sequence,
+                                                        Previous,
+                                                        AdminStatus: "operational",
+                                                        SignedAt:    t0.AddMinutes(Minute),
+                                                        ValidFrom:   t0.AddMinutes(Minute));
+
+            var first   = Statement(0, null, 0);
+            var beyond  = Statement(RoamingNetworkHistory.MaxStatusStatementSequenceGap + 1, first.Digest, 1);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(verifiedStation!.TryVerifyStatusStatements([ first, beyond ], out var statuses, out var error),  Is.False);
+                Assert.That(statuses,  Is.Null);
+                Assert.That(error,     Is.EqualTo($"The status statement 1000001 of the EVSE '{E11Text}' lies more than 1000000 beyond the one before, 0!"));
+            }
+
+        }
+
+
+        [Test]
         public void Checkpoints_WitnessVerification_AndStorePersistence_ProveStatusStatements()
         {
 

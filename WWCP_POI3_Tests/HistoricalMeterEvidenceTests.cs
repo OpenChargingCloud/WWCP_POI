@@ -219,13 +219,13 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
             Assert.That(RoamingNetworkKeyStatement.TryParse((JObject) oldOperator["keyStatement"]!, out var oldStatement, out var error),  Is.True, error);
             Assert.That(oldStatement!.ValidUntil,  Is.LessThan(context.EvaluatedAt));
 
-            Assert.That(HistoricalTrustContext.TryCreate(anchor, oldStatement, anchor.Keys, out var permission, out error, Now: Now),  Is.True, error);
+            Assert.That(HistoricalTrustContext.TryCreate(anchor, oldStatement, anchor.Keys, out var permission, out error, Now: Now, Clock: () => Now),  Is.True, error);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(Verified(permission).Bindings,  Has.Length.EqualTo(2));
                 Assert.That(permission!.ValidUntil,         Is.EqualTo(Now.AddMinutes(1)));
-                Assert.That(HistoricalTrustContext.TryCreate(anchor, oldStatement, [], out _, out _, Now: Now),  Is.False);
+                Assert.That(HistoricalTrustContext.TryCreate(anchor, oldStatement, [], out _, out _, Now: Now, Clock: () => Now),  Is.False);
             }
 
         }

@@ -285,10 +285,71 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #endregion
 
 
+        #region (internal static) ExceedsIndentedSize(JSON, Limit)
+
+        /// <summary>
+        /// Whether the indented UTF-8 representation of the given JSON exceeds the given number of bytes
+        /// (SPECIFICATION.md, section 13.3): two spaces per level, a line feed after each opening bracket and member,
+        /// "name": value, as WWCP_POI.TS writes it. Counted without writing it, stopping at the first byte too many.
+        /// </summary>
+        /// <param name="JSON">The JSON to measure.</param>
+        /// <param name="Limit">The most bytes it may take.</param>
+        internal static Boolean ExceedsIndentedSize(JToken  JSON,
+                                                    Int64   Limit)
+        {
+
+            var remaining = Limit;
+
+            Boolean Fits(JToken Item, Int32 Indent)
+            {
+
+                if (Item is not JContainer container || Item is JProperty)
+                {
+                    remaining -= CanonicalJSON.ToUTF8Bytes(Item).Length;
+                    return remaining >= 0;
+                }
+
+                // The brackets or braces, then per member an optional comma, a line feed and the indentation of the child.
+                remaining -= 2;
+
+                var empty = true;
+
+                foreach (var child in container.Children())
+                {
+
+                    remaining -= (empty ? 1 : 2) + Indent + 2;
+                    empty      = false;
+
+                    var value  = child;
+
+                    if (child is JProperty property)
+                    {
+                        remaining -= CanonicalJSON.ToUTF8Bytes(new JValue(property.Name)).Length + 2;
+                        value      = property.Value;
+                    }
+
+                    if (remaining < 0 || !Fits(value, Indent + 2))
+                        return false;
+
+                }
+
+                if (!empty)
+                    remaining -= 1 + Indent;
+
+                return remaining >= 0;
+
+            }
+
+            return !Fits(JSON, 0);
+
+        }
+
+        #endregion
+
         #region (static) TryParse(JSON, out Transition, out ErrorResponse)
 
         /// <summary>
-        /// Try to read the given trust transition, naming nothing else, at most MaxSize as JSON.
+        /// Try to read the given trust transition, naming nothing else, at most MaxSize as indented JSON.
         /// </summary>
         public static Boolean TryParse(JToken?                                    JSON,
                                        [NotNullWhen(true)]  out TrustTransition?  Transition,
@@ -307,7 +368,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
 
             if (json["@context"]?.Type != JTokenType.String || json["@context"]!.Value<String>() != JSONLDContext ||
-                CanonicalJSON.ToUTF8Bytes(json).Length > MaxSize)
+                ExceedsIndentedSize(json, MaxSize))
             {
                 ErrorResponse = "Unsupported or excessive trust transition!";
                 return false;

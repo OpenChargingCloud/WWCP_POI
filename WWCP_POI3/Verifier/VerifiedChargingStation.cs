@@ -338,13 +338,24 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                // Of what is given, each statement directly after another one names its digest; gaps did not reach the caller.
+                // Of what is given, each statement directly after another one names its digest; gaps did not reach the caller,
+                // but none a server would not have taken (SPECIFICATION.md, sections 12.2 and 14.11).
                 for (var i = 1; i < ordered.Length; i++)
+                {
+
+                    if (ordered[i].Sequence - ordered[i - 1].Sequence > RoamingNetworkHistory.MaxPriceStatementSequenceGap)
+                    {
+                        ErrorResponse = $"The price statement {ordered[i].Sequence} of the {ordered[i].EntityType} '{ordered[i].EntityId}' lies more than {RoamingNetworkHistory.MaxPriceStatementSequenceGap} beyond the one before, {ordered[i - 1].Sequence}!";
+                        return false;
+                    }
+
                     if (ordered[i].Sequence == ordered[i - 1].Sequence + 1 && ordered[i].Previous != ordered[i - 1].Digest)
                     {
                         ErrorResponse = $"The price statement {ordered[i].Sequence} of the {ordered[i].EntityType} '{ordered[i].EntityId}' does not follow the one before!";
                         return false;
                     }
+
+                }
 
                 // The latest statement valid now: a later one replaces it from its validFrom on. Valid no longer than its key.
                 if (ordered.Reverse().FirstOrDefault(statement => statement.ValidFrom <= at) is RoamingNetworkPriceStatement valid &&
@@ -451,9 +462,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 for (var i = 1; i < ordered.Length; i++)
                 {
+
+                    // No gap a server would not have taken (SPECIFICATION.md, section 12.6), before the chain is followed.
+                    if (ordered[i].Sequence - ordered[i - 1].Sequence > RoamingNetworkHistory.MaxStatusStatementSequenceGap)
+                    {
+                        ErrorResponse = $"The status statement {ordered[i].Sequence} of the {ordered[i].EntityType} '{ordered[i].EntityId}' lies more than {RoamingNetworkHistory.MaxStatusStatementSequenceGap} beyond the one before, {ordered[i - 1].Sequence}!";
+                        return false;
+                    }
+
                     if (!ordered[i].Follows(ordered[i - 1]))
                     {
-                        ErrorResponse = $"The status statement {ordered[i].Sequence} of the {ordered[i].EntityType} '{ordered[i].EntityId}' does not follow statement {ordered[i - 1].Sequence}!";
+                        ErrorResponse = $"The status statement {ordered[i].Sequence} of the {ordered[i].EntityType} '{ordered[i].EntityId}' does not follow the one before!";
                         return false;
                     }
 

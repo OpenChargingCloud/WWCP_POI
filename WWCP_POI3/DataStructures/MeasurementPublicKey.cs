@@ -89,6 +89,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             /// </summary>
             public const String  CertificateChain   = "certificateChain";
 
+            /// <summary>
+            /// The optional property of its algorithm, which a verifier compares with the one of its key.
+            /// </summary>
+            public const String  Algorithm          = "algorithm";
+
         }
 
         #endregion
@@ -105,8 +110,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public ImmutableArray<Byte>                 Key                 { get; }
 
         /// <summary>
-        /// The algorithm of the key, for people: the name of its curve, e.g. "secp256r1" or "brainpoolP256r1",
-        /// "Ed25519", "Ed448" or "RSA", else the object identifier of its algorithm.
+        /// The algorithm of the key, in the names of the specification: "ECDSA-" and the name of its curve,
+        /// e.g. "ECDSA-secp256r1" or "ECDSA-brainpoolP256r1", "EdDSA-Ed25519", "EdDSA-Ed448" or "RSA",
+        /// else the object identifier of its algorithm.
         /// </summary>
         public String                               Algorithm           { get; }
 
@@ -252,17 +258,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (oid == X9ObjectIdentifiers.IdECPublicKey.Id &&
                 AlgorithmIdentifier.Parameters is DerObjectIdentifier curve)
             {
-                // The names of SEC 2 and of the Brainpool curves, as meters and transparency software name them,
-                // e.g. secp256r1 rather than prime256v1.
-                return SecNamedCurves.      GetName(curve) ??
-                       TeleTrusTNamedCurves.GetName(curve) ??
-                       ECNamedCurveTable.   GetName(curve) ??
-                       curve.Id;
+                // "ECDSA-" and the names of SEC 2 and of the Brainpool curves, as the specification names them,
+                // e.g. ECDSA-secp256r1 rather than prime256v1.
+                return "ECDSA-" + (SecNamedCurves.      GetName(curve) ??
+                                   TeleTrusTNamedCurves.GetName(curve) ??
+                                   ECNamedCurveTable.   GetName(curve) ??
+                                   curve.Id);
             }
 
             return oid switch {
-                       "1.3.101.112"           => "Ed25519",
-                       "1.3.101.113"           => "Ed448",
+                       "1.3.101.112"           => "EdDSA-Ed25519",
+                       "1.3.101.113"           => "EdDSA-Ed448",
                        "1.2.840.113549.1.1.1"  => "RSA",
                        _                       => oid
                    };

@@ -272,6 +272,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                  IEnumerable<String>?                                   AcceptedCertificateAlgorithms = null)
         {
 
+            Verification = null;
+
+            if (!HistoricalTrustContext.IsActive(Current, out ErrorResponse))
+                return false;
+
             (Verification, ErrorResponse) = Verify(Current,
                                                    EVSEId,
                                                    MeterSerialNumber,
@@ -286,7 +291,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                    RequireCertificateChain,
                                                    AcceptedCertificateAlgorithms);
 
-            return Verification is not null;
+            if (Verification is null)
+                return false;
+
+            if (!HistoricalTrustContext.IsActive(Current, out ErrorResponse))
+            {
+                Verification = null;
+                return false;
+            }
+
+            return true;
 
         }
 

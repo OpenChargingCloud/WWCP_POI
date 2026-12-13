@@ -100,10 +100,12 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
         /// recovery hands the operator over to Alpha and Gamma, whose new identity keys are ML-DSA-65 ones, or Ed25519
         /// ones when asked, and whose new signing keys are ML-DSA-65 ones. The anchor checkpoint is signed by both holders
         /// of the operator, or by Alpha alone. Gamma may hold a second, Ed25519 identity key certifying its signing key.
+        /// The operator after the recovery may be changed further.
         /// </summary>
-        private static Scenario NewScenario(Boolean  AnchorSignedByBothHolders        = true,
-                                            Boolean  NewIdentityKeysInEd25519         = false,
-                                            Boolean  GammaCertifiesWithAnEd25519Key   = false)
+        private static Scenario NewScenario(Boolean           AnchorSignedByBothHolders        = true,
+                                            Boolean           NewIdentityKeysInEd25519         = false,
+                                            Boolean           GammaCertifiesWithAnEd25519Key   = false,
+                                            Action<JObject>?  ChangeRecoveryOperator           = null)
         {
 
             var (alphaIdPriv, alphaIdPub) = EdKey(0x51, Holder: "Alpha");
@@ -198,6 +200,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
             recOpJson["identityKeys"]           = new JArray(newOrderedIds.Select(k => k.ToJSON(Embedded: true)));
             recOpJson["keyStatement"]           = newKs.ToJSON(Embedded: true);
             recOpJson["signingKeyCertificates"] = new JArray(newCerts.Select(c => c.ToJSON(Embedded: true)));
+            ChangeRecoveryOperator?.Invoke(recOpJson);
             Assert.That(RoamingNetwork.TryParse(recNetJson, out var recNetwork, out var recNetErr), Is.True, recNetErr);
 
             return new Scenario(
@@ -450,6 +453,32 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
                 Assert.That(error,     Is.EqualTo("Epoch recovery requires both anchorVersion and recoveryVersion!"));
                 Assert.That(recovery.TryVerify(scenario.Anchor, scenario.AnchorCheckpoint, Policy(scenario), out _, out error, AnchorVersionJSON: scenario.AnchorNetwork.ToJSON()),  Is.False);
                 Assert.That(error,     Is.EqualTo("Epoch recovery requires both anchorVersion and recoveryVersion!"));
+            }
+
+        }
+
+        [Test]
+        public void A_recovery_changing_more_of_the_operator_than_its_keys_is_refused()
+        {
+
+            // Rotated: the identity keys, the key statement and the signing key certificates of the operator.
+            var rotated  = NewScenario();
+
+            // Changed besides: the homepage of the operator.
+            var changed  = NewScenario(ChangeRecoveryOperator: networkOperator => networkOperator["homepage"] = "https://another.example.org");
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(Verify(Recovery(rotated, [ "Ed25519", "ML-DSA-65" ], [ rotated.Alpha ], [ rotated.Witness1, rotated.Witness2 ]),
+                                   rotated, Policy(rotated), out var verified, out var rotatedError),  Is.True, rotatedError);
+                Assert.That(verified,  Is.Not.Null);
+
+                Assert.That(Verify(Recovery(changed, [ "Ed25519", "ML-DSA-65" ], [ changed.Alpha ], [ changed.Witness1, changed.Witness2 ]),
+                                   changed, Policy(changed), out var refused, out var error),  Is.False);
+                Assert.That(refused,   Is.Null);
+                Assert.That(error,     Is.EqualTo("RecoveryVersion alters non-operator network infrastructure relative to AnchorVersion!"));
+
             }
 
         }

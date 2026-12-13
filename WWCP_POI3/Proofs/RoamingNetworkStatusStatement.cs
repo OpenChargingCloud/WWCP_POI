@@ -202,7 +202,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     if (providerToken.Type != JTokenType.String ||
                         providerToken.Value<String>() is not String providerText ||
                         !EMobilityProvider_Id.TryParse(providerText, out var parsedProvider) ||
-                        parsedProvider.ToString() != providerText)
+                        // Written as DE-EMP (SPECIFICATION.md, section 12.6): DE*EMP and DEEMP name the same provider, but not
+                        // in the form signed.
+                        parsedProvider.ToString(EMobilityProviderIdFormats.ISO_HYPHEN) != providerText)
                     {
                         ErrorResponse = "The eMobilityProviderId of a status reservation must be a canonical e-mobility provider identification!";
                         return false;
@@ -261,7 +263,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 json.Add(PropertyKeys.ExpiresAt, ExpiresAt.Value.ToISO8601());
 
             if (EMobilityProviderId.HasValue)
-                json.Add(PropertyKeys.EMobilityProviderId, EMobilityProviderId.Value.ToString());
+                json.Add(PropertyKeys.EMobilityProviderId, EMobilityProviderId.Value.ToString(EMobilityProviderIdFormats.ISO_HYPHEN));
 
             if (HolderCommitment is not null)
                 json.Add(PropertyKeys.HolderCommitment, HolderCommitment);

@@ -533,6 +533,44 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
 
         #endregion
 
+        #region A_verified_station_refuses_price_statements_further_apart_than_a_server_takes()
+
+        /// <summary>
+        /// Of the price statements given with a station proof, none lies further beyond the one before than a server would
+        /// have taken it (SPECIFICATION.md, sections 12.2 and 14.11): the statements in between may be missing, not more.
+        /// </summary>
+        [Test]
+        public void A_verified_station_refuses_price_statements_further_apart_than_a_server_takes()
+        {
+
+            var now      = Timestamp.Now;
+            var history  = Attested(now, out _);
+
+            Assert.That(history.TryGetChargingStationProof(S1, out var proof, out var proofError),  Is.True, proofError);
+            Assert.That(VerifiedChargingStation.TryVerify(history.Head.RoamingNetwork.TrustAnchor(), proof!, out var station, out var verifyError, ChargingStationId: S1.ToString(), At: now),  Is.True, verifyError);
+
+            var signer    = Signer(GEF);
+            var t         = now.AddMinutes(-10);
+            var first     = signer.StatePrices(RN, EVSEType, E12, Prices(0.29m), 0,                                                     null,         t);
+            var atTheGap  = signer.StatePrices(RN, EVSEType, E12, Prices(0.31m), RoamingNetworkHistory.MaxPriceStatementSequenceGap,     first.Digest, t.AddMinutes(1));
+            var beyond    = signer.StatePrices(RN, EVSEType, E12, Prices(0.33m), RoamingNetworkHistory.MaxPriceStatementSequenceGap + 1, first.Digest, t.AddMinutes(1));
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(station!.TryGetCurrentPrices([ first, atTheGap ], out var prices, out var pricesError),  Is.True, pricesError);
+                Assert.That(prices![$"{EVSEType}:{E12}"].Statement.Digest,  Is.EqualTo(atTheGap.Digest));
+
+                Assert.That(station.TryGetCurrentPrices([ first, beyond ], out var refused, out var error),  Is.False);
+                Assert.That(refused,  Is.Null);
+                Assert.That(error,    Is.EqualTo($"The price statement 1000001 of the EVSE '{E12}' lies more than 1000000 beyond the one before, 0!"));
+
+            }
+
+        }
+
+        #endregion
+
         #region Price_statements_of_other_servers_are_checked_and_follow_the_one_before()
 
         [Test]

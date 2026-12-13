@@ -518,6 +518,59 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         }
 
+        #region An_external_issuer_bounds_the_validity_of_a_chain_on_both_sides()
+
+        /// <summary>
+        /// The external issuer a caller trusts bounds the certificate validity of a meter key as the certificates of its chain
+        /// do: the later notBefore and the earlier notAfter of all of them, the issuer's included.
+        /// </summary>
+        [Test]
+        public void An_external_issuer_bounds_the_validity_of_a_chain_on_both_sides()
+        {
+
+            using var caKey      = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+            var caReq            = new CertificateRequest("CN=PTB Metrology Root CA", caKey, HashAlgorithmName.SHA384);
+            caReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            caReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+            using var caCert     = caReq.CreateSelfSigned(GeneratedAt.AddDays(-10), GeneratedAt.AddDays(30));
+
+            // The same root, of the same key, issued again later and ending earlier: the issuer the caller trusts.
+            var reissuedNotBefore  = DateTimeOffset.FromUnixTimeSeconds(GeneratedAt.AddMinutes(-30).ToUnixTimeSeconds());
+            var reissuedNotAfter   = DateTimeOffset.FromUnixTimeSeconds(GeneratedAt.AddDays(20).ToUnixTimeSeconds());
+            using var reissued     = caReq.CreateSelfSigned(reissuedNotBefore, reissuedNotAfter);
+
+            var leafNotBefore    = DateTimeOffset.FromUnixTimeSeconds(GeneratedAt.AddHours(-1).ToUnixTimeSeconds());
+            var leafNotAfter     = DateTimeOffset.FromUnixTimeSeconds(GeneratedAt.AddDays(25).ToUnixTimeSeconds());
+            using var leafKey    = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var leafReq          = new CertificateRequest("CN=CHARGY-POI-METER-001", leafKey, HashAlgorithmName.SHA256);
+            leafReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+            leafReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            using var leafCert   = leafReq.Create(caCert, leafNotBefore, leafNotAfter, [ 0x01, 0x02, 0x03, 0x05 ]);
+
+            var leafSPKI         = leafCert.PublicKey.ExportSubjectPublicKeyInfo();
+
+            var changed = (JObject) raw["poiEvidence"]!["chargingStationProof"]!.DeepClone();
+            var meter   = (JObject) changed["roamingNetwork"]!["chargingStationOperators"]![0]!["chargingPools"]![0]!["chargingStations"]!["@leaves"]![0]!["@entity"]!["EVSEs"]![0]!["energyMeter"]!;
+            meter["publicKeys"] = new JArray(new JObject(new JProperty("@id",              Convert.ToHexStringLower(SHA256.HashData(leafSPKI))),
+                                                         new JProperty("key",              Convert.ToBase64String(leafSPKI)),
+                                                         new JProperty("certificateChain", new JArray(Convert.ToBase64String(leafCert.RawData)))));
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(VerifiedMeterKeyBinding.TryVerify(context, Reattest(changed), EVSEId, Serial, MeasurementKeyFormat.SPKIDER, out var binding, out _, out var error,
+                                                              TrustedCertificates: [ Convert.ToBase64String(reissued.RawData) ]),  Is.True, error);
+
+                Assert.That(binding!.CertificateTrust,          Is.EqualTo(VerifiedMeterKeyBinding.CAAnchoredCertificateTrust));
+                Assert.That(binding.Key.CertificateNotBefore,   Is.EqualTo(reissuedNotBefore), "the issuer's, later than the leaf's");
+                Assert.That(binding.Key.CertificateNotAfter,    Is.EqualTo(reissuedNotAfter),  "the issuer's, earlier than the leaf's");
+
+            }
+
+        }
+
+        #endregion
+
         private static RoamingNetworkProof Reattest(JObject ChangedProof)
         {
 

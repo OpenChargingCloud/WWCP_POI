@@ -83,7 +83,7 @@ price the statement sets for it.
 ```
 The app, at DE*GEF*E1*1: Quality Assurance of Open Charging Cloud, revision 15
 DE*GEF*S1: GraphDefined Charging Stations GD-DC300
-DE*GEF*M1*1, the energy meter of DE*GEF*E1*1: Kernberg DC Metering KDM-500, serial DCM-2026-001-1, OCMF, secp256r1 key 0cc14973…
+DE*GEF*M1*1, the energy meter of DE*GEF*E1*1: Kernberg DC Metering KDM-500, serial DCM-2026-001-1, OCMF, ECDSA-secp256r1 key 0cc14973…
 DE*GEF*E1*1, 150 kW: DE*GEF*T_DC 0.69 €/kWh, by the price statement 0.65 €/kWh
 Kept: driver/evidence-DE_GEF_E1_1.json, 37 KiB
 ```
@@ -181,7 +181,7 @@ Revision 15, the version of the station proof: in checkpoint 4, witnessed
 The price statement, sequence 2: after checkpoint 4, before checkpoint 5, witnessed
 
 DE*GEF*S1: GraphDefined Charging Stations GD-DC300
-DE*GEF*M1*1, the energy meter of DE*GEF*E1*1: Kernberg DC Metering KDM-500, serial DCM-2026-001-1, OCMF, secp256r1 key 0cc14973…
+DE*GEF*M1*1, the energy meter of DE*GEF*E1*1: Kernberg DC Metering KDM-500, serial DCM-2026-001-1, OCMF, ECDSA-secp256r1 key 0cc14973…
 DE*GEF*E1*1, 150 kW: DE*GEF*T_DC 0.69 €/kWh, by the price statement 0.65 €/kWh
 ```
 

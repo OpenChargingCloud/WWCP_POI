@@ -619,8 +619,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                var strippedAnchor   = StripOperatorAndRootLastChange(AnchorVersionJSON);
-                var strippedRecovery = StripOperatorAndRootLastChange(RecoveryVersionJSON);
+                var strippedAnchor   = StripRotatedOperatorFieldsAndRootLastChange(AnchorVersionJSON);
+                var strippedRecovery = StripRotatedOperatorFieldsAndRootLastChange(RecoveryVersionJSON);
 
                 if (CanonicalJSON.Serialize(strippedAnchor) != CanonicalJSON.Serialize(strippedRecovery))
                 {
@@ -833,14 +833,25 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         }
 
-        private static JObject StripOperatorAndRootLastChange(JObject NetworkJSON)
+        private static JObject StripRotatedOperatorFieldsAndRootLastChange(JObject NetworkJSON)
         {
             var copy = (JObject) NetworkJSON.DeepClone();
             copy.Remove("@context");
             copy.Remove("eTags");
             copy.Remove("revision");
             copy.Remove("lastChange");
-            copy.Remove("operator");
+
+            // Of the operator only what a recovery rotates (SPECIFICATION.md, section 14.14, rule 3): its name, its
+            // creation and all else it names stay as they were.
+            if (copy["operator"] is JObject networkOperator)
+            {
+                networkOperator.Remove("identityKeys");
+                networkOperator.Remove("keyStatement");
+                networkOperator.Remove("signingKeyCertificates");
+                networkOperator.Remove("minConsensus");
+                networkOperator.Remove("lastChange");
+            }
+
             return copy;
         }
 

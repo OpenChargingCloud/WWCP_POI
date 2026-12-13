@@ -416,14 +416,14 @@ QA is checked: revision 9, commit 6b4309ffd15468b8cb160bdaa7293e03475e1e281d35ed
 DE*GEF*P1  Jena Paradies
   DE*GEF*S1  300 kW  GraphDefined GD-DC300  (templates DE*GEF*ST_DC)
     DE*GEF*E1*1  DC 150 kW  IEC_62196_T2_COMBO CABLE  (templates DE*GEF*ET_DC)
-      DE*GEF*M1*1  KERNBERG KDM-500, serial DCM-2026-001-1, OCMF, secp256r1 key 0cc14973…  (templates DE*GEF*EMT_DC)
+      DE*GEF*M1*1  KERNBERG KDM-500, serial DCM-2026-001-1, OCMF, ECDSA-secp256r1 key 0cc14973…  (templates DE*GEF*EMT_DC)
     DE*GEF*E1*2  DC 150 kW  IEC_62196_T2_COMBO CABLE  (templates DE*GEF*ET_DC)
-      DE*GEF*M1*2  KERNBERG KDM-500, serial DCM-2026-001-2, OCMF, secp256r1 key 4a134d5c…  (templates DE*GEF*EMT_DC)
+      DE*GEF*M1*2  KERNBERG KDM-500, serial DCM-2026-001-2, OCMF, ECDSA-secp256r1 key 4a134d5c…  (templates DE*GEF*EMT_DC)
   DE*GEF*S2  44 kW  GraphDefined GD-AC44  (templates DE*GEF*ST_AC)
     DE*GEF*E2*1  AC_ThreePhases 22 kW  IEC_62196_T2 SOCKET  (templates DE*GEF*ET_AC)
-      DE*GEF*M2*1  SAALE SM-3, serial ACM-2026-002-1, OCMF, secp256r1 key 860bdc5a…  (templates DE*GEF*EMT_AC)
+      DE*GEF*M2*1  SAALE SM-3, serial ACM-2026-002-1, OCMF, ECDSA-secp256r1 key 860bdc5a…  (templates DE*GEF*EMT_AC)
     DE*GEF*E2*2  AC_ThreePhases 22 kW  IEC_62196_T2 SOCKET  (templates DE*GEF*ET_AC)
-      DE*GEF*M2*2  SAALE SM-3, serial ACM-2026-002-2, OCMF, secp256r1 key 801812ee…  (templates DE*GEF*EMT_AC)
+      DE*GEF*M2*2  SAALE SM-3, serial ACM-2026-002-2, OCMF, ECDSA-secp256r1 key 801812ee…  (templates DE*GEF*EMT_AC)
 DE*GEF*P2  Jena Nord
   DE*GEF*S3  300 kW  GraphDefined GD-DC300  (templates DE*GEF*ST_DC)
     …

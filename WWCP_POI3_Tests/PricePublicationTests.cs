@@ -55,7 +55,9 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
             var bootstrap  = (JObject) raw["session"]!["poiEvidence"]!["bootstrap"]!;
             var anchor     = TSVectors.TrustAnchorOf(bootstrap);
 
-            Assert.That(HistoricalTrustContext.TryCreate(anchor, TSVectors.KeyStatementOf(bootstrap), anchor.Keys, out var context, out var error, Now: DateTimeOffset.Parse(raw["now"]!.Value<String>()!)),  Is.True, error);
+            var now = DateTimeOffset.Parse(raw["now"]!.Value<String>()!);
+
+            Assert.That(HistoricalTrustContext.TryCreate(anchor, TSVectors.KeyStatementOf(bootstrap), anchor.Keys, out var context, out var error, Now: now, Clock: () => now),  Is.True, error);
 
             return new Example(raw,
                                context!,

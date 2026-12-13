@@ -67,7 +67,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
             var anchor     = TSVectors.TrustAnchorOf(bootstrap);
             var statement  = TSVectors.KeyStatementOf(bootstrap);
 
-            Assert.That(HistoricalTrustContext.TryCreate(anchor, statement, anchor.Keys, out var context, out var error, Now: Now),  Is.True, error);
+            Assert.That(HistoricalTrustContext.TryCreate(anchor, statement, anchor.Keys, out var context, out var error, Now: Now, Clock: () => Now),  Is.True, error);
 
             return new Example(context!,
                                (JObject) poi["priceEvidence"]!,
@@ -216,7 +216,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
             {
                 Assert.That(evidence!.TryVerify(example.Context, "FOREIGN", Serial, Started, example.StartDocumentSHA256, out _, out _),  Is.False);
                 Assert.That(Verify(example, Policy: new HistoricalPolicy(Revocations: [ new KeyRevocation(keyId, DateTimeOffset.UnixEpoch) ])).Signatures,  Is.EqualTo("invalid"));
-                Assert.That(HistoricalTrustContext.TryCreate(example.Anchor, example.Statement, [], out _, out _, Now: Now),  Is.False);
+                Assert.That(HistoricalTrustContext.TryCreate(example.Anchor, example.Statement, [], out _, out _, Now: Now, Clock: () => Now),  Is.False);
             }
 
         }

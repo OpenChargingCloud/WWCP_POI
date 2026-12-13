@@ -288,6 +288,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             Verified = null;
 
+            if (!HistoricalTrustContext.IsActive(Current, out ErrorResponse))
+                return false;
+
             var policy = Policy ?? new HistoricalPolicy();
 
             if (Checkpoint.RoamingNetworkId != Current.RoamingNetworkId || Checkpoint.CreatedAt > Current.EvaluatedAt)
@@ -365,6 +368,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 ErrorResponse = "Historical checkpoint lacks the locally required RNO/witness quorum!";
                 return false;
             }
+
+            if (!HistoricalTrustContext.IsActive(Current, out ErrorResponse))
+                return false;
 
             Verified       = new AuthorizedCheckpoint(Checkpoint, [.. holders], [.. witnesses]);
             ErrorResponse  = null;

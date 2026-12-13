@@ -234,6 +234,63 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region UTF8Text            (UTF8)
+
+        /// <summary>
+        /// Why a JSON document of bytes that are no valid UTF-8 is refused.
+        /// </summary>
+        public const String InvalidUTF8 = "Invalid UTF-8 in JSON document!";
+
+        private static readonly UTF8Encoding strictUTF8 = new (encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+        /// <summary>
+        /// The text of the given UTF-8 bytes of a JSON document, e.g. of a request body (SPECIFICATION.md, section 1):
+        /// bytes that are no valid UTF-8 are refused, not read as U+FFFD, so that no two documents read as one text.
+        /// </summary>
+        /// <param name="UTF8">The UTF-8 bytes of a JSON document.</param>
+        /// <exception cref="FormatException">When the bytes are no valid UTF-8.</exception>
+        public static String UTF8Text(ReadOnlySpan<Byte> UTF8)
+        {
+            try
+            {
+                return strictUTF8.GetString(UTF8);
+            }
+            catch (DecoderFallbackException e)
+            {
+                throw new FormatException(InvalidUTF8, e);
+            }
+        }
+
+        #endregion
+
+        #region TryUTF8Text         (UTF8, out Text, out ErrorResponse)
+
+        /// <summary>
+        /// The text of the given UTF-8 bytes of a JSON document, as UTF8Text gives it, or InvalidUTF8.
+        /// </summary>
+        /// <param name="UTF8">The UTF-8 bytes of a JSON document.</param>
+        /// <param name="Text">The text.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        public static Boolean TryUTF8Text(ReadOnlySpan<Byte>                UTF8,
+                                          [NotNullWhen(true)]  out String?  Text,
+                                          [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+            try
+            {
+                Text           = strictUTF8.GetString(UTF8);
+                ErrorResponse  = null;
+                return true;
+            }
+            catch (DecoderFallbackException)
+            {
+                Text           = null;
+                ErrorResponse  = InvalidUTF8;
+                return false;
+            }
+        }
+
+        #endregion
+
         #region Read                (Stream, MaxDepth = 256)
 
         /// <summary>
@@ -390,8 +447,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
             catch (DecoderFallbackException e)
             {
-                // In the words of the TextDecoder of Node.js, which parseJSONBytes() decodes with.
-                throw new JsonReaderException("The encoded data was not valid for encoding utf-8", e);
+                // As the bytes of a request body (UTF8Text), and in the words of parseJSONBytes() of WWCP_POI.TS.
+                throw new JsonReaderException(InvalidUTF8, e);
             }
 
         }

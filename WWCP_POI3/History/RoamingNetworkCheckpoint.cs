@@ -337,7 +337,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 throw new ArgumentException($"The root of the commits must be {digestLength} lowercase hexadecimal digits, a digest of the identification hash.", nameof(CommitsRoot));
 
             if (CommitsSize == 0)
-                throw new ArgumentException("A checkpoint has at least its own commit.", nameof(CommitsSize));
+                throw new ArgumentException("A checkpoint has at least its own commit.");
 
             if ((PriceStatementsRoot is null) != (PriceStatementsSize == 0))
                 throw new ArgumentException("A checkpoint names price statements by their root and their number, or none.", nameof(PriceStatementsRoot));
