@@ -174,7 +174,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
             var der     = SPKI(OID, raw);
             var other   = OID == "1.3.6.1.5.5.7.6.39" ? "1.3.6.1.5.5.7.6.48" : "1.3.6.1.5.5.7.6.39";
 
-            var refused = new (String What, Byte[] DER, String? Words)[] {
+            var refused = new List<(String What, Byte[] DER, String? Words)> {
                 ("unused bits",                 SPKI(OID, raw, PadBits: 1),                                 null),
                 ("NULL parameters",             SPKI(OID, raw, DerNull.Instance),                           "Composite SPKI requires DER, absent parameters and zero unused bits"),
                 ("a byte after it",             [ .. der, 0x00 ],                                           null),
@@ -182,10 +182,15 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                 ("only the ML-DSA key",         SPKI(OID, first),                                           "Invalid composite public key length"),
                 ("a byte less",                 SPKI(OID, raw[1..]),                                        "Invalid composite public key length"),
                 ("an empty ML-DSA key",         SPKI(OID, [ .. new Byte[first.Length], .. second ]),        "Empty ML-DSA component"),
-                ("the components swapped",      SPKI(OID, [ .. second, .. first ]),                         null),
                 ("a traditional key of zeros",  SPKI(OID, [ .. first, .. new Byte[second.Length] ]),        $"Invalid {Curve} component"),
                 ("a traditional key of 0xFF",   SPKI(OID, [ .. first, .. Enumerable.Repeat((Byte) 0xFF, second.Length) ]), $"Invalid {Curve} component")
             };
+
+            // Swapped components are refused only where the tail of the ML-DSA key can not be a traditional key: an
+            // uncompressed P-384 point starts with 0x04 and lies on the curve. The tail of a random ML-DSA key is a valid
+            // Ed25519 or Ed448 point about every second time, and any bytes are an ML-DSA key: a swap is not seen there.
+            if (Curve == "P384")
+                refused.Add(("the components swapped", SPKI(OID, [ .. second, .. first ]), null));
 
             using (Assert.EnterMultipleScope())
             {
