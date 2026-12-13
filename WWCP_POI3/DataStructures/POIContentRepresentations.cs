@@ -367,13 +367,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private static Representation Of(ChargingPool  ChargingPool,
                                          ETagFormat    Format)
 
-            => Kept(ChargingPool, Format, () => Compose(
+            => KeptBoth(ChargingPool, Format, () => JSONOf(ChargingPool), (json, format) => Compose(json, ChildArraysOf(ChargingPool, format), format));
 
-                   ChargingPool.ToJSON(Embedded: true, IncludeChildArrays: false),
+        private static JObject JSONOf(ChargingPool ChargingPool)
+            => ChargingPool.ToJSON(Embedded: true, IncludeChildArrays: false);
 
-                   [ Array(ChargingPool.PropertyKeys.ChargingStations, ChargingPool.ChargingStations, value => () => Of(value, Format)) ],
+        private static ChildArray[] ChildArraysOf(ChargingPool  ChargingPool,
+                                                  ETagFormat    Format)
 
-                   Format));
+            => [ Array(ChargingPool.PropertyKeys.ChargingStations, ChargingPool.ChargingStations, value => () => Of(value, Format)) ];
 
         #endregion
 
@@ -385,13 +387,94 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private static Representation Of(ChargingStation  ChargingStation,
                                          ETagFormat       Format)
 
-            => Kept(ChargingStation, Format, () => Compose(
+            => KeptBoth(ChargingStation, Format, () => JSONOf(ChargingStation), (json, format) => Compose(json, ChildArraysOf(ChargingStation, format), format));
 
-                   ChargingStation.ToJSON(Embedded: true, IncludeETags: false, ETagDigestEncoding: null, CustomChargingStationSerializer: null, IncludeChildArrays: false),
+        private static JObject JSONOf(ChargingStation ChargingStation)
+            => ChargingStation.ToJSON(Embedded: true, IncludeETags: false, ETagDigestEncoding: null, CustomChargingStationSerializer: null, IncludeChildArrays: false);
 
-                   [ Array(ChargingStation.PropertyKeys.EVSEs, ChargingStation.EVSEs, value => () => Leaf(value, () => value.ToJSON(Embedded: true), Format)) ],
+        private static ChildArray[] ChildArraysOf(ChargingStation  ChargingStation,
+                                                  ETagFormat       Format)
 
-                   Format));
+            => [ Array(ChargingStation.PropertyKeys.EVSEs, ChargingStation.EVSEs, value => () => Leaf(value, () => value.ToJSON(Embedded: true), Format)) ];
+
+        #endregion
+
+
+        #region (internal) JSONWithChildArray(ChargingPool,    ChargingStations)
+
+        /// <summary>
+        /// The canonical JSON of the given charging pool as its operator embeds it, its charging stations, where it has
+        /// any, written as the given value: its JSON content with the value in the place of the array of its charging
+        /// stations (see JSONWithChildArray(Content, Value)).
+        /// </summary>
+        /// <param name="ChargingPool">A charging pool.</param>
+        /// <param name="ChargingStations">What is written for its charging stations, null where it has none.</param>
+        internal static Byte[] JSONWithChildArray(ChargingPool  ChargingPool,
+                                                  JToken?       ChargingStations)
+
+            => JSONWithChildArray(Kept(ChargingPool, ETagFormat.JSON, () => Compose(JSONOf(ChargingPool), ChildArraysOf(ChargingPool, ETagFormat.JSON), ETagFormat.JSON)),
+                                  ChargingStations);
+
+        #endregion
+
+        #region (internal) JSONWithChildArray(ChargingStation, EVSEs)
+
+        /// <summary>
+        /// The canonical JSON of the given charging station as its pool embeds it, its EVSEs, where it has any, written as
+        /// the given value: its JSON content with the value in the place of the array of its EVSEs (see
+        /// JSONWithChildArray(Content, Value)).
+        /// </summary>
+        /// <param name="ChargingStation">A charging station.</param>
+        /// <param name="EVSEs">What is written for its EVSEs, null where it has none.</param>
+        internal static Byte[] JSONWithChildArray(ChargingStation  ChargingStation,
+                                                  JToken?          EVSEs)
+
+            => JSONWithChildArray(Kept(ChargingStation, ETagFormat.JSON, () => Compose(JSONOf(ChargingStation), ChildArraysOf(ChargingStation, ETagFormat.JSON), ETagFormat.JSON)),
+                                  EVSEs);
+
+        #endregion
+
+        #region (private)  JSONWithChildArray(Content, Value)
+
+        /// <summary>
+        /// The given JSON content of an entity having one child array, with the given value in the place of that array:
+        /// the bytes before the array, the canonical JSON of the value, the bytes after it. Canonical JSON writes a value
+        /// in its place as it writes it alone, so these are the bytes of the entity's JSON having that value for the array,
+        /// written without writing the rest of it once more. Without a value, the entity has no children and its content
+        /// is the one piece of its own JSON.
+        /// </summary>
+        private static Byte[] JSONWithChildArray(Representation  Content,
+                                                 JToken?         Value)
+        {
+
+            var pieces = Content.Pieces;
+
+            if (Value is null)
+            {
+
+                if (pieces.Length != 1 || pieces[0] is not Byte[] own)
+                    throw new InvalidOperationException("The content of an entity without children is the one piece of its own JSON!");
+
+                return own;
+
+            }
+
+            if (pieces.Length < 5 || pieces[0] is not Byte[] before || pieces[^1] is not Byte[] after ||
+                !ReferenceEquals(pieces[1], jsonArrayStart) || !ReferenceEquals(pieces[^2], jsonArrayEnd))
+            {
+                throw new InvalidOperationException("The content of an entity with children is its own JSON before and after one array of them!");
+            }
+
+            var value  = CanonicalJSON.ToUTF8Bytes(Value);
+            var json   = new Byte[before.Length + value.Length + after.Length];
+
+            before.CopyTo(json, 0);
+            value. CopyTo(json, before.Length);
+            after. CopyTo(json, before.Length + value.Length);
+
+            return json;
+
+        }
 
         #endregion
 
@@ -606,6 +689,41 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 else
                     Write(Stream, (Representation) piece);
             }
+        }
+
+        #endregion
+
+        #region (private) KeptBoth(Entity, Format, JSON, Compose)
+
+        /// <summary>
+        /// The content of the given entity having child arrays in the given format, calculated with the one of the other
+        /// format from one JSON of it, as the JSON and the CBOR ETags of a version are calculated together (ETag.cs):
+        /// Compose writes the same markers into it for both. Where the other one is kept already, it is calculated alone.
+        /// Concurrent callers may calculate it both, with the same result.
+        /// </summary>
+        private static Representation KeptBoth(Object                                     Entity,
+                                               ETagFormat                                 Format,
+                                               Func<JObject>                              JSON,
+                                               Func<JObject, ETagFormat, Representation>  Compose)
+        {
+
+            var entry     = entries.GetValue(Entity, _ => new Entry());
+            var keptJSON  = Volatile.Read(ref entry.JSON);
+            var keptCBOR  = Volatile.Read(ref entry.CBOR);
+
+            if ((Format == ETagFormat.JSON ? keptJSON : keptCBOR) is Representation kept)
+                return kept;
+
+            var json  = JSON();
+
+            keptJSON ??= Compose(json, ETagFormat.JSON);
+            keptCBOR ??= Compose(json, ETagFormat.CBOR);
+
+            Volatile.Write(ref entry.JSON, keptJSON);
+            Volatile.Write(ref entry.CBOR, keptCBOR);
+
+            return Format == ETagFormat.JSON ? keptJSON : keptCBOR;
+
         }
 
         #endregion

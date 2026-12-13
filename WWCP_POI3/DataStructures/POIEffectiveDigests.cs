@@ -347,16 +347,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private static Byte[] DigestOf(ChargingPool       ChargingPool,
                                        ETagHashAlgorithm  HashAlgorithm)
 
-            => KeptDigest(ChargingPool, HashAlgorithm, () => {
-
-                   var json = ChargingPool.ToJSON(Embedded: true, IncludeChildArrays: false);
-
-                   if (ChargingPool.ChargingStations.Count > 0)
-                       json[ChargingPool.PropertyKeys.ChargingStations] = Pruned([ .. ChargingPool.ChargingStations.Select(chargingStation => DigestOf(chargingStation, HashAlgorithm)) ], HashAlgorithm);
-
-                   return POIMerkleTree.LeafHash(HashAlgorithm, CanonicalJSON.ToUTF8Bytes(json));
-
-               });
+            // Its own JSON as its content has it, written once for both (POIContentRepresentations.JSONWithChildArray).
+            => KeptDigest(ChargingPool, HashAlgorithm, () => POIMerkleTree.LeafHash(
+                   HashAlgorithm,
+                   POIContentRepresentations.JSONWithChildArray(
+                       ChargingPool,
+                       ChargingPool.ChargingStations.Count > 0
+                           ? Pruned([ .. ChargingPool.ChargingStations.Select(chargingStation => DigestOf(chargingStation, HashAlgorithm)) ], HashAlgorithm)
+                           : null)));
 
         #endregion
 
@@ -368,17 +366,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private static Byte[] DigestOf(ChargingStation    ChargingStation,
                                        ETagHashAlgorithm  HashAlgorithm)
 
-            => KeptDigest(ChargingStation, HashAlgorithm, () => {
-
-                   var json = ChargingStation.ToJSON(Embedded: true, IncludeETags: false, ETagDigestEncoding: null, CustomChargingStationSerializer: null, IncludeChildArrays: false);
-
-                   if (ChargingStation.EVSEs.Count > 0)
-                       // The canonical JSON of each EVSE as its content has it: written once for both.
-                       json[ChargingStation.PropertyKeys.EVSEs] = Pruned([ .. ChargingStation.EVSEs.Select(evse => KeptDigest(evse, HashAlgorithm, () => POIMerkleTree.LeafHash(HashAlgorithm, POIContentRepresentations.LeafJSON(evse, () => evse.ToJSON(Embedded: true))))) ], HashAlgorithm);
-
-                   return POIMerkleTree.LeafHash(HashAlgorithm, CanonicalJSON.ToUTF8Bytes(json));
-
-               });
+            // Its own JSON and the canonical JSON of each EVSE as its content has them: written once for both.
+            => KeptDigest(ChargingStation, HashAlgorithm, () => POIMerkleTree.LeafHash(
+                   HashAlgorithm,
+                   POIContentRepresentations.JSONWithChildArray(
+                       ChargingStation,
+                       ChargingStation.EVSEs.Count > 0
+                           ? Pruned([ .. ChargingStation.EVSEs.Select(evse => KeptDigest(evse, HashAlgorithm, () => POIMerkleTree.LeafHash(HashAlgorithm, POIContentRepresentations.LeafJSON(evse, () => evse.ToJSON(Embedded: true))))) ], HashAlgorithm)
+                           : null)));
 
         #endregion
 

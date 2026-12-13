@@ -715,23 +715,26 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #region ChargingPools, ChargingStations, EVSEs
 
-        private readonly System.Collections.Immutable.ImmutableDictionary<ChargingStation_Id, ChargingStation>  chargingStationIndex;
-        private readonly System.Collections.Immutable.ImmutableDictionary<EVSE_Id,            EVSE>             evseIndex;
-        private readonly System.Collections.Immutable.ImmutableDictionary<EnergyMeter_Id,     EnergyMeter>      energyMeterIndex;
+        // Written once by the constructor and only read after it: a dictionary, not an immutable one, which a new version
+        // of an operator would build anew all the same and which costs several times as much to build.
+        private readonly Dictionary<ChargingStation_Id, ChargingStation>  chargingStationIndex;
+        private readonly Dictionary<EVSE_Id,            EVSE>             evseIndex;
+        private readonly Dictionary<EnergyMeter_Id,     EnergyMeter>      energyMeterIndex;
 
         /// <summary>
-        /// The given values by their identifications, none given twice. Not ImmutableDictionary.CreateRange: it takes a key
-        /// given twice when both values are equal, and charging stations, EVSEs and energy meters are equal by their
-        /// identifications alone.
+        /// The given values by their identifications, none given twice: a key given twice is refused even where both values
+        /// are equal, as charging stations, EVSEs and energy meters are equal by their identifications alone.
         /// </summary>
-        private static System.Collections.Immutable.ImmutableDictionary<TId, TValue> UniqueIndex<TId, TValue>(IEnumerable<TValue>         Values,
-                                                                                                          Func<TValue, TId>           IdOf,
-                                                                                                          String                      Description,
-                                                                                                          ChargingStationOperator_Id  OperatorId)
+        private static Dictionary<TId, TValue> UniqueIndex<TId, TValue>(IEnumerable<TValue>         Values,
+                                                                        Func<TValue, TId>           IdOf,
+                                                                        String                      Description,
+                                                                        ChargingStationOperator_Id  OperatorId)
             where TId : notnull
         {
 
-            var index = System.Collections.Immutable.ImmutableDictionary.CreateBuilder<TId, TValue>();
+            var index = Values.TryGetNonEnumeratedCount(out var count)
+                            ? new Dictionary<TId, TValue>(count)
+                            : new Dictionary<TId, TValue>();
 
             foreach (var value in Values)
             {
@@ -743,7 +746,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             }
 
-            return index.ToImmutable();
+            return index;
 
         }
 
