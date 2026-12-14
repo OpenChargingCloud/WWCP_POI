@@ -304,9 +304,28 @@ signature input is the canonical JSON of
 
 Algorithms are the COSE names of Styx: `Ed25519`, `Ed448`, `EdDSA`, `ES256`, `ES384`, `ES512`,
 `ES256K`, `ESP256`, `ESP384`, `ESP512`, `ESB256`, `ESB320`, `ESB384`, `ESB512`, `ML-DSA-44`,
-`ML-DSA-65` and `ML-DSA-87`. ECDSA is signed deterministically (RFC 6979). A verifier MUST refuse
-non-canonical Base64, an algorithm name that is not canonical, and a key identification other than the
-one of the trusted key.
+`ML-DSA-65`, `ML-DSA-87`, `ML-DSA-44-Ed25519`, `PS256`, `PS384`, `PS512`, `RS256`, `RS384` and
+`RS512`. ECDSA is signed deterministically (RFC 6979). A verifier MUST refuse non-canonical Base64, an
+algorithm name that is not canonical, and a key identification other than the one of the trusted key.
+
+- **RSA** (`PS256`, `PS384`, `PS512`: RSASSA-PSS; `RS256`, `RS384`, `RS512`: RSASSA-PKCS1-v1_5; with SHA-256,
+  SHA-384 or SHA-512 [RFC 8017, RFC 8230]): the key is a COSE key of key type `RSA` (3) with `n` and `e`, its modulus
+  at least 2048 bits wide [RFC 8230, Section 6.1]; a verifier MUST refuse a signature of a smaller key. RSASSA-PSS
+  uses MGF1 with the hash of the algorithm and a salt as long as that hash, 32, 48 or 64 bytes [RFC 8230, Section
+  2]; a verifier MUST refuse another salt length and MUST take any salt of that length. A PSS signature, unlike
+  one of ECDSA after RFC 6979, is not determined by key and input: whoever signs MAY draw the salt at random, so
+  the same input signed twice need not give the same value, and a verifier MUST NOT expect it to. Where POI3 signs
+  deterministically, as commits, checkpoints and change sets by default, it takes a salt of zero bytes, so that its
+  own signatures are reproducible; that is its choice, not a rule.
+- **ML-DSA-44-Ed25519** (COSE -58, as requested by draft-ietf-jose-pq-composite-sigs-07 and not registered by IANA
+  yet; the name may change with the registration): the composite `MLDSA44-Ed25519-SHA512` of RFC 10073. The key is
+  a COSE key of key type `AKP` (7) whose `pub` is the ML-DSA-44 public key (1312 bytes) followed by the Ed25519
+  public key (32 bytes). The signature is the ML-DSA-44 signature (2420 bytes) followed by the Ed25519 signature
+  (64 bytes). Both sign the message representative `M' = Prefix || Label || len(ctx) || ctx || SHA-512(M)` of RFC
+  10073, Section 2.2, with `Prefix` the 32 bytes of `CompositeAlgorithmSignatures2025`, `Label`
+  `COMPSIG-MLDSA44-Ed25519-SHA512`, the context `ctx` empty (`len(ctx)` the byte 0) and `M` the signature input;
+  ML-DSA-44 signs it with `Label` as its context. A verifier MUST take the signature only where both components
+  verify, and MUST refuse a key or signature of another length.
 
 ### 4.1 Keys and owners
 
