@@ -645,7 +645,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         }
 
         /// <summary>
-        /// Try to parse the given JSON representation: { epoch, checkpointId, eTags }.
+        /// Try to parse the given JSON representation: { epoch, checkpointId, eTags }, with its JSON-LD context or
+        /// without; whatever else it names is refused, as WWCP_POI.TS refuses it.
         /// </summary>
         public static Boolean TryParse(JToken?                                            JSON,
                                        [NotNullWhen(true)]  out RoamingNetworkEpochLink?  Link,
@@ -656,6 +657,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             try
             {
+
+                if (JSON is JObject properties)
+                    foreach (var property in properties.Properties())
+                        if (property.Name is not (PropertyKeys.Context or PropertyKeys.Epoch or PropertyKeys.CheckpointId or PropertyKeys.ETags))
+                        {
+                            ErrorResponse = $"The epoch before must not name the property '{property.Name}'!";
+                            return false;
+                        }
 
                 if (JSON is not JObject json ||
                     json[PropertyKeys.Epoch] is not JValue { Type: JTokenType.Integer } epoch ||

@@ -403,6 +403,14 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
                 Assert.That(RefusalOf(final,   json => json["next"]!["comment"] = "more"),
                             Is.EqualTo("Invalid next epoch of the final checkpoint: The next epoch must not name the property 'comment'!"));
 
+                Assert.That(RefusalOf(first,   json => json["previous"]!["comment"] = "more"),
+                            Is.EqualTo("The epoch before must not name the property 'comment'!"));
+
+                Assert.That(RoamingNetworkEpochLink.TryParse(JObject.Parse(first.PreviousEpoch!.ToJSON().ToString()), out var readLink, out var readLinkError),
+                            Is.True, readLinkError);
+                Assert.That(readLink,
+                            Is.EqualTo(first.PreviousEpoch));
+
                 Assert.That(RoamingNetworkEpoch.TryParse(new JObject(new JProperty("epoch", 2), new JProperty("profiles", final.Next!.Profiles.ToJSON()), new JProperty("comment", "more")), out _, out var epochError),
                             Is.False);
                 Assert.That(epochError,
