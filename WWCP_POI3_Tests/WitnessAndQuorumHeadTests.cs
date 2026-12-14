@@ -1555,6 +1555,276 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Sync
 
         #endregion
 
+        #region (private) GefDataSource(History, Old, New, CreatedAt, GefPublicKey)
+
+        /// <summary>
+        /// Commit to the given history a change set of the operator DE*GEF changing its data source.
+        /// </summary>
+        private static RoamingNetworkCommit GefDataSource(RoamingNetworkHistory  History,
+                                                          String?                Old,
+                                                          String                 New,
+                                                          DateTimeOffset         CreatedAt,
+                                                          POIPublicKey           GefPublicKey)
+        {
+
+            var network    = History.Head.RoamingNetwork;
+            var gef        = network.GetChargingStationOperatorById(ChargingStationOperator_Id.Parse("DE*GEF"))!;
+
+            var committed  = History.Commit(
+                                 network.CreateChangeSet(
+                                     [ RoamingNetworkChange.UpdateProperty(gef, "dataSource", Old is null ? null : JValue.CreateString(Old), JValue.CreateString(New)) ],
+                                     CreatedAt: CreatedAt
+                                 ).Sign(GefSigningKey, GefPublicKey.Id, COSEAlgorithm.Ed25519)
+                             );
+
+            Assert.That(committed.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), committed.ErrorResponse);
+
+            return committed.Commit!;
+
+        }
+
+        #endregion
+
+        #region A_pushed_conflicting_branch_forked_after_the_latest_quorum_backed_commit_becomes_the_head_by_its_revision_but_is_attested_only_deliberately()
+
+        /// <summary>
+        /// What a server allowed to push commits (POI_API.AuthorizeCommitPush) can still do although the head is
+        /// quorum-anchored (POI3-ISSUES.md, S2 and S9, task "commit pushes between hubs"): a conflicting branch forked after
+        /// the latest commit the quorum of the roaming network operator backs has the same quorum-anchored revision as the
+        /// branch here, so its revision alone makes it the head. No checkpoint is made of it, and the attestation signers
+        /// here, with nothing attested before, leave it unattested by themselves, as another tip equals it in its quorum
+        /// rank: attested deliberately by the quorum, the pushed branch becomes quorum-backed and the branch here falls behind.
+        /// </summary>
+        [Test]
+        public void A_pushed_conflicting_branch_forked_after_the_latest_quorum_backed_commit_becomes_the_head_by_its_revision_but_is_attested_only_deliberately()
+        {
+
+            var now      = Timestamp.Now;
+            var network  = BuildQuorumNetworkWithGefKey(2, now.AddMinutes(-20), out var gefPub, "Alpha", "Beta");
+            var history  = RoamingNetworkHistory.Start(RoamingNetwork.Parse(network.ToJSON(IncludeETags: false)));
+
+            history.CheckpointSigners = [ HolderPartySigner(network.Id, "Alpha"), HolderPartySigner(network.Id, "Beta") ];
+
+            // c1, backed by a checkpoint of the quorum.
+            var c1 = history.Commit(
+                         SignByHolders(
+                             history.Head.RoamingNetwork.CreateChangeSet(
+                                 [ RoamingNetworkChange.UpdateProperty(history.Head.RoamingNetwork, "dataSource", null, "https://base.example") ],
+                                 CreatedAt: now.AddMinutes(-15)
+                             ),
+                             network.Id,
+                             "Alpha", "Beta"
+                         )
+                     ).Commit!;
+
+            Assert.That(history.TryMakeCheckpoint(out var checkpoint1, out var checkpoint1Error, CreatedAt: now.AddMinutes(-14)), Is.True, checkpoint1Error);
+            Assert.That(history.HasOperatorQuorumOnCheckpoint(checkpoint1!), Is.True);
+
+            // The branch of the server pushing, from c1: three commits of DE*GEF.
+            Assert.That(RoamingNetworkHistory.TryFromSnapshot(history.Head.RoamingNetwork, history.Head.Commit, out var pushing, out var snapshotError), Is.True, snapshotError);
+
+            var pushed = new List<RoamingNetworkCommit>();
+
+            for (var step = 1; step <= 3; step++)
+                pushed.Add(GefDataSource(pushing!, step == 1 ? null : $"https://pushed.example/{step - 1}", $"https://pushed.example/{step}", now.AddMinutes(-14 + step), gefPub));
+
+            // The branch here: one commit of DE*GEF, conflicting with the pushed ones.
+            var c2 = GefDataSource(history, null, "https://here.example/1", now.AddMinutes(-10), gefPub);
+
+            Assert.That(history.TryAppend(pushed, out var appended, out var appendError), Is.True, appendError);
+
+            var pushedTip = pushed[^1];
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(appended,                                           Is.EqualTo(3));
+                Assert.That(history.Tips,                                       Has.Count.EqualTo(2));
+                Assert.That(history.QuorumAnchoredRevision(c2.Id,        now),  Is.EqualTo((Int64) c1.Revision));
+                Assert.That(history.QuorumAnchoredRevision(pushedTip.Id, now),  Is.EqualTo((Int64) c1.Revision));
+                Assert.That(history.Head.Commit.Id,                             Is.EqualTo(pushedTip.Id));
+            }
+
+            // No checkpoint is made of it: a checkpoint is of the latest commit all tips follow, c1, checkpointed already.
+            Assert.That(history.TryMakeCheckpoint(out _, out var checkpoint2Error, CreatedAt: now.AddMinutes(-5)), Is.False);
+            Assert.That(checkpoint2Error,                                       Is.EqualTo($"The latest checkpoint is of the commit '{c1.Id}' already!"));
+
+            // Nor do the attestation signers attest it by themselves: nothing was attested here, and the other tip equals it
+            // in its quorum rank.
+            history.AttestationSigners = [ HolderPartySigner(network.Id, "Alpha"), HolderPartySigner(network.Id, "Beta") ];
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(history.RefreshAttestations(Timestamp.Now),         Is.Empty);
+                Assert.That(history.CurrentAttestations(Timestamp.Now),         Is.Empty);
+            }
+
+            // Attested deliberately by the quorum, the pushed branch is quorum-backed for good, and the branch here falls behind.
+            Assert.That(history.TryAttest(out var attestations, out var attestError), Is.True, attestError);
+
+            var attestedAt = Timestamp.Now;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(attestations!.Select(attestation => attestation.CommitId).Distinct(),  Is.EqualTo(new[] { pushedTip.Id }));
+                Assert.That(history.QuorumAnchoredRevision(pushedTip.Id, attestedAt),  Is.EqualTo((Int64) pushedTip.Revision));
+                Assert.That(history.QuorumAnchoredRevision(c2.Id,        attestedAt),  Is.EqualTo((Int64) c1.Revision));
+                Assert.That(history.Head.Commit.Id,                             Is.EqualTo(pushedTip.Id));
+            }
+
+        }
+
+        #endregion
+
+        #region A_pushed_conflicting_branch_that_becomes_the_head_by_its_revision_is_not_attested_by_the_signers_by_themselves()
+
+        /// <summary>
+        /// A conflicting branch pushed by another server that becomes the head by its revision alone (POI3-ISSUES.md, task
+        /// "commit pushes between hubs") is not attested by the attestation signers here by themselves, neither when it
+        /// becomes the head nor when they refresh their attestations: it does not follow the commit they attested last.
+        /// Once the quorum of the roaming network operator attests the pushed branch elsewhere, ranking it above that
+        /// commit, they follow it by themselves.
+        /// </summary>
+        [Test]
+        public void A_pushed_conflicting_branch_that_becomes_the_head_by_its_revision_is_not_attested_by_the_signers_by_themselves()
+        {
+
+            var now      = Timestamp.Now;
+            var network  = BuildQuorumNetworkWithGefKey(2, now.AddMinutes(-20), out var gefPub, "Alpha", "Beta", "Gamma");
+            var history  = RoamingNetworkHistory.Start(RoamingNetwork.Parse(network.ToJSON(IncludeETags: false)));
+
+            history.CheckpointSigners   = [ HolderPartySigner(network.Id, "Alpha"), HolderPartySigner(network.Id, "Beta") ];
+
+            // Only one of the three holders attests here: its attestations alone are no quorum.
+            history.AttestationSigners  = [ HolderPartySigner(network.Id, "Alpha") ];
+
+            var c1 = history.Commit(
+                         SignByHolders(
+                             history.Head.RoamingNetwork.CreateChangeSet(
+                                 [ RoamingNetworkChange.UpdateProperty(history.Head.RoamingNetwork, "dataSource", null, "https://base.example") ],
+                                 CreatedAt: now.AddMinutes(-15)
+                             ),
+                             network.Id,
+                             "Alpha", "Beta"
+                         )
+                     ).Commit!;
+
+            Assert.That(history.TryMakeCheckpoint(out _, out var checkpointError, CreatedAt: now.AddMinutes(-14)), Is.True, checkpointError);
+
+            Assert.That(RoamingNetworkHistory.TryFromSnapshot(history.Head.RoamingNetwork, history.Head.Commit, out var pushing, out var snapshotError), Is.True, snapshotError);
+
+            var pushed = new List<RoamingNetworkCommit>();
+
+            for (var step = 1; step <= 3; step++)
+                pushed.Add(GefDataSource(pushing!, step == 1 ? null : $"https://pushed.example/{step - 1}", $"https://pushed.example/{step}", now.AddMinutes(-14 + step), gefPub));
+
+            // The head here, attested here when it became the head.
+            var c2 = GefDataSource(history, null, "https://here.example/1", now.AddMinutes(-10), gefPub);
+
+            Assert.That(history.CurrentAttestations(Timestamp.Now).Select(attestation => attestation.CommitId).Distinct(),  Is.EqualTo(new[] { c2.Id }));
+
+            Assert.That(history.TryAppend(pushed, out var appended, out var appendError), Is.True, appendError);
+
+            var pushedTip = pushed[^1];
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(appended,                                           Is.EqualTo(3));
+                Assert.That(history.Head.Commit.Id,                             Is.EqualTo(pushedTip.Id));
+                Assert.That(history.CurrentAttestations(Timestamp.Now),         Is.Empty);
+                Assert.That(history.RefreshAttestations(Timestamp.Now),         Is.Empty);
+                Assert.That(history.QuorumAnchoredRevision(pushedTip.Id, Timestamp.Now),  Is.EqualTo((Int64) c1.Revision));
+            }
+
+            // The quorum of the two other holders attests the pushed branch elsewhere: ranked above the commit attested here
+            // last, it is followed.
+            pushing!.AttestationSigners = [ HolderPartySigner(network.Id, "Beta"), HolderPartySigner(network.Id, "Gamma") ];
+
+            Assert.That(pushing.TryAttest(out var elsewhere, out var elsewhereError), Is.True, elsewhereError);
+
+            foreach (var attestation in elsewhere!)
+                Assert.That(history.TryAddAttestation(attestation, history.VerifyCertifiedOperatorAttestation, out var addError), Is.True, addError);
+
+            var refreshed = history.RefreshAttestations(Timestamp.Now);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(history.QuorumAnchoredRevision(pushedTip.Id, Timestamp.Now),  Is.EqualTo((Int64) pushedTip.Revision));
+                Assert.That(refreshed.Select(attestation => attestation.CommitId).Distinct(),  Is.EqualTo(new[] { pushedTip.Id }));
+                Assert.That(refreshed.Select(attestation => attestation.KeyId).Distinct(),     Is.EqualTo(new[] { HolderPartySigner(network.Id, "Alpha").KeyId }));
+            }
+
+        }
+
+        #endregion
+
+        #region A_pushed_branch_without_any_quorum_holds_compaction_back_however_old_it_is()
+
+        /// <summary>
+        /// What a server allowed to push commits can still do where the quorum of the roaming network operator backs no
+        /// commit, neither by a checkpoint nor by an attestation or by commit signatures (POI3-ISSUES.md, S2 and S9, task
+        /// "commit pushes between hubs"): a conflicting branch forked more than MaxRevisionsBehindHead revisions below the
+        /// head has the same quorum-anchored revision as the head, none, so compaction keeps it and the commit it forked from.
+        /// </summary>
+        [Test]
+        public void A_pushed_branch_without_any_quorum_holds_compaction_back_however_old_it_is()
+        {
+
+            var now      = Timestamp.Now;
+            var network  = BuildQuorumNetworkWithGefKey(2, now.AddMinutes(-30), out var gefPub, "Alpha", "Beta");
+            var history  = RoamingNetworkHistory.Start(
+                               RoamingNetwork.Parse(network.ToJSON(IncludeETags: false)),
+                               Retention:  new RoamingNetworkHistoryRetention {
+                                               RetainCommits           = 1,
+                                               CompactAfterLogEntries  = Int64.MaxValue
+                                           }
+                           );
+
+            history.MaxRevisionsBehindHead = 2;
+
+            var c1 = history.Commit(
+                         SignByHolders(
+                             history.Head.RoamingNetwork.CreateChangeSet(
+                                 [ RoamingNetworkChange.UpdateProperty(history.Head.RoamingNetwork, "dataSource", null, "https://base.example") ],
+                                 CreatedAt: now.AddMinutes(-25)
+                             ),
+                             network.Id,
+                             "Alpha", "Beta"
+                         )
+                     ).Commit!;
+
+            Assert.That(RoamingNetworkHistory.TryFromSnapshot(history.Head.RoamingNetwork, history.Head.Commit, out var pushing, out var snapshotError), Is.True, snapshotError);
+
+            var pushedTip = GefDataSource(pushing!, null, "https://pushed.example/1", now.AddMinutes(-24), gefPub);
+
+            RoamingNetworkCommit? here = null;
+
+            for (var step = 1; step <= 6; step++)
+                here = GefDataSource(history, step == 1 ? null : $"https://here.example/{step - 1}", $"https://here.example/{step}", now.AddMinutes(-20 + step), gefPub);
+
+            Assert.That(history.TryAppend(pushedTip, out var appendError), Is.True, appendError);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(history.Tips,                                       Has.Count.EqualTo(2));
+                Assert.That(history.Head.Commit.Id,                             Is.EqualTo(here!.Id));
+                Assert.That(here.Revision - c1.Revision,                        Is.GreaterThan(history.MaxRevisionsBehindHead));
+                Assert.That(history.QuorumAnchoredRevision(here.Id,      now),  Is.Null);
+                Assert.That(history.QuorumAnchoredRevision(pushedTip.Id, now),  Is.Null);
+            }
+
+            history.Compact(out var compactError);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(history.TryGetCommit(pushedTip.Id, out _),          Is.True,  compactError);
+                Assert.That(history.Tips,                                       Has.Count.EqualTo(2));
+                Assert.That(history.Root.Revision,                              Is.LessThanOrEqualTo(c1.Revision));
+            }
+
+        }
+
+        #endregion
+
     }
 
 }

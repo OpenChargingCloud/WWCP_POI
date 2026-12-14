@@ -52,6 +52,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         private          RoamingNetworkHead                                              attestedHead;
 
+        /// <summary>
+        /// The commit the AttestationSigners attested here last, by themselves or deliberately (TryAttest).
+        /// </summary>
+        private          RoamingNetworkCommit_Id?                                        selfAttestedCommit;
+
         private          TimeSpan                                                        attestationValidity  = RoamingNetworkAttestation.DefaultValidity;
 
         #endregion
@@ -60,6 +65,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// The keys that attest the head here whenever it changes, e.g. the signing key of the roaming network operator.
+        /// By themselves they attest only a head that follows the commit they attested here last, or one the RNO quorum
+        /// ranks above it: a head that switched to a conflicting branch by its revision alone, e.g. one pushed by another
+        /// server, they leave unattested, as long as no one attests it deliberately (TryAttest). Where nothing was attested
+        /// here yet, e.g. after a restart, they leave a head unattested that another tip equals in its quorum rank.
         /// </summary>
         public ImmutableArray<RoamingNetworkCommitSigner>  AttestationSigners    { get; set; } = [];
 
@@ -167,7 +176,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// Attest the head again with every AttestationSigner whose newest attestation of it is older than the
         /// AttestationInterval, or that has none: call it regularly, e.g. every minute, so that the head stays attested
-        /// without new commits as well.
+        /// without new commits as well. A head the signers do not attest by themselves stays unattested (AttestationSigners).
         /// </summary>
         /// <param name="At">The time, now by default.</param>
         /// <returns>The new attestations.</returns>
@@ -188,7 +197,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                                                       at - attestation.SignedAt < AttestationInterval)).
                                                      ToImmutableArray();
 
-                return stale.IsEmpty
+                return stale.IsEmpty || !MayAttestHeadByThemselves(at)
                            ? []
                            : AttestHead(stale, at);
 
@@ -618,6 +627,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 }
 
+            if (made.Count > 0)
+                selfAttestedCommit = commit.Id;
+
             return made;
 
         }
@@ -627,8 +639,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region (private) AttestNewHead()
 
         /// <summary>
-        /// Attest the head, which just changed, with the AttestationSigners, while the history is locked. Failing to attest
-        /// never fails a commit.
+        /// Attest the head, which just changed, with the AttestationSigners, while the history is locked, where they attest
+        /// it by themselves (AttestationSigners). Failing to attest never fails a commit.
         /// </summary>
         private void AttestNewHead()
         {
@@ -640,10 +652,46 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             try
             {
-                AttestHead(signers, Timestamp.Now);
+
+                var now = Timestamp.Now;
+
+                if (MayAttestHeadByThemselves(now))
+                    AttestHead(signers, now);
+
             }
             catch
             { }
+
+        }
+
+        #endregion
+
+        #region (private) MayAttestHeadByThemselves(At)
+
+        /// <summary>
+        /// Whether the AttestationSigners attest the head by themselves, while the history is locked: where it follows the
+        /// commit they attested here last, or the RNO quorum ranks it above that commit. A head that switched to a
+        /// conflicting branch by its revision alone, e.g. one pushed by another server, would be quorum-backed by their
+        /// attestations and keep the head for good; it waits for a deliberate attestation (TryAttest). Where nothing was
+        /// attested here yet, or that commit is no longer held, a head that another tip equals in its quorum rank waits
+        /// as well.
+        /// </summary>
+        private Boolean MayAttestHeadByThemselves(DateTimeOffset At)
+        {
+
+            var headId = head.Commit.Id;
+
+            if (selfAttestedCommit is RoamingNetworkCommit_Id attested && commitIndex.ContainsKey(attested))
+                return IsOrFollows(headId, attested) ||
+                       CompareQuorumRank(QuorumAnchoredRevisionOf(headId, At), QuorumAnchoredRevisionOf(attested, At)) > 0;
+
+            if (tips.Count <= 1)
+                return true;
+
+            var headRank = QuorumAnchoredRevisionOf(headId, At);
+
+            return tips.All(tip => tip == headId ||
+                                   CompareQuorumRank(headRank, QuorumAnchoredRevisionOf(tip, At)) > 0);
 
         }
 

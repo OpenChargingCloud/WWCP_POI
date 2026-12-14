@@ -1384,6 +1384,12 @@ has an example.
   POI3 attests every new head with the `AttestationSigners` of the history, valid for 15 minutes, and
   `RefreshAttestations()` attests the head again where the newest attestation of a signer is older than
   5 minutes.
+- **Switch of branches:** a server SHOULD attest by itself only a head that follows the commit it attested
+  last, or one the RNO quorum ranks above that commit (section 5.3). A conflicting branch that leads by its
+  revision alone, e.g. one pushed by another server, would be quorum-backed by these attestations and lead
+  for good. Where nothing was attested yet, e.g. after a restart, a server SHOULD NOT attest by itself a head
+  that another tip equals in its quorum rank. POI3 leaves such a head to a deliberate attestation
+  (`TryAttest`); attestations of other servers that rank it higher are followed.
 - **Trust:** the verifier MUST trust the key of an attestation independently of the proof. A key the
   attested network names proves nothing, as whoever forged the network would name their own; the
   certificate of an identity key it trusts (8.6) names them. The key MUST be one that may sign for the
