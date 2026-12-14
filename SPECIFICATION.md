@@ -2481,7 +2481,9 @@ analogous to price statements:
   - A checkpoint (10.1) MAY carry `"statusStatements": { "@merkleRoot": "<hex>", "@size": … }` over the 32-byte digests
     of status statements taken since the previous checkpoint (`signedAt` ≤ `createdAt`), ordered by `(entityType,
     entityId, sequence, digest)`, omitted when `@size == 0` so checkpoints without status statements keep identical
-    identifications. Witnesses naming checkpointed status statements check them before signing (10.2). Inclusion of one
+    identifications. A server getting them along with the checkpoint checks them as the price statements (12.3), each
+    with an algorithm of the epoch of the checkpoint (11.1), and MUST refuse the checkpoint with them otherwise.
+    Witnesses naming checkpointed status statements check them before signing (10.2). Inclusion of one
     statement is proved by `"https://open.charging.cloud/contexts/wwcp/roamingNetwork/statusStatementProof/v1"`
     (`{ checkpointId, statusStatement, @index, @size, @auditPath }`), analogous to 12.3.
   - `POI_API` serves status statements symmetrically to 12.5 under `…/CSs/{CS_Id}/statusStatements`,

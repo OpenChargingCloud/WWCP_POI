@@ -989,6 +989,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
+                // Signed with an algorithm of the epoch of the checkpoint, as a statement taken by itself (SPECIFICATION.md,
+                // sections 11.1 and 12.6), as the price statements are (12.3).
+                if (SignatureAlgorithmError(statusStatement.Algorithm, $"the status statement {statusStatement.Digest} of the checkpoint '{Checkpoint.Id}'") is String algorithmError)
+                {
+                    ErrorResponse = algorithmError;
+                    return false;
+                }
+
                 var signingKeys = keyVersions.SelectMany(roamingNetwork => roamingNetwork.TryGetChargingStationOperatorById(statusStatement.Signer, out var chargingStationOperator)
                                                                                ? chargingStationOperator.SigningKeys
                                                                                : []).
