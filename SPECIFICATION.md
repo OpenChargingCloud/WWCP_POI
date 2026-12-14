@@ -2376,8 +2376,9 @@ A server checks the statements a checkpoint names when it gets them along with i
 (`GET ~/RNs/{RN_Id}/history/checkpoints/{checkpointId}/priceStatements`, or `priceStatements` of
 `pushCheckpoints`): their tree is the one of the checkpoint, every one was signed before it by a
 signing key of its operator in the version of the commit of the checkpoint or of the checkpoint before,
-valid at `signedAt`, and no two of one entity (12.1) and sequence differ. A server that does not get them takes the checkpoint all the same; a witness signs a
-checkpoint naming price statements only after it checked them (10.2).
+valid at `signedAt`, with an algorithm of the epoch of the checkpoint (11.1), and no two of one entity (12.1) and
+sequence differ; it MUST refuse the checkpoint with them otherwise. A server that does not get them takes the
+checkpoint all the same; a witness signs a checkpoint naming price statements only after it checked them (10.2).
 
 A proof that a statement is named by a checkpoint is the statement with its index and audit path:
 

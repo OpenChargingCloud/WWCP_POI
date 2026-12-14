@@ -535,6 +535,68 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
 
         #endregion
 
+        #region A_checkpoint_naming_a_price_statement_of_an_algorithm_its_epoch_does_not_accept_is_refused()
+
+        /// <summary>
+        /// A checkpoint is refused when a price statement it names, given along with it, is signed with an algorithm its
+        /// epoch does not accept, as the statement would be refused taken by itself (SPECIFICATION.md, sections 11.1 and
+        /// 12.3); one naming a statement of an algorithm of its epoch is taken.
+        /// </summary>
+        [Test]
+        public void A_checkpoint_naming_a_price_statement_of_an_algorithm_its_epoch_does_not_accept_is_refused()
+        {
+
+            var gefId              = ChargingStationOperator_Id.Parse("DE*GEF");
+            var ed25519Key         = new POIPublicKey(COSEKey.From(GEFEd25519.GeneratePublicKey()));
+            var es256              = Proofs.PriceStatementTests.Signer(gefId);
+            var ed25519            = new RoamingNetworkCommitSigner(GEFEd25519, ed25519Key.Id, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.ChargingStationOperator, gefId.ToString());
+
+            var prices             = new ChargingPrices([ new ChargingTariffPrices(ChargingTariff_Id.Parse("DE*GEF*T1"),
+                                                                                   [ new ChargingTariffElement([ new ChargingPriceComponent(ChargingDimensionTypes.ENERGY, 0.29m, StepSize: 1) ]) ]) ]);
+
+            var (history, final)   = Close(Restricted, firstEpoch => {
+
+                // DE*GEF signs with Ed25519 as well, its ES256 key stays.
+                Assert.That(firstEpoch.Head.RoamingNetwork.TryGetChargingStationOperatorById(gefId, out var gef),  Is.True);
+
+                var signingKeys    = (JArray) gef!.ToEmbeddedJSON()[POIPartyKeys.SigningKeysProperty]!;
+                var withEd25519    = new JArray(signingKeys.Concat([ ed25519Key.ToJSON() ]));
+
+                var keyCommit      = firstEpoch.Commit(firstEpoch.Head.RoamingNetwork.CreateSignedChangeSet([ RoamingNetworkChange.UpdateProperty(gef, POIPartyKeys.SigningKeysProperty, signingKeys, withEd25519) ],
+                                                                                                             CreatedAt: T0.AddMinutes(3).AddSeconds(30)));
+
+                Assert.That(keyCommit.IsCommitted,  Is.True, keyCommit.ErrorResponse);
+
+            });
+
+            Assert.That(history.TryStartNextEpoch(out var next, out var startError),  Is.True, startError);
+
+            var ofES256            = es256.  StatePrices(next!.RoamingNetworkId, nameof(EVSE), "DE*GEF*E1*1", prices, 0, null, SignedAt: T0.AddMinutes(5));
+            var ofEd25519          = ed25519.StatePrices(next. RoamingNetworkId, nameof(EVSE), "DE*GEF*E1*1", prices, 0, null, SignedAt: T0.AddMinutes(5));
+
+            RoamingNetworkCheckpoint FirstNaming(RoamingNetworkPriceStatement PriceStatement)
+                => RoamingNetworkCheckpoint.Create(final.RoamingNetworkId, 2, 0, null, next.Head.Commit, [ next.Head.Commit ], T0.AddMinutes(6),
+                                                   PriceStatements: [ PriceStatement ],
+                                                   PreviousEpoch:   RoamingNetworkEpochLink.To(final));
+
+            var namingES256        = FirstNaming(ofES256);
+            var namingEd25519      = FirstNaming(ofEd25519);
+
+            var refused            = next.TryAddCheckpoint(namingES256,   out var refusedError, CheckpointTests.Verify, PriceStatements: [ ofES256 ]);
+            var taken              = next.TryAddCheckpoint(namingEd25519, out var takenError,   CheckpointTests.Verify, PriceStatements: [ ofEd25519 ]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(refused,       Is.False);
+                Assert.That(refusedError,  Is.EqualTo($"The signature algorithm 'ES256' of the price statement {ofES256.Digest} of the checkpoint '{namingES256.Id}' is not one of the epoch 2, Ed25519, ML-DSA-65!"));
+                Assert.That(taken,         Is.True, takenError);
+                Assert.That(next.PriceStatementsOf(namingEd25519.Id)?.Select(priceStatement => priceStatement.Digest),  Is.EqualTo(new[] { ofEd25519.Digest }));
+            }
+
+        }
+
+        #endregion
+
         #region Only_the_price_statements_of_its_algorithms_are_taken_along_and_the_chains_of_the_others_go_on()
 
         /// <summary>
