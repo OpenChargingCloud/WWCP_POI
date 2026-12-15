@@ -1605,6 +1605,327 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region (class) PageEvents
+
+        /// <summary>
+        /// What a web payment page of a charging station management system does with what its backend tells, calling the
+        /// backend in its own process, without an offers server: it checks every offer with an EVTalerOfferChecker before
+        /// the driver sees it, and ends the session where one fails.
+        /// </summary>
+        private sealed class PageEvents(EVTalerOfferChecker Checker, IEVTalerBackend Backend) : IEVTalerSessionEvents
+        {
+
+            public String                        SessionId  => Checker.SessionId;
+            public ConcurrentQueue<String>       Told       { get; } = new ();
+            public ConcurrentQueue<EVTalerOffer> Offers     { get; } = new ();
+            public TaskCompletionSource          Settled    { get; } = new (TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public async Task<EVTalerOfferResult> Offer(EVTalerOffer Offer)
+            {
+
+                Offers.Enqueue(Offer);
+
+                if (Checker.TryAccept(Offer, out _, out var error))
+                {
+                    Told.Enqueue($"offer {Offer.Step}");
+                    return new EVTalerOfferResult(true, null);
+                }
+
+                Told.Enqueue($"refused {Offer.Step}: {error}");
+                Checker.End();
+                await Backend.StopSession(SessionId, CancellationToken.None);
+                return new EVTalerOfferResult(false, error);
+
+            }
+
+            public Task Paid(UInt32 Step, String OrderId)
+            {
+                Told.Enqueue($"paid {Step}");
+                return Task.CompletedTask;
+            }
+
+            public Task Unpaid(UInt32 Step, String OrderId)
+            {
+                Told.Enqueue($"unpaid {Step}");
+                return Task.CompletedTask;
+            }
+
+            public Task MeterValue(EVTalerSignedMeterValue Value, String At)
+            {
+                Checker.MeterValue(Value, At);
+                Told.Enqueue($"meterValue {At}");
+                return Task.CompletedTask;
+            }
+
+            public Task Stopped(String Reason, String? Description = null)
+            {
+                Checker.End();
+                Told.Enqueue($"stopped {Reason}");
+                return Task.CompletedTask;
+            }
+
+            public Task Settlement(EVTalerSettlement? Statement, IEnumerable<EVTalerRefund> Refunds)
+            {
+                Checker.End();
+                Told.Enqueue(Statement is not null ? $"settlement {Statement.JSON["price"]}" : "settlement without statement");
+                Settled.TrySetResult();
+                return Task.CompletedTask;
+            }
+
+        }
+
+        #endregion
+
+        #region (static) AnchorAt(Hub, Identity = null, URLs)
+
+        /// <summary>
+        /// The trust anchor of the network at the given URLs, as an app pins it: the identity key of its operator, or the
+        /// given one.
+        /// </summary>
+        private static RoamingNetworkTrustAnchor AnchorAt(Hub hub, POIPublicKey? Identity = null, params String[] URLs)
+
+            => new (RN,
+                    URLs.Length > 0
+                        ? URLs.Select(url => URL.Parse(url))
+                        : [ URL.Parse($"http://127.0.0.1:{hub.Server.TCPPort}/RNs/rn1") ],
+                    [ (Identity ?? TestParties.Key(TestParties.Party(hub.History.Head.RoamingNetwork), POIKeyKind.Identity).Public).Id ]);
+
+        #endregion
+
+        #region (static) PageRequest(Cap = null)
+
+        private static EVTalerSessionRequest PageRequest(Decimal? Cap = null)
+        {
+
+            Assert.That(EVTalerSessionRequest.TryParse(new JObject(new JProperty("exchange", EURExchangeKey),
+                                                                   new JProperty("step",     new JObject(new JProperty("quantity", "5"),
+                                                                                                         new JProperty("unit",     "kWh")))),
+                                                       RN,
+                                                       E1,
+                                                       out var request,
+                                                       out var requestError),
+                        Is.True, requestError);
+
+            return request! with { Cap = Cap };
+
+        }
+
+        #endregion
+
+
+        #region A_backend_called_in_process_has_its_offers_checked_by_the_offer_checker()
+
+        /// <summary>
+        /// A web payment page of a charging station management system holds no history: it asks the hub for the EVSE as an
+        /// app does (ChargingStationProofClient), against the trust anchor it pinned, with its current price statements,
+        /// and calls its backend itself, checking every offer with an EVTalerOfferChecker as the offers server does. The
+        /// session is paid in two steps of 5 kWh, charged and settled at 7.5 kWh.
+        /// </summary>
+        [Test]
+        public async Task A_backend_called_in_process_has_its_offers_checked_by_the_offer_checker()
+        {
+
+            await using var hub = await Hub.Start();
+
+            // DE*GEF states the prices of its ad hoc tariff at DE*GEF*E1*1, as the tariff gives them.
+            var statement = Proofs.PriceStatementTests.Signer(GEF).StatePrices(RN,
+                                                                               nameof(EVSE),
+                                                                               E1.ToString(),
+                                                                               new ChargingPrices([ new ChargingTariffPrices(AdHoc,
+                                                                                                                             [ new ChargingTariffElement([ new ChargingPriceComponent(ChargingDimensionTypes.FLAT,   0.50m),
+                                                                                                                                                           new ChargingPriceComponent(ChargingDimensionTypes.ENERGY, 0.65m, StepSize: 1) ]) ]) ]),
+                                                                               0,
+                                                                               null,
+                                                                               DateTimeOffset.UtcNow.AddMinutes(-1));
+
+            Assert.That(hub.History.TryAddPriceStatement(statement, out var statementError),  Is.EqualTo(POIPriceStatementResult.Taken), statementError);
+
+            using var client = new ChargingStationProofClient();
+
+            var proven = await client.GetEVSE(AnchorAt(hub), E1);
+
+            Assert.That(proven.IsProven, Is.True, proven.ErrorResponse);
+
+            var evse = proven.EVSE!;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(evse.Station.ChargingStation["@id"]?.Value<String>(),                     Is.EqualTo(S1.ToString()));
+                Assert.That(evse.PriceStatements.Select(priceStatement => priceStatement.Digest),     Is.EqualTo(new[] { statement.Digest }));
+                Assert.That(evse.TrustAnchor.Keys,                                                    Is.EqualTo(new[] { TestParties.Key(TestParties.Party(hub.History.Head.RoamingNetwork), POIKeyKind.Identity).Public.Id }));
+                Assert.That(evse.URL.ToString(),                                                      Is.EqualTo($"http://127.0.0.1:{hub.Server.TCPPort}/RNs/rn1"));
+            }
+
+            var sessionId  = System.Buffers.Text.Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
+            var request    = PageRequest();
+            var checker    = new EVTalerOfferChecker(sessionId, request, evse.Station, evse.PriceStatements, VerifyMeterValue);
+            var events     = new PageEvents(checker, hub.Backend);
+
+            var started    = await hub.Backend.StartSession(new EVTalerSessionContext(sessionId, request, evse.Station, evse.PriceStatements, evse.At, events),
+                                                            CancellationToken.None);
+
+            Assert.That(started.Started, Is.True, started.Description);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(checker.LastStep?.Step.Step,  Is.EqualTo(1));
+                Assert.That(checker.OfferedTotal,         Is.EqualTo(3.75m));
+            }
+
+            hub.Merchant.Pay(checker.LastStep!.Terms.OrderId);
+            await WaitFor(() => hub.Control.Events.ContainsKey(sessionId));
+
+            var t0          = DateTimeOffset.UtcNow.AddMinutes(-30);
+            var startValue  = MeterValue(1000m, t0);
+
+            await hub.Control.Events[sessionId].Started  (sessionId, startValue);
+            await hub.Control.Events[sessionId].Delivered(sessionId, 4m);
+
+            await WaitFor(() => checker.LastStep?.Step.Step == 2);
+
+            hub.Merchant.Pay(checker.LastStep!.Terms.OrderId);
+            await WaitFor(() => events.Told.Contains("paid 2"));
+
+            hub.Control.EndValue = MeterValue(1007.5m, t0.AddMinutes(25));
+            await hub.Backend.StopSession(sessionId, CancellationToken.None);
+
+            await events.Settled.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(events.Told,           Is.EqualTo(new[] { "offer 1", "paid 1", "meterValue start", "offer 2", "paid 2", "meterValue end", "stopped driver", "settlement 5.38" }));
+                Assert.That(checker.OfferedTotal,  Is.EqualTo(7.00m));
+                Assert.That(checker.StartValue,    Is.EqualTo(startValue));
+                Assert.That(checker.Ended,         Is.True);
+                Assert.That(hub.Control.Calls,     Is.EqualTo(new[] { "start DE*GEF*E1*1 5 kWh", "limit 10 kWh", "stop" }));
+                Assert.That(hub.Errors,            Is.Empty);
+            }
+
+        }
+
+        #endregion
+
+        #region The_offer_checker_refuses_what_the_offers_server_refuses()
+
+        /// <summary>
+        /// The checks of the offers server, for whoever relays the offers of a backend: an offer of step 1 is taken once, and
+        /// refused again as the step after it is due; refused for another session, beyond the cap of the driver, after the
+        /// session ended, and with an amount below the price of the step; a refused offer is not taken, so the next one must still be step 1.
+        /// </summary>
+        [Test]
+        public async Task The_offer_checker_refuses_what_the_offers_server_refuses()
+        {
+
+            await using var hub = await Hub.Start();
+
+            var station     = hub.Station();
+            var statements  = hub.History.PriceStatementsOf(E1);
+            var sessionId   = System.Buffers.Text.Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
+            var request     = PageRequest();
+            var checker     = new EVTalerOfferChecker(sessionId, request, station, statements, VerifyMeterValue);
+            var events      = new PageEvents(checker, hub.Backend);
+
+            var started     = await hub.Backend.StartSession(new EVTalerSessionContext(sessionId, request, station, statements, DateTimeOffset.UtcNow, events),
+                                                             CancellationToken.None);
+
+            Assert.That(started.Started, Is.True, started.Description);
+            Assert.That(events.Offers.TryPeek(out var offer1), Is.True);
+
+            var tamperedTerms = (JObject) offer1!.ContractTerms.DeepClone();
+            tamperedTerms["amount"] = "EUR:1.00";
+
+            EVTalerOfferChecker New(String? SessionId = null, Decimal? Cap = null)
+                => new (SessionId ?? sessionId, PageRequest(Cap), station, statements, VerifyMeterValue);
+
+            var again     = New();
+            var other     = New(SessionId: "another-session");
+            var capped    = New(Cap: 3.00m);
+            var ended     = New();
+            var tampered  = New();
+
+            ended.End();
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(again.TryAccept(offer1, out var verified, out var error),  Is.True, error);
+                Assert.That(verified!.Step.Step,                                       Is.EqualTo(1));
+                Assert.That(again.TryAccept(offer1, out _, out error),                 Is.False);
+                Assert.That(error,                                                     Is.EqualTo("Step 1 is offered, not step 2, the one after the last!"));
+                Assert.That(again.OfferedTotal,                                        Is.EqualTo(3.75m));
+
+                Assert.That(other.TryAccept(offer1, out _, out error),                 Is.False);
+                Assert.That(error,                                                     Is.EqualTo($"The contract terms are of the session '{sessionId}', not of this one!"));
+
+                Assert.That(capped.TryAccept(offer1, out _, out error),                Is.False);
+                Assert.That(error,                                                     Is.EqualTo("The offers of the session would cost 3.75 EUR, more than the cap of 3.00 EUR!"));
+
+                Assert.That(ended.TryAccept(offer1, out _, out error),                 Is.False);
+                Assert.That(error,                                                     Is.EqualTo("The session has ended: no step is offered after it!"));
+
+                Assert.That(tampered.TryAccept(offer1 with { ContractTerms = tamperedTerms }, out _, out error),  Is.False);
+                Assert.That(error,                                                     Does.StartWith("The amount 1.00 EUR of step 1 is not what it covers"));
+                Assert.That(tampered.LastStep,                                         Is.Null);
+                Assert.That(tampered.OfferedTotal,                                     Is.Zero);
+                Assert.That(tampered.TryAccept(offer1, out _, out error),              Is.True, error);
+
+            }
+
+            await hub.Backend.StopSession(sessionId, CancellationToken.None);
+
+        }
+
+        #endregion
+
+        #region The_proof_client_tries_the_next_URL_and_refuses_what_it_does_not_prove()
+
+        /// <summary>
+        /// The client takes the next URL of the trust anchor where one does not answer; it proves nothing against the identity
+        /// key of another operator, of an EVSE the server does not know, or with an answer larger than it reads.
+        /// </summary>
+        [Test]
+        public async Task The_proof_client_tries_the_next_URL_and_refuses_what_it_does_not_prove()
+        {
+
+            await using var hub = await Hub.Start();
+
+            var live      = $"http://127.0.0.1:{hub.Server.TCPPort}/RNs/rn1";
+            var listener  = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            var dead      = $"http://127.0.0.1:{((IPEndPoint) listener.LocalEndpoint).Port}/RNs/rn1";
+            listener.Stop();
+
+            var stranger  = TestParties.Key(TestParties.Party(RoamingNetwork_Id.Parse("rn-stranger")), POIKeyKind.Identity).Public;
+
+            using var client  = new ChargingStationProofClient(RequestTimeout: TimeSpan.FromSeconds(5));
+            using var small   = new ChargingStationProofClient(MaxResponseSize: 100);
+
+            var next          = await client.GetEVSE(AnchorAt(hub, null, dead, live), E1);
+            var notTrusted    = await client.GetEVSE(AnchorAt(hub, stranger),          E1);
+            var unknown       = await client.GetEVSE(AnchorAt(hub),                    EVSE_Id.Parse("DE*GEF*E9*9"));
+            var tooLarge      = await small. GetEVSE(AnchorAt(hub),                    E1);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(next.IsProven,                Is.True, next.ErrorResponse);
+                Assert.That(next.EVSE?.URL.ToString(),    Is.EqualTo(live));
+
+                Assert.That(notTrusted.IsProven,          Is.False);
+                Assert.That(notTrusted.ErrorResponse,     Does.StartWith($"The EVSE '{E1}' is proven at no URL of the roaming network 'rn1': {live}: The proof of the charging station is not verified: "));
+
+                Assert.That(unknown.IsProven,             Is.False);
+                Assert.That(unknown.ErrorResponse,        Does.Contain("The proof of the charging station is not read: The server answered 404."));
+
+                Assert.That(tooLarge.IsProven,            Is.False);
+                Assert.That(tooLarge.ErrorResponse,       Does.Contain("The proof of the charging station is not read: The answer is larger than 100 bytes."));
+
+            }
+
+        }
+
+        #endregion
+
         #region (static) WaitFor(Condition)
 
         private static async Task WaitFor(Func<Boolean> Condition)

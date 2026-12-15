@@ -611,6 +611,47 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region The_start_value_names_its_key_as_DER_or_in_the_form_of_the_OCA()
+
+        [Test]
+        public void The_start_value_names_its_key_as_DER_or_in_the_form_of_the_OCA()
+        {
+
+            var now      = Now();
+            var session  = NewSession(now);
+            var at       = now.AddMinutes(-40);
+            var start    = MeterValue(Meter, 1234.5m, now.AddMinutes(-39));
+
+            Assert.That(Terms(Step(1, 0, 5), "O1", "EUR:4.75", at).TryVerify(session.Station, [], null, null, out var step1, out var error),  Is.True, error);
+
+            String? Refusal(String PublicKey)
+                => Terms(Step(2, 5, 10, "O1", new EVTalerSignedMeterValue(start.SignedMeterData, start.EncodingMethod, start.SigningMethod, PublicKey)), "O2", "EUR:3.25", at).
+                       TryVerify(session.Station, [], step1, VerifyMeterValue, out _, out var refusal) ? null : refusal;
+
+            static String OCA(String Text)
+                => Convert.ToBase64String(Encoding.ASCII.GetBytes("oca:base16:asn1:" + Text));
+
+            var meterKey  = Meter.     ExportSubjectPublicKeyInfo();
+            var otherKey  = OtherMeter.ExportSubjectPublicKeyInfo();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Refusal(Convert.ToBase64String(meterKey)),            Is.Null,                                                      "DER");
+                Assert.That(Refusal(OCA(Convert.ToHexStringLower(meterKey))),     Is.Null,                                                      "OCA, lower case");
+                Assert.That(Refusal(OCA(Convert.ToHexString(meterKey))),          Is.Null,                                                      "OCA, upper case");
+                Assert.That(Refusal(OCA(Convert.ToHexString(otherKey))),          Does.Contain("that is the one of the signed meter value"),    "OCA of another key");
+                Assert.That(Refusal(Convert.ToBase64String(otherKey)),            Does.Contain("that is the one of the signed meter value"),    "DER of another key");
+            }
+
+            foreach (var hex in new[] { "", "3", "3G", Convert.ToHexString(meterKey) + " " })
+                Assert.That(() => new EVTalerSignedMeterValue(start.SignedMeterData, start.EncodingMethod, start.SigningMethod, OCA(hex)),
+                            Throws.ArgumentException.With.Message.EqualTo("The public key of a signed meter value in the form \"oca:base16:asn1:\" must give its DER in Base16!"),
+                            $"'{hex}'");
+
+        }
+
+        #endregion
+
         #region No_settlement_without_both_signed_meter_values()
 
         [Test]

@@ -281,7 +281,7 @@ The operator's backend makes every step with `POST /private/orders` at its insta
 | `chargingTariffId` | The EV Taler tariff (4.3). |
 | `priceStatement` | The digest of the price statement whose elements price the session; absent when the tariff's own elements do. |
 | `covers` | What the step pays for, counted from the start of the session: from, to, unit. |
-| `startMeterValue` | From step 2 on: the signed meter value at the start of the session, as the station sent it with OCPP 2.1 (5.6): `signedMeterData`, `encodingMethod`, and `signingMethod` and `publicKey` where it sends them. Step 2 is offered only once the station gave it, and with the merchant's signature over the contract terms the operator stands by it in every step paid after it (5.4). |
+| `startMeterValue` | From step 2 on: the signed meter value at the start of the session, as the station sent it with OCPP 2.1 (5.6): `signedMeterData`, `encodingMethod`, and `signingMethod` and `publicKey` where it sends them; `publicKey` is the Base64 of the DER of a SubjectPublicKeyInfo, or, as OCPP stations send it after the application note of the Open Charge Alliance, of the text `oca:base16:asn1:` followed by that DER in Base16, and it is kept as sent. Step 2 is offered only once the station gave it, and with the merchant's signature over the contract terms the operator stands by it in every step paid after it (5.4). |
 
 ### 5.3 The flow
 
@@ -690,6 +690,14 @@ WWCP_POI checks only that the merchant is the operator's. Doing it as well would
   `WWW-Authenticate: Bearer`. `A_session_without_the_one_time_password_is_forbidden_not_unauthorized` holds both.
 - Decision D10, of 2026-11-13, not built: the URL of the dynamic code leads to a web payment page of the charging
   station management system, on an HTTP server of its own (5.6). It is no part of WWCP_POI.
+- For such a page calling its backend in its own process, without an offers server and without a history of the
+  roaming network (2026-12-15): `ChargingStationProofClient` asks a POI server for an EVSE as an app does, at the URLs
+  of a trust anchor pinned beforehand, the next where one does not answer, and gives it as `ProvenEVSE`: its charging
+  station, verified against the trust anchor or the one the key statements of the operator lead to from it, and its
+  current price statements, what `EVTalerSessionContext` needs. `EVTalerOfferChecker` holds the checks of every offer
+  the offers server makes (`EVTalerOfferSession` uses it), for whoever relays the offers of a backend: the backend
+  checks none of its own. The page still checks the TOTP, holds one session per EVSE and limits its clients, as
+  `EVTalerOffersAPI` does before `StartSession`.
 - Not yet: `IEVTalerChargingControl` at the charging station management system of CSMSCLI, with OCPP 2.1's
   RequestStartTransaction and its transactionLimit, the limit raised in the answer to the next TransactionEvent, the
   signed meter values of Transaction.Begin and Transaction.End, the web payments of its stations, as their

@@ -44,9 +44,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private readonly List<JObject>                   events         = [];
         private          TaskCompletionSource            nextEvent      = new (TaskCreationOptions.RunContinuationsAsynchronously);
 
-        private          EVTalerVerifiedStep?            lastStep;
-        private          EVTalerSignedMeterValue?        startValue;
-        private          Decimal                         offeredTotal;
+        private          EVTalerOfferChecker?            checker;
 
         #endregion
 
@@ -137,6 +135,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             this.PriceStatements  = PriceStatements;
             this.Client           = Client;
             this.Created          = Created;
+            this.checker          = new EVTalerOfferChecker(SessionId,
+                                                            Request,
+                                                            Station,
+                                                            PriceStatements,
+                                                            OffersAPI.MeterValueVerifier);
 
         }
 
@@ -247,17 +250,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             lock (sessionLock)
             {
 
-                error = Check(Offer, out var verified);
+                if (StoppedAt.HasValue || checker is null)
+                    error = "The session has ended: no step is offered after it!";
 
-                if (error is null)
-                {
-
-                    lastStep       = verified!;
-                    offeredTotal  += verified!.Terms.Amount;
-
-                    relayed        = OfferJSON(Offer, verified);
-
-                }
+                else if (checker.TryAccept(Offer, out var verified, out error))
+                    relayed = OfferJSON(Offer, verified);
 
             }
 
@@ -319,11 +316,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                String                   At)
         {
 
-            if (At == EVTalerMeterValueAt.Start)
-                lock (sessionLock)
-                {
-                    startValue ??= Value;
-                }
+            lock (sessionLock)
+            {
+                checker?.MeterValue(Value, At);
+            }
 
             Add("meterValue",
                 new JProperty("at",                At),
@@ -374,6 +370,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 // No offer is checked after the settlement: the proof and the price statements are not kept with its events.
                 Station           = null;
                 PriceStatements   = null;
+                checker           = null;
 
             }
 
@@ -398,72 +395,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-
-        #region (private) Check(Offer, out Verified)
-
-        private String? Check(EVTalerOffer              Offer,
-                              out EVTalerVerifiedStep?  Verified)
-        {
-
-            Verified = null;
-
-            if (StoppedAt.HasValue || Station is not VerifiedChargingStation station || PriceStatements is not IReadOnlyList<RoamingNetworkPriceStatement> priceStatements)
-                return "The session has ended: no step is offered after it!";
-
-            var expected = (lastStep?.Step.Step ?? 0) + 1;
-
-            if (Offer.Step != expected)
-                return $"Step {Offer.Step} is offered, not step {expected}, the one after the last!";
-
-            if (!EVTalerContractTerms.TryParse(Offer.ContractTerms, out var terms, out var error))
-                return $"The contract terms of the offer are invalid: {error}";
-
-            if (terms.OrderId != Offer.OrderId)
-                return $"The contract terms are of the order '{terms.OrderId}', not of '{Offer.OrderId}'!";
-
-            if (!EVTalerPayURI.TryParse(Offer.TalerPayURI, out var payURI, out error))
-                return $"The taler://pay URI of the offer is invalid: {error}";
-
-            if (terms.Step.Step != Offer.Step)
-                return $"The contract terms are of step {terms.Step.Step}, not of step {Offer.Step}!";
-
-            if (terms.Step.SessionId != SessionId)
-                return $"The contract terms are of the session '{terms.Step.SessionId}', not of this one!";
-
-            if (terms.Step.EVSEId != Request.EVSEId.ToString())
-                return $"The contract terms are of the EVSE '{terms.Step.EVSEId}', not of '{Request.EVSEId}'!";
-
-            if (!terms.Exchanges.Any(exchange => exchange.MasterPublicKey == Request.Exchange))
-                return $"The contract terms do not name the exchange '{Request.Exchange}' of the driver's coins!";
-
-            if (Offer.Step > 1)
-            {
-
-                if (startValue is null)
-                    return $"Step {Offer.Step} is offered before the station gave the signed meter value at the start!";
-
-                if (!startValue.Equals(terms.Step.StartMeterValue))
-                    return $"Step {Offer.Step} names another signed meter value at the start than the station gave!";
-
-            }
-
-            if (!terms.TryVerify(station,
-                                 priceStatements,
-                                 lastStep,
-                                 offersAPI.MeterValueVerifier,
-                                 out Verified,
-                                 out error,
-                                 payURI))
-                return error;
-
-            if (Request.Cap.HasValue && offeredTotal + terms.Amount > Request.Cap.Value)
-                return $"The offers of the session would cost {EVTalerAmounts.Write(offeredTotal + terms.Amount, terms.Currency)} {terms.Currency}, more than the cap of {EVTalerAmounts.Write(Request.Cap.Value, terms.Currency)} {terms.Currency}!";
-
-            return null;
-
-        }
-
-        #endregion
 
         #region (private static) OfferJSON(Offer, Verified)
 

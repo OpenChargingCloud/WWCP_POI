@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Diagnostics.CodeAnalysis;
+using System.Text;
 
 using Newtonsoft.Json.Linq;
 
@@ -126,8 +127,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public String   EncodingMethod     { get; }
 
         /// <summary>
-        /// The public key, Base64 encoded, if the station sent it: of the DER encoded SubjectPublicKeyInfo, it names which
-        /// key of the proof verifies the value.
+        /// The public key, Base64 encoded, if the station sent it: of the DER encoded SubjectPublicKeyInfo, or, as OCPP
+        /// stations send it after the application note of the Open Charge Alliance, of the text "oca:base16:asn1:"
+        /// followed by that DER in Base16. It names which key of the proof verifies the value; it is kept as sent.
         /// </summary>
         public String?  PublicKey          { get; }
 
@@ -141,7 +143,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="SignedMeterData">The signed data, canonical Base64.</param>
         /// <param name="EncodingMethod">How the meter encodes it, e.g. "OCMF".</param>
         /// <param name="SigningMethod">How it is signed, if the station says so.</param>
-        /// <param name="PublicKey">The public key, canonical Base64, if the station sent it.</param>
+        /// <param name="PublicKey">The public key, canonical Base64 of the DER or of the OCA text, if the station sent it.</param>
         public EVTalerSignedMeterValue(String   SignedMeterData,
                                        String   EncodingMethod,
                                        String?  SigningMethod   = null,
@@ -293,7 +295,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (Value.PublicKey is not null)
             {
-                var named = Convert.FromBase64String(Value.PublicKey);
+                var named = KeyOf(Value.PublicKey)!;
                 candidates = [.. candidates.Where(candidate => candidate.Key.Key.AsSpan().SequenceEqual(named))];
             }
 
@@ -372,7 +374,53 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (Value.PublicKey is not null && !IsCanonicalBase64(Value.PublicKey))
                 return "The public key of a signed meter value must be nonempty canonical Base64!";
 
+            if (Value.PublicKey is not null && KeyOf(Value.PublicKey) is null)
+                return "The public key of a signed meter value in the form \"oca:base16:asn1:\" must give its DER in Base16!";
+
             return null;
+
+        }
+
+        #endregion
+
+        #region (private static) KeyOf(PublicKey)
+
+        private const String OCAKeyPrefix = "oca:base16:asn1:";
+
+        /// <summary>
+        /// The DER of the SubjectPublicKeyInfo the given public key of a signed meter value names, or null if it names
+        /// none: its Base64 is either of the DER itself or of the text "oca:base16:asn1:" followed by the DER in Base16.
+        /// </summary>
+        private static Byte[]? KeyOf(String PublicKey)
+        {
+
+            Byte[] bytes;
+
+            try
+            {
+                bytes = Convert.FromBase64String(PublicKey);
+            }
+            catch (FormatException)
+            {
+                return null;
+            }
+
+            if (!bytes.AsSpan().StartsWith(Encoding.ASCII.GetBytes(OCAKeyPrefix)))
+                return bytes;
+
+            var hex = Encoding.ASCII.GetString(bytes, OCAKeyPrefix.Length, bytes.Length - OCAKeyPrefix.Length);
+
+            if (hex.Length == 0 || hex.Length % 2 != 0)
+                return null;
+
+            try
+            {
+                return Convert.FromHexString(hex);
+            }
+            catch (FormatException)
+            {
+                return null;
+            }
 
         }
 

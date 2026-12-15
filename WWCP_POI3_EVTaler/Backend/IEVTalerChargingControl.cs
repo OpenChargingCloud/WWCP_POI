@@ -86,6 +86,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// Charging started, with the signed meter value at the start (OCPP 2.1 Transaction.Begin), if the station gave one.
+        /// It may be told a second time, with the value, when the station sends the value later than the start; only the
+        /// first value told counts, and none after the session ended.
         /// </summary>
         Task Started(String                    SessionId,
                      EVTalerSignedMeterValue?  StartValue);
