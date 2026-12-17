@@ -413,6 +413,40 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
 
         #endregion
 
+        #region The_sequence_of_a_price_statement_ends_at_2_53_minus_1()
+
+        /// <summary>
+        /// A price statement's sequence is at most 2^53 - 1, the highest integer every JSON reader holds exactly
+        /// (SPECIFICATION.md, section 12.1): beyond it, it is neither read nor made.
+        /// </summary>
+        [Test]
+        public void The_sequence_of_a_price_statement_ends_at_2_53_minus_1()
+        {
+
+            var first  = Signer(GEF).StatePrices(RN, EVSEType, E11, Prices(0.29m), 0, null, since, since.AddSeconds(1));
+            var last   = Signer(GEF).StatePrices(RN, EVSEType, E11, Prices(0.29m), RoamingNetworkPriceStatement.MaxSequence, first.Digest, since, since.AddSeconds(1));
+            var text   = last.ToJSON().ToString();
+
+            String? Refusal(String Sequence)
+                => RoamingNetworkPriceStatement.TryParse(text.Replace("\"sequence\": 9007199254740991", "\"sequence\": " + Sequence), out _, out var error) ? null : error;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(RoamingNetworkPriceStatement.MaxSequence,                    Is.EqualTo(9007199254740991UL));
+                Assert.That(RoamingNetworkHistory.MaxPriceStatementSequence,             Is.EqualTo(RoamingNetworkPriceStatement.MaxSequence));
+                Assert.That(text,                                                        Does.Contain("\"sequence\": 9007199254740991"));
+                Assert.That(Refusal("9007199254740991"),                                 Is.Null);
+                Assert.That(Refusal("9007199254740992"),                                 Is.EqualTo("Missing or invalid sequence!"));
+                Assert.That(Refusal("9223372036854775808"),                              Is.EqualTo("Missing or invalid sequence!"));
+                Assert.That(Refusal("18446744073709551615"),                             Is.EqualTo("Missing or invalid sequence!"));
+                Assert.That(() => Signer(GEF).StatePrices(RN, EVSEType, E11, Prices(0.29m), RoamingNetworkPriceStatement.MaxSequence + 1, first.Digest, since, since.AddSeconds(1)),
+                            Throws.ArgumentException.With.Message.StartsWith($"A price statement sequence must not exceed {RoamingNetworkPriceStatement.MaxSequence}."));
+            }
+
+        }
+
+        #endregion
+
         #region A_price_statement_is_valid_no_longer_than_its_key()
 
         /// <summary>
@@ -719,7 +753,6 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
             var s0          = signer.StatePrices(RN, EVSEType, E11, Prices(0.29m), 0,           null,      t);
             var tooFar      = signer.StatePrices(RN, EVSEType, E11, Prices(0.31m), gap + 1,     s0.Digest, t.AddMinutes(1));
             var farEnough   = signer.StatePrices(RN, EVSEType, E11, Prices(0.33m), gap,         s0.Digest, t.AddMinutes(1));
-            var beyond      = signer.StatePrices(RN, EVSEType, E12, Prices(0.29m), highest + 1, s0.Digest, t);
             var atTheEnd    = signer.StatePrices(RN, EVSEType, E21, Prices(0.29m), highest,     s0.Digest, t);
 
             using (Assert.EnterMultipleScope())
@@ -729,8 +762,8 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
                 Assert.That(history.TryAddPriceStatement(tooFar,    out var eTooFar), Is.EqualTo(POIPriceStatementResult.Refused));
                 Assert.That(eTooFar,                                                   Does.Contain($"more than {gap} beyond"));
                 Assert.That(history.TryAddPriceStatement(farEnough, out var eFar),    Is.EqualTo(POIPriceStatementResult.Taken),   eFar);
-                Assert.That(history.TryAddPriceStatement(beyond,    out var eBeyond), Is.EqualTo(POIPriceStatementResult.Refused));
-                Assert.That(eBeyond,                                                   Does.Contain("beyond the highest sequence"));
+                Assert.That(() => signer.StatePrices(RN, EVSEType, E12, Prices(0.29m), highest + 1, s0.Digest, t),
+                            Throws.ArgumentException, "No statement beyond the highest sequence is made.");
                 Assert.That(history.TryAddPriceStatement(atTheEnd,  out var eEnd),    Is.EqualTo(POIPriceStatementResult.Taken),   eEnd);
 
                 // Its server can not state it anew: one more would be beyond the highest sequence.

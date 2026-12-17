@@ -81,7 +81,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// The highest sequence of a price statement a history takes or makes: 2^53 - 1, the highest integer every JSON
         /// reader holds exactly - and one more never overflows.
         /// </summary>
-        public const UInt64 MaxPriceStatementSequence                    = (1UL << 53) - 1;
+        public const UInt64 MaxPriceStatementSequence                    = RoamingNetworkPriceStatement.MaxSequence;
 
         /// <summary>
         /// How far beyond the current statement of its entity the sequence of a price statement taken may lie: the

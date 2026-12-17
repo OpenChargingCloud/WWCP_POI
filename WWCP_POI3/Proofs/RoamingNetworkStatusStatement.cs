@@ -1120,6 +1120,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
 
                 if (JSON[PropertyKeys.Sequence] is not JValue { Type: JTokenType.Integer } sequenceJSON ||
+                    sequenceJSON.Value is System.Numerics.BigInteger                                  ||
                     sequenceJSON.AsDecimal() < 0 || sequenceJSON.AsDecimal() > MaxSequence)
                 {
                     ErrorResponse = "Missing or invalid sequence!";

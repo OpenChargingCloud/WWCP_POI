@@ -271,6 +271,35 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
         }
 
 
+        /// <summary>
+        /// A status statement's sequence is at most 2^53 - 1 (SPECIFICATION.md, section 12.1); beyond it, also beyond what a
+        /// 64-bit integer holds, it is refused in the same words.
+        /// </summary>
+        [Test]
+        public void A_status_statement_sequence_beyond_2_53_minus_1_is_refused_as_invalid()
+        {
+
+            var history = RoamingNetworkHistory.Start(StationProofTests.NewNetwork());
+            history.StatusStatementSigners = [ PriceStatementTests.Signer(GEF) ];
+
+            Assert.That(history.TryStateStatus(nameof(EVSE), E11Text, out var s0, out var err0, Status: "available", AdminStatus: "operational", At: t0), Is.True, err0);
+
+            var text = s0!.ToJSON().ToString();
+
+            Assert.That(text, Does.Contain("\"sequence\": 0"));
+
+            using (Assert.EnterMultipleScope())
+            {
+                foreach (var sequence in new[] { "9007199254740992", "9223372036854775808", "18446744073709551615" })
+                {
+                    Assert.That(RoamingNetworkStatusStatement.TryParse(text.Replace("\"sequence\": 0", "\"sequence\": " + sequence), out _, out var error), Is.False, sequence);
+                    Assert.That(error,                                                                                                       Is.EqualTo("Missing or invalid sequence!"), sequence);
+                }
+            }
+
+        }
+
+
         [Test]
         public void Checkpoints_WitnessVerification_AndStorePersistence_ProveStatusStatements()
         {

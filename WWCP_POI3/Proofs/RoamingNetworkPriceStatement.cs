@@ -68,6 +68,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public const String JSONLDContext   = "https://open.charging.cloud/contexts/wwcp/roamingNetwork/priceStatement/v1";
 
+        /// <summary>
+        /// The highest sequence of a price statement: 2^53 - 1, the highest integer every JSON reader holds exactly.
+        /// </summary>
+        public const UInt64 MaxSequence     = (1UL << 53) - 1;
+
         private String? digest;
 
         #endregion
@@ -293,6 +298,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (ValidUntil.HasValue && ValidUntil.Value <= ValidFrom)
                 throw new ArgumentException("A price statement must be valid until after it is valid from.", nameof(ValidUntil));
+
+            if (Sequence > MaxSequence)
+                throw new ArgumentException($"A price statement sequence must not exceed {MaxSequence}.", nameof(Sequence));
 
             if ((Sequence == 0) != (Previous is null))
                 throw new ArgumentException("A price statement names the digest of the one before it, unless it is the first one of its entity.", nameof(Previous));
@@ -871,7 +879,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
 
                 if (JSON[PropertyKeys.Sequence] is not JValue { Type: JTokenType.Integer } sequenceJSON ||
-                    sequenceJSON.AsDecimal() < 0 || sequenceJSON.AsDecimal() > UInt64.MaxValue)
+                    sequenceJSON.Value is System.Numerics.BigInteger                                  ||
+                    sequenceJSON.AsDecimal() < 0 || sequenceJSON.AsDecimal() > MaxSequence)
                 {
                     ErrorResponse = "Missing or invalid sequence!";
                     return false;
