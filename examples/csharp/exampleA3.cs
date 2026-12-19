@@ -5,6 +5,8 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 using cloud.charging.open.protocols.WWCP;
 using cloud.charging.open.protocols.WWCP.POI;
+using org.GraphDefined.Vanaheimr.COSE;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 
 public static class ExampleA3

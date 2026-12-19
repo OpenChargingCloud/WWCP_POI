@@ -32,6 +32,7 @@ using org.GraphDefined.Vanaheimr.Hermod.Mail;
 
 using cloud.charging.open.protocols.WWCP.POI.tests.History;
 using cloud.charging.open.protocols.WWCP.POI.tests.Proofs;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 #endregion
 

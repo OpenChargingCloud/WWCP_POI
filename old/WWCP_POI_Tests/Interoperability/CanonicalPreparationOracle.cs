@@ -7,6 +7,7 @@ using System.Globalization;
 using System.Text.Json;
 using cloud.charging.open.protocols.WWCP.POI;
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.COSE;
 namespace WWCP_POI_Tests.Interoperability;
 
 // Frozen preceding canonical factories and unsigned writers; no preparation helper is used.

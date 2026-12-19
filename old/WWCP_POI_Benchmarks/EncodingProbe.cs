@@ -10,6 +10,7 @@ using System.Text.Json;
 using cloud.charging.open.protocols.WWCP.POI;
 using Newtonsoft.Json.Linq;
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 namespace WWCP_POI_Benchmarks;
 

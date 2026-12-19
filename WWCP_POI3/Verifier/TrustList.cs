@@ -30,6 +30,7 @@ using Newtonsoft.Json.Linq;
 using Org.BouncyCastle.Crypto;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.COSE;
 
 #endregion
 

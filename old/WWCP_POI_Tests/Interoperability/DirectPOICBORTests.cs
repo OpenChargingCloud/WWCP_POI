@@ -8,6 +8,7 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using org.GraphDefined.Vanaheimr.Illias;
 using static WWCP_POI_Tests.Interoperability.InteropFixture;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 namespace WWCP_POI_Tests.Interoperability;
 

@@ -37,6 +37,7 @@ using Org.BouncyCastle.Security;
 using Org.BouncyCastle.X509;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.COSE;
 
 #endregion
 

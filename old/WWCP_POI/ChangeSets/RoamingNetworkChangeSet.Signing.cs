@@ -10,6 +10,7 @@ using System.Text.Json;
 
 using Org.BouncyCastle.Crypto;
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.COSE;
 
 namespace cloud.charging.open.protocols.WWCP.POI
 {

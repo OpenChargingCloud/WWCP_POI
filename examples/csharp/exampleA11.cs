@@ -5,6 +5,7 @@ using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 
 using cloud.charging.open.protocols.WWCP;
 using cloud.charging.open.protocols.WWCP.POI;
+using org.GraphDefined.Vanaheimr.COSE;
 
 
 public static class ExampleA11

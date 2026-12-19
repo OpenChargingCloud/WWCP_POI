@@ -27,6 +27,7 @@ using Org.BouncyCastle.Security;
 
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.COSE;
 
 #endregion
 

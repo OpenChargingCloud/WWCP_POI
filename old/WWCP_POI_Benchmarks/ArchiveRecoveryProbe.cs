@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using cloud.charging.open.protocols.WWCP.POI;
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 namespace WWCP_POI_Benchmarks;
 

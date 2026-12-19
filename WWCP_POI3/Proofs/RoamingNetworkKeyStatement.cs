@@ -29,6 +29,7 @@ using Org.BouncyCastle.Crypto;
 using org.GraphDefined.Vanaheimr.Illias;
 using Org.BouncyCastle.X509;
 using Org.BouncyCastle.Pkcs;
+using org.GraphDefined.Vanaheimr.COSE;
 
 #endregion
 

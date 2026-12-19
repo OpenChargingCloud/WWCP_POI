@@ -7,6 +7,7 @@ using org.GraphDefined.Vanaheimr.Hermod.Mail;
 
 using cloud.charging.open.protocols.WWCP;
 using cloud.charging.open.protocols.WWCP.POI;
+using org.GraphDefined.Vanaheimr.COSE;
 
 
 public static class ExampleA13

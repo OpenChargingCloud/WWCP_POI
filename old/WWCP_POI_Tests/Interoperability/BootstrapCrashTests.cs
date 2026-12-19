@@ -10,6 +10,7 @@ using org.GraphDefined.Vanaheimr.Illias;
 using static WWCP_POI_Tests.Interoperability.InteropFixture;
 using static WWCP_POI_Tests.Interoperability.ReplicationTestSupport;
 using static WWCP_POI_Tests.Interoperability.SnapshotTestSupport;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 namespace WWCP_POI_Tests.Interoperability;
 

@@ -29,6 +29,7 @@ using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Illias;
 
 using cloud.charging.open.protocols.WWCP.POI.tests.Proofs;
+using org.GraphDefined.Vanaheimr.COSE;
 
 #endregion
 

@@ -4,6 +4,8 @@ using System.Text.Json;
 using cloud.charging.open.protocols.WWCP.POI;
 using Org.BouncyCastle.Crypto.Parameters;
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.COSE;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 namespace WWCP_POI_Benchmarks;
 

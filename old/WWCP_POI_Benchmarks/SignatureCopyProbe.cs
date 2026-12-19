@@ -9,6 +9,7 @@ using System.Reflection;
 using cloud.charging.open.protocols.WWCP.POI;
 using Org.BouncyCastle.Crypto.Parameters;
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.COSE;
 
 namespace WWCP_POI_Benchmarks;
 

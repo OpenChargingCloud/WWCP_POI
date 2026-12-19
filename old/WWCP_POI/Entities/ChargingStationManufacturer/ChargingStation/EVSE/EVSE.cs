@@ -27,6 +27,7 @@ using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Styx.Arrows;
 using System.Collections.Concurrent;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 #endregion
 

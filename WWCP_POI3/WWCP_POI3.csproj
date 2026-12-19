@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Hermod\Hermod\Hermod.csproj" />
+    <ProjectReference Include="..\..\COSE.NET\COSE\COSE.csproj" />
     <ProjectReference Include="..\WWCP_POI2\WWCP_POI2.csproj" />
   </ItemGroup>
 

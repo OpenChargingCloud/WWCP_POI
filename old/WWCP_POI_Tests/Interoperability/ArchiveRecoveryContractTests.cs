@@ -8,6 +8,7 @@ using cloud.charging.open.protocols.WWCP.POI;
 using NUnit.Framework;
 using org.GraphDefined.Vanaheimr.Illias;
 using static WWCP_POI_Tests.Interoperability.InteropFixture;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 namespace WWCP_POI_Tests.Interoperability;
 
