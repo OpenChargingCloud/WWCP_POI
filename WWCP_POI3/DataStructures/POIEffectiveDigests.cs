@@ -99,7 +99,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                 { RoamingNetwork.PropertyKeys.ChargingStationManufacturers,      [ .. RoamingNetwork.ChargingStationManufacturers.    Select(party => NodeOf(party, HashAlgorithm)) ] },
                                 { RoamingNetwork.PropertyKeys.EnergyMeterManufacturers,          [ .. RoamingNetwork.EnergyMeterManufacturers.        Select(party => NodeOf(party, HashAlgorithm)) ] },
                                 { RoamingNetwork.PropertyKeys.TransparencySoftwareManufacturers, [ .. RoamingNetwork.TransparencySoftwareManufacturers.Select(party => NodeOf(party, HashAlgorithm)) ] },
-                                { RoamingNetwork.PropertyKeys.ConformityAssessmentBodies,        [ .. RoamingNetwork.ConformityAssessmentBodies.      Select(party => NodeOf(party, HashAlgorithm)) ] }
+                                { RoamingNetwork.PropertyKeys.ConformityAssessmentBodies,        [ .. RoamingNetwork.ConformityAssessmentBodies.      Select(party => NodeOf(party, HashAlgorithm)) ] },
+                                // Without child arrays: each a leaf of the network, its JSON its skeleton.
+                                { RoamingNetwork.PropertyKeys.CalibrationLaboratories,           [ .. RoamingNetwork.CalibrationLaboratories.         Select(party => LeafNode(RoamingNetwork.PropertyKeys.CalibrationLaboratories, party, party.ToJSON(Embedded: true), HashAlgorithm)) ] }
                             };
 
             return root with {
@@ -144,7 +146,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                      (RoamingNetwork.PropertyKeys.ParkingOperators,                  [ .. RoamingNetwork.ParkingOperators.                Select(party => NodeOf(party, HashAlgorithm).Digest) ]),
                      (RoamingNetwork.PropertyKeys.EnergyMeterManufacturers,          [ .. RoamingNetwork.EnergyMeterManufacturers.        Select(party => NodeOf(party, HashAlgorithm).Digest) ]),
                      (RoamingNetwork.PropertyKeys.TransparencySoftwareManufacturers, [ .. RoamingNetwork.TransparencySoftwareManufacturers.Select(party => NodeOf(party, HashAlgorithm).Digest) ]),
-                     (RoamingNetwork.PropertyKeys.ConformityAssessmentBodies,        [ .. RoamingNetwork.ConformityAssessmentBodies.      Select(party => NodeOf(party, HashAlgorithm).Digest) ]) ],
+                     (RoamingNetwork.PropertyKeys.ConformityAssessmentBodies,        [ .. RoamingNetwork.ConformityAssessmentBodies.      Select(party => NodeOf(party, HashAlgorithm).Digest) ]),
+                     (RoamingNetwork.PropertyKeys.CalibrationLaboratories,           Leaves(RoamingNetwork.CalibrationLaboratories, party => party.ToJSON(Embedded: true), HashAlgorithm)) ],
 
                    HashAlgorithm));
 

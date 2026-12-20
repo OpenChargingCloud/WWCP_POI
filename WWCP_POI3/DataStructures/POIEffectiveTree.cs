@@ -141,7 +141,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 RoamingNetwork.PropertyKeys.ParkingOperators,
                 RoamingNetwork.PropertyKeys.EnergyMeterManufacturers,
                 RoamingNetwork.PropertyKeys.TransparencySoftwareManufacturers,
-                RoamingNetwork.PropertyKeys.ConformityAssessmentBodies ] },
+                RoamingNetwork.PropertyKeys.ConformityAssessmentBodies,
+                RoamingNetwork.PropertyKeys.CalibrationLaboratories ] },
 
             { RoamingNetwork.PropertyKeys.ChargingStationManufacturers,
               [ ChargingStationManufacturer.PropertyKeys.Models ] },

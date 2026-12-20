@@ -251,6 +251,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
             public const String  ConformityAssessmentBodyIds         = "conformityAssessmentBodyIds";
 
             /// <summary>
+            /// The property of its calibration laboratories, with their accreditations.
+            /// </summary>
+            public const String  CalibrationLaboratories             = "calibrationLaboratories";
+
+            /// <summary>
+            /// The property of the identifications of its calibration laboratories.
+            /// </summary>
+            public const String  CalibrationLaboratoryIds            = "calibrationLaboratoryIds";
+
+            /// <summary>
             /// The property of the hash algorithms of its effective tree (SPECIFICATION.md, section 8.3).
             /// </summary>
             public const String  TreeHashAlgorithms                  = POITreeHashAlgorithms.JSONProperty;
@@ -356,7 +366,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                               IEnumerable<EnergyMeterManufacturer>?          EnergyMeterManufacturers           = null,
                               RoamingNetworkOperator?                        Operator                           = null,
                               IEnumerable<ETagHashAlgorithm>?                TreeHashAlgorithms                 = null,
-                              IEnumerable<URL>?                              URLs                               = null)
+                              IEnumerable<URL>?                              URLs                               = null,
+                              IEnumerable<CalibrationLaboratory>?            CalibrationLaboratories            = null)
 
             : this(Id,
                    Name,
@@ -382,6 +393,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                    Operator,
                    TreeHashAlgorithms,
                    URLs,
+                   CalibrationLaboratories,
                    Checked: null)
 
         { }
@@ -430,6 +442,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                RoamingNetworkOperator?                        Operator,
                                IEnumerable<ETagHashAlgorithm>?                TreeHashAlgorithms,
                                IEnumerable<URL>?                              URLs,
+                               IEnumerable<CalibrationLaboratory>?            CalibrationLaboratories,
                                CheckedEntities?                               Checked)
 
             : base(Id,
@@ -573,6 +586,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
 
             this.certificates = CertificatesOf(conformityAssessmentBodies);
+
+            this.calibrationLaboratories = new (CalibrationLaboratories, entity => entity.Id, "calibration laboratory");
+
+            // An accreditation, by its accreditation body and its number, is one of one laboratory (SPECIFICATION.md 4.1).
+            if (check && DuplicateAccreditation(calibrationLaboratories) is String accreditationError)
+                throw new ArgumentException(accreditationError, nameof(CalibrationLaboratories));
 
             // Certificates name releases and models of this network, energy meters releases; stations and meters name the
             // certificates of their models, covering their hardware revision and firmware version.
@@ -1071,6 +1090,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                  out var conformityAssessmentBodies,
                                                                  out ErrorResponse) ||
 
+                    !POIJSON.TryParseChildren<CalibrationLaboratory>(JSON,
+                                                                 PropertyKeys.CalibrationLaboratories,
+                                                                 PropertyKeys.CalibrationLaboratoryIds,
+                                                                 "calibration laboratories",
+                                                                 CalibrationLaboratory.TryParse,
+                                                                 out var calibrationLaboratories,
+                                                                 out ErrorResponse) ||
+
                     !POIJSON.TryParseChildren<EnergyMeterManufacturer>(JSON,
                                                                  PropertyKeys.EnergyMeterManufacturers,
                                                                  PropertyKeys.EnergyMeterManufacturerIds,
@@ -1149,7 +1176,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                      EnergyMeterManufacturers:           energyMeterManufacturers,
                                      Operator:                           roamingNetworkOperator,
                                      TreeHashAlgorithms:                 treeHashAlgorithms,
-                                     URLs:                               urls
+                                     URLs:                               urls,
+                                     CalibrationLaboratories:            calibrationLaboratories
 
                                  );
 
@@ -1431,6 +1459,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (IncludeChildArrays && !conformityAssessmentBodies.IsEmpty)
                 json.Add(PropertyKeys.ConformityAssessmentBodies,        new JArray(conformityAssessmentBodies.Select(body => body.ToJSON(Embedded: true))));
+
+            if (IncludeChildArrays && !calibrationLaboratories.IsEmpty)
+                json.Add(PropertyKeys.CalibrationLaboratories,           new JArray(calibrationLaboratories.Select(laboratory => laboratory.ToJSON(Embedded: true))));
 
             if (GivenTreeHashAlgorithms.HasValue)
                 json.Add(PropertyKeys.TreeHashAlgorithms,                POITreeHashAlgorithms.ToJSON(GivenTreeHashAlgorithms.Value));
@@ -1714,6 +1745,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                        out var conformityAssessmentBodies,
                                                                        out ErrorResponse) ||
 
+                    !TryParseCBORChildren<CalibrationLaboratory>      (CBOR,
+                                                                       PropertyKeys.CalibrationLaboratories,
+                                                                       PropertyKeys.CalibrationLaboratoryIds,
+                                                                       "calibration laboratories",
+                                                                       CalibrationLaboratory.TryParse,
+                                                                       out var calibrationLaboratories,
+                                                                       out ErrorResponse) ||
+
                     !TryParseCBORChildren<EnergyMeterManufacturer>    (CBOR,
                                                                        PropertyKeys.EnergyMeterManufacturers,
                                                                        PropertyKeys.EnergyMeterManufacturerIds,
@@ -1785,7 +1824,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                      EnergyMeterManufacturers:  energyMeterManufacturers,
                                      Operator:                  roamingNetworkOperator,
                                      TreeHashAlgorithms:        treeHashAlgorithms,
-                                     URLs:                      urls
+                                     URLs:                      urls,
+                                     CalibrationLaboratories:   calibrationLaboratories
                                  );
 
                 #region Check written form
@@ -1908,6 +1948,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 cbor.Add(CBORValue.FromText(PropertyKeys.ConformityAssessmentBodies),
                          CBORValue.FromArray(conformityAssessmentBodies.
                                                  Select(body => body.ToCBOR(Embedded: true))));
+
+            if (!calibrationLaboratories.IsEmpty)
+                cbor.Add(CBORValue.FromText(PropertyKeys.CalibrationLaboratories),
+                         CBORValue.FromArray(calibrationLaboratories.
+                                                 Select(laboratory => laboratory.ToCBOR(Embedded: true))));
 
             if (GivenTreeHashAlgorithms.HasValue)
                 cbor.Add(CBORValue.FromText(PropertyKeys.TreeHashAlgorithms),  POITreeHashAlgorithms.ToCBOR(GivenTreeHashAlgorithms.Value));
@@ -2575,6 +2620,48 @@ namespace cloud.charging.open.protocols.WWCP.POI
             return null;
 
         }
+
+        #endregion
+
+        #region Calibration laboratories and their accreditations
+
+        private readonly POICollection<CalibrationLaboratory_Id, CalibrationLaboratory>  calibrationLaboratories;
+
+        /// <summary>
+        /// The calibration laboratories in this immutable network version, with their accreditations (SPECIFICATION.md 4.1).
+        /// </summary>
+        public POICollection<CalibrationLaboratory_Id, CalibrationLaboratory>  CalibrationLaboratories
+            => calibrationLaboratories;
+
+        /// <summary>
+        /// Try to get the calibration laboratory having the given identification.
+        /// </summary>
+        public Boolean TryGetCalibrationLaboratoryById(CalibrationLaboratory_Id                        LaboratoryId,
+                                                       [NotNullWhen(true)] out CalibrationLaboratory?  Laboratory)
+
+            => calibrationLaboratories.TryGet(LaboratoryId, out Laboratory);
+
+        /// <summary>
+        /// The error, when two of the given calibration laboratories, or one twice, have an accreditation of the same
+        /// accreditation body and number, both compared without case (SPECIFICATION.md 2, 4.1).
+        /// </summary>
+        internal static String? DuplicateAccreditation(IEnumerable<CalibrationLaboratory> Laboratories)
+        {
+
+            var seen = new Dictionary<(String, String), CalibrationLaboratory_Id>(Accreditation.PairComparer);
+
+            foreach (var laboratory in Laboratories)
+                foreach (var accreditation in laboratory.Accreditations)
+                    if (!seen.TryAdd(Accreditation.PairOf(accreditation), laboratory.Id))
+                        return $"The accreditation '{accreditation.Number}' of '{accreditation.AccreditationBody}' of the calibration laboratory '{laboratory.Id}' is one of the calibration laboratory '{seen[Accreditation.PairOf(accreditation)]}' already!";
+
+            return null;
+
+        }
+
+        #endregion
+
+        #region Transparency software manufacturers (continued)
 
         /// <summary>
         /// The transparency software manufacturers in this immutable network version, with their releases.

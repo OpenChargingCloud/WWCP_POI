@@ -12,17 +12,17 @@ issuers hand them out, and anybody checks them against `QA`, its parties and the
 models, and the meter as `QA` names it.
 
 `SAALE` declares the conformity of its AC meter model `SM-3`, the PTB states its EU-type examination certificate and
-approves the quality system of `SAALE`, and a calibration laboratory, `EM-LAB`, which `OCC` adds to `QA` first, states
-the calibration of the `SM-3` of `DE*GEF*E2*1`, the AC EVSE of Jena Paradies.
+approves the quality system of `SAALE`, and a calibration laboratory, `EM-LAB`, which `OCC` adds to `QA` first with its
+accreditation, states the calibration of the `SM-3` of `DE*GEF*E2*1`, the AC EVSE of Jena Paradies.
 
 | | Signed by | |
 |---|---|---|
 | revisions 0 to 7 of epoch 2 | see [example A11](exampleA11.md) to [example A13](exampleA13.md) | |
-| revision 8 of epoch 2 | the quorum of `OCC`, and the new identity key of `EM-LAB` as the proof | the calibration laboratory `EM-LAB` |
+| revision 8 of epoch 2 | the quorum of `OCC`, and the new identity key of `EM-LAB` as the proof | the calibration laboratory `EM-LAB`, accredited by the DAkkS for energy meters |
 | `DE-26-M-PTB-0108`, a D-CoC | the PTB, its key for `certificates` | module B under the MID: the `SM-3` of `SAALE`, hardware 1.4, firmware 1.0.7 |
 | `DE-26-QS-PTB-0042`, a D-CoC | the PTB, its key for `certificates` | module D under the MID: the quality system of `SAALE`, scope MI-003, no model |
 | `DoC-SM-3-2026-01`, a DDoC | `SAALE`, its key for `models` | the `SM-3` under the MID, the EMC and RoHS directives, with `DE-26-M-PTB-0108` and `DE-26-QS-PTB-0042` of the notified body `0102` |
-| `DCC-2026-0815`, a DCC | `EM-LAB`, its key for `certificates` | the energy meter `DE*GEF*M2*1` of `DE*GEF*E2*1`, an `SM-3` |
+| `DCC-2026-0815`, a DCC | `EM-LAB`, its key for `calibrationCertificates` | the energy meter `DE*GEF*M2*1` of `DE*GEF*E2*1`, an `SM-3` |
 
 The code is [exampleA14.cs](csharp/exampleA14.cs), called by [Program.cs](csharp/Program.cs) with what example A11 left:
 
@@ -32,7 +32,8 @@ ExampleA14.Run(a11);
 ExampleA14.Validate();
 ```
 
-The private keys of `EM-LAB` are kept in `EM-LAB/`, ML-DSA-65 like those of the PTB. The PTB signs with its key of
+The private keys of `EM-LAB` are kept in `EM-LAB/`, ML-DSA-65 like those of the PTB, and an ES256 key its laboratory
+software signs the XML certificates of [example A17](exampleA17.md) with. The PTB signs with its key of
 [example A13](exampleA13.md), `SAALE` with its key of [example A2](exampleA2.md), each read from the PEM file its
 organization keeps it in. The documents are published as `published/PTB-DE-26-M-PTB-0108.json`,
 `published/PTB-DE-26-QS-PTB-0042.json`, `published/SAALE-DoC-SM-3-2026-01.json` and
@@ -41,19 +42,34 @@ organization keeps it in. The documents are published as `published/PTB-DE-26-M-
 
 ## 1. The roaming network operator adds a calibration laboratory
 
-A calibration certificate is issued by a conformity assessment body of the network, the laboratory it names. `EM-LAB`
-is accredited for calibrations, and no notified body: it names no number and no legislation. It makes an identity key,
-a key for `certificates` and a key for `party`, its own properties. Two holders of `OCC` sign the change set adding it,
-its new identity key signs as the proof that it holds it, as for the PTB in example A13.
+A calibration certificate is issued by a calibration laboratory of the network, the one it names: a party of its own,
+no conformity assessment body, which is a notified body with a number and legislations. What makes a laboratory one is
+its accreditation after ISO/IEC 17025 by a national accreditation body, here the DAkkS, for the types of items it
+calibrates ([CalibrationLaboratory](../docs/CalibrationLaboratory.md)). The accreditations are the roaming network
+operator's to state: it vets the laboratory, the laboratory changes its other properties itself. `EM-LAB` holds the
+accreditation `D-K-12345-01-00` for energy meters, from 1 March 2025 to the end of 28 February 2030.
+
+`EM-LAB` makes an identity key, a key for `calibrationCertificates`, a key for `party`, its own properties, and a second
+key for `calibrationCertificates`, ES256, its laboratory software signs the XML certificates of the PTB with
+([example A17](exampleA17.md)), for ten years, longer than the calibration of a meter holds. Two holders of `OCC` sign the
+change set adding it, its new identity key signs as the proof that it holds it, as for the PTB in example A13.
 
 ```csharp
-var lab = new ConformityAssessmentBody(
+var lab = new CalibrationLaboratory(
               labId,
-              I18NString.Create(Languages.en, "Jena Energy Meter Calibration Laboratory"),
-              Homepage:      URL.Parse("https://www.em-lab.example"),
-              IdentityKeys:  [ POIPublicKey.From(labIdentityKey.Private) ],
-              SigningKeys:   [ POIPublicKey.From(labCertificatesKey.Private, NotAfter: now.AddYears(1), Usages: [ POIKeyUsages.Certificates ]),
-                               POIPublicKey.From(labPartyKey.       Private, NotAfter: now.AddYears(1), Usages: [ POIKeyUsages.Party        ]) ]
+              ImmutableI18NString.Create(Languages.en, "Jena Energy Meter Calibration Laboratory"),
+              Homepage:        URL.Parse("https://www.em-lab.example"),
+              Accreditations:  [ new Accreditation("DAkkS",
+                                                   accreditationNumber,
+                                                   [ QIDigitalItem.EnergyMeterType ],
+                                                   DateTimeOffset.Parse("2025-03-01T00:00:00.000Z"),
+                                                   DateTimeOffset.Parse("2030-02-28T23:59:59.999Z"),
+                                                   Scope:     ImmutableI18NString.Create(Languages.en, "Electrical energy meters, active energy, accuracy classes A to C"),
+                                                   ScopeURL:  URL.Parse("https://www.dakks.example/as/D-K-12345-01-00.pdf")) ],
+              IdentityKeys:    [ POIPublicKey.From(labIdentityKey.Private) ],
+              SigningKeys:     [ POIPublicKey.From(labCertificatesKey.Private, NotAfter: now.AddYears(1),  Usages: [ POIKeyUsages.CalibrationCertificates ]),
+                                 POIPublicKey.From(labPartyKey.       Private, NotAfter: now.AddYears(1),  Usages: [ POIKeyUsages.Party                   ]),
+                                 POIPublicKey.From(labXMLKey.         Private, NotAfter: now.AddYears(10), Usages: [ POIKeyUsages.CalibrationCertificates ]) ]
           );
 ```
 
@@ -132,7 +148,7 @@ Its JSON names the manufacturer where a certificate of a model names its model:
 ```
 
 ```
-Signed by the key of the PTB for itself: The signing key 'e8402c9e739c2db5aaefb2c7640f10107908d89d7b575b2500470e3e138cfea3' of the conformity assessment body 'PTB' may not sign 'certificates', only 'party'!
+Signed by the key of the PTB for itself: The signing key '68ee6fd8317e8a1139df39887e972ec0765a7c40f3097cb78955fc70daca899f' of the conformity assessment body 'PTB' may not sign 'certificates', only 'party'!
 The PTB: DE-26-M-PTB-0108, module B under the MID, for the SM-3 of SAALE, signed with ML-DSA-65
 The PTB: DE-26-QS-PTB-0042, module D under the MID, for the quality system of SAALE, scope MI-003, signed with ML-DSA-65
 ```
@@ -163,7 +179,7 @@ if (!declaration.TryVerify(qa, out error, now) || !declaration.TryVerify(typeExa
 ```
 
 ```
-Signed by the roaming network operator: The key 'e7666bc83698261695ef3102e4e06f1045edd2004145f06e54c332955e80ef2b' of the digital declaration of conformity 'DoC-SM-3-2026-01' is no signing key of the energy meter manufacturer 'SAALE'!
+Signed by the roaming network operator: The key '7407cb5abbaf0b8a0b35f2010f2130ad8cae3be0105228e20943d2b970e95046' of the digital declaration of conformity 'DoC-SM-3-2026-01' is no signing key of the energy meter manufacturer 'SAALE'!
 SAALE: DoC-SM-3-2026-01, the SM-3 under the MID, EMC, RoHS, naming DE-26-M-PTB-0108 and DE-26-QS-PTB-0042, signed with ES256
 ```
 
@@ -176,7 +192,8 @@ revision and the firmware version its energy meter template `DE*GEF*EMT_AC` give
 [example A3](exampleA3.md). Its measurement results are the error of the active energy at four currents, each with its
 expanded uncertainty and the maximum permissible error of class B as its limits, under the temperature measured, by the
 method of EN 50470-3; a statement of conformity, the responsible persons, the main signer among them, and when the meter
-is to be calibrated again follow. It is signed by the laboratory's key for `certificates`.
+is to be calibrated again follow. Its code is the number of the accreditation of `EM-LAB`. It is signed by the
+laboratory's key for `calibrationCertificates`.
 
 ```csharp
 var calibration = new DigitalCalibrationCertificate(
@@ -189,7 +206,7 @@ var calibration = new DigitalCalibrationCertificate(
                       [ new DCCMeasurementResult(ImmutableI18NString.Create(Languages.en, "Measurement error of the active energy"),
                                                  [ LoadPoint("Imin", 0.25m, 0.42m, 1.5m), … ], …) ],
                       PerformanceLocation:        DCCPerformanceLocation.Customer,
-                      CalibrationLaboratoryCode:  "D-K-12345-01-00",
+                      CalibrationLaboratoryCode:  accreditationNumber,
                       …,
                       RecalibrationDue:           now.AddYears(8)
                   ).Sign(labCertificatesKey.Private, POIPublicKey.From(labCertificatesKey.Private).Id, labCertificatesKey.Algorithm);
@@ -217,8 +234,9 @@ each document from its file:
   under one of its legislations: the type examination for its model in all its hardware revisions and firmware
   versions, the approval for the quality system of the manufacturer of its model, of its kind, with energy meters in
   its scope;
-- the calibration certificate: signed by a key of its laboratory that may sign `certificates`; its item the meter of
-  `QA` as it is at runtime, of the same manufacturer, model, serial number, hardware revision and firmware version: a
+- the calibration certificate: of a calibration laboratory of `QA`, signed by its key that may sign
+  `calibrationCertificates`; the laboratory accredited when it signed for the type of its item, an energy meter, and
+  its code, if it names one, the number of that accreditation; its item the meter of `QA` as it is at runtime, of the same manufacturer, model, serial number, hardware revision and firmware version: a
   meter changed since is no longer the one calibrated. Each measurement within its limits, and both certificates of
   conformity cover the meter: the type examination as one of its model, in one of its hardware revisions and firmware
   versions, the approval as an energy meter of `SAALE`, of a kind in its scope, MI-003.
@@ -229,19 +247,20 @@ DE-26-M-PTB-0108, by the PTB, notified body 0102: valid
   module B, under the MID (Directive 2014/32/EU), for the SM-3 of SAALE, hardware 1.4, firmware 1.0.7
   The type SM-3 meets the essential requirements of the MID, Annex I and Annex V (MI-003), accuracy class B.
 DE-26-QS-PTB-0042, by the PTB, notified body 0102: valid
-  module D, under the MID (Directive 2014/32/EU), for the quality system of SAALE, scope MI-003, until 2029-10-27
+  module D, under the MID (Directive 2014/32/EU), for the quality system of SAALE, scope MI-003, until 2029-12-20
   The quality system of SAALE for production, final product inspection and testing meets the MID, Annex II, module D, for MI-003. Subject to the surveillance of the notified body.
 DoC-SM-3-2026-01, by SAALE, the manufacturer of the SM-3: valid
   under the MID (Directive 2014/32/EU), EMC (Directive 2014/30/EU), RoHS (Directive 2011/65/EU); signed in Halle (Saale) by Jane Doe, Managing director
   DE-26-M-PTB-0108 of the notified body 0102, the PTB, module B: the certificate it names
   DE-26-QS-PTB-0042 of the notified body 0102, the PTB, module D: the certificate it names
 DCC-2026-0815, by EM-LAB, D-K-12345-01-00: valid
+  accredited by the DAkkS, D-K-12345-01-00, after ISO/IEC 17025:2017, for EnergyMeter, 2025-03-01 to 2030-02-28
   the energy meter 'DE*GEF*M2*1', the SM-3 of SAALE of serial number ACM-2026-002-1, hardware 1.4, firmware 1.0.7: as QA names it
   Imin  0.25 A  +0.42 % ± 0.08 % (k = 2), limits ± 1.5 %: Pass
   Itr   0.5 A   -0.18 % ± 0.08 % (k = 2), limits ± 1.0 %: Pass
   Iref  5 A     +0.06 % ± 0.08 % (k = 2), limits ± 1.0 %: Pass
   Imax  63 A    -0.21 % ± 0.08 % (k = 2), limits ± 1.0 %: Pass
-  passes: True; recalibration due 2034-10-27; signed by Dr. Erika Mustermann, Head of laboratory
+  passes: True; recalibration due 2034-12-20; signed by Dr. Erika Mustermann, Head of laboratory
   DE-26-M-PTB-0108 covers it: its model, hardware revision and firmware version
   DE-26-QS-PTB-0042 covers it: an energy meter of SAALE, of MI-003
 ```
@@ -250,11 +269,13 @@ DCC-2026-0815, by EM-LAB, D-K-12345-01-00: valid
 ## 6. What is refused
 
 a) The calibration certificate with another error at Imax, changed after it was signed: its signature is not the one
-of its content. b) The certificates of conformity for the meter of `DE*GEF*E1*1`, a `KDM-500` of `KERNBERG`: the type
-examination covers the `SM-3` only, the approval of the quality system the meters of `SAALE` only.
+of its content. b) The calibration certificate naming another code, `D-K-99999-01-00`, signed by `EM-LAB` all the same:
+no accreditation of the laboratory. c) The certificates of conformity for the meter of `DE*GEF*E1*1`, a `KDM-500` of
+`KERNBERG`: the type examination covers the `SM-3` only, the approval of the quality system the meters of `SAALE` only.
 
 ```
 Another error at Imax: The signature of the digital calibration certificate 'DCC-2026-0815' is invalid: The signature is invalid!
+Another accreditation: The calibration laboratory code 'D-K-99999-01-00' of the digital calibration certificate 'DCC-2026-0815' is no accreditation of the calibration laboratory 'EM-LAB' for an energy meter valid at 2026-12-20T18:55:27.268Z!
 DE-26-M-PTB-0108 for the meter of DE*GEF*E1*1: The energy meter 'DE*GEF*M1*1' is no 'SM-3' of 'SAALE'!
 DE-26-QS-PTB-0042 for the meter of DE*GEF*E1*1: The energy meter 'DE*GEF*M1*1' is none of 'SAALE'!
 ```
@@ -269,12 +290,14 @@ DE-26-QS-PTB-0042 for the meter of DE*GEF*E1*1: The energy meter 'DE*GEF*M1*1' i
   refused, as it should be; one of a revision checked later, e.g. at a checkpoint, needs that version of `QA`.
 - `SAALE` signs with its ES256 key of example A2: the documents are no commits, and the algorithms of epoch 2 do not bind
   them. Whether they should, is open.
-- The structure follows the PTB DCC 3.x and the D-CoC of NoBoMet where the network needs them, in JSON, not their XML,
-  and the signature is one of POI, not XAdES. The documents do not replace the ones the law asks for.
+- The structure follows the PTB DCC 3.x and the D-CoC of NoBoMet where the network needs them, in JSON, and the
+  signature is one of POI. The calibration certificate in the XML of the PTB itself, with an XML signature, is
+  [example A17](exampleA17.md); the D-CoC and the DDoC have JSON only. The documents do not replace the ones the law
+  asks for.
 - The scope of a quality system is checked as far as its categories are known: MI-003 takes energy meters, another
   category any kind. Whether a meter was produced under the quality system, and while it was approved, the documents do
   not tell.
-- The names, numbers, persons, URLs and measurement results of `EM-LAB`, the PTB and `SAALE` are examples, not those of
+- The names, numbers, persons, URLs and measurement results of `EM-LAB`, the DAkkS, the PTB and `SAALE` are examples, not those of
   real bodies, documents and people.
 
 

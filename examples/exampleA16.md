@@ -142,16 +142,16 @@ no settlement; an order of another merchant is refused; and a step 2 naming anot
 signed, is caught by the settlement, which names the start value the meter gave at the start.
 
 ```
-The app, at DE*GEF*E1*1: the EV Taler tariff DE*GEF*T_DC, priced by the price statement 281a351d…, sequence 3: current True
+The app, at DE*GEF*E1*1: the EV Taler tariff DE*GEF*T_DC, priced by the price statement 9249bcf8…, sequence 3: current True
 Step 1, order 2026.309-01GEF1: 0 to 5 kWh at 0.59 €/kWh 2.95 €, flat fee 0.00 €, reserve 1.00 €, 3.95 €: exact
 The start value of DE*GEF*M1*1, OCMF, as the station sends it with OCPP 2.1: OCMF|{"FV":"1.0","GI":"GraphDefined GD-DC300","GS":"DE*GEF*S…
 Step 2, order 2026.309-02GEF1: 5 to 10 kWh, 2.95 €: exact; the start value 1234.567 kWh of DE*GEF*M1*1, serial DCM-2026-001-1
 Settled by DE*GEF, ML-DSA-65: 8.214 kWh, 4.85 €; paid 6.90 €, refunded 2.05 €
-Kept: driver/evidence-DE_GEF_E1_1-evTaler.json, 165 KiB
+Kept: driver/evidence-DE_GEF_E1_1-evTaler.json, 166 KiB
 
-Was this the operator's price when the session began? DE*GEF*T_DC, 0.59 €/kWh by the price statement 281a351d…, signed by DE*GEF, current at 2026-11-05 20:21:12Z
+Was this the operator's price when the session began? DE*GEF*T_DC, 0.59 €/kWh by the price statement 9249bcf8…, signed by DE*GEF, current at 2026-12-20 18:55:28Z
 Did I pay the operator? 2 orders, each of the merchant ESMBKNR5… the station proof gives, with exchanges of its evTaler
-Did I get what I paid for? 1234.567 kWh to 1242.781 kWh, 8.214 kWh, both signed by DE*GEF*M1*1, serial DCM-2026-001-1, key 9daac24d…
+Did I get what I paid for? 1234.567 kWh to 1242.781 kWh, 8.214 kWh, both signed by DE*GEF*M1*1, serial DCM-2026-001-1, key 55eddca7…
 Was the rest refunded? 4.85 € of 6.90 €, exact by the tariff; 2.05 € refunded, signed by DE*GEF with its key for payments
 
 Another price: The signature of the settlement statement is invalid: The signature is invalid!

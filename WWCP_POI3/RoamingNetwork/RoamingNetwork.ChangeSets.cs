@@ -113,6 +113,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                      Operator,
                                      GivenTreeHashAlgorithms,
                                      URLs,
+                                     calibrationLaboratories,
                                      // The version it copies was checked: the copy is not checked again.
                                      new CheckedEntities(
                                          [ .. energyMeters.Values ],
@@ -748,6 +749,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var parkingOps            = new Dictionary<ParkingOperator_Id, ParkingOperator>(parkingOperators.Index);
             var softwareManufacturers = new Dictionary<TransparencySoftwareManufacturer_Id, TransparencySoftwareManufacturer>(transparencySoftwareManufacturers.Index);
             var bodies                = new Dictionary<ConformityAssessmentBody_Id, ConformityAssessmentBody>(conformityAssessmentBodies.Index);
+            var laboratories          = new Dictionary<CalibrationLaboratory_Id, CalibrationLaboratory>(calibrationLaboratories.Index);
             var meterManufacturers    = new Dictionary<EnergyMeterManufacturer_Id, EnergyMeterManufacturer>(energyMeterManufacturers.Index);
             var changesWithOldValues  = ImmutableArray.CreateBuilder<RoamingNetworkChange>(ChangeSet.Changes.Length);
 
@@ -1303,6 +1305,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 #endregion
 
+                #region Calibration laboratories
+
+                else if (change.EntityType == nameof(CalibrationLaboratory))
+                {
+                    if (!TryApplyRegistryChange(CalibrationLaboratoryRegistry, change, index, stamp, AsHeld, laboratories, out currentValue, out heldValue, out ErrorResponse))
+                        return false;
+                }
+
+                #endregion
+
                 #region Charging pools, charging stations and EVSEs
 
                 else if (IsInfrastructure(change.EntityType))
@@ -1398,6 +1410,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                  ForeignConformityCertificate(bodies.Values) ??
                  DuplicateConformityCertificate(bodies.Values) ??
                  DuplicateNotifiedBodyNumber(bodies.Values) ??
+                 DuplicateAccreditation(laboratories.Values) ??
                  UnknownCertificateReference(operators.Values, gridOps.Values, softwares, certificates, manufacturers, meterManufacturers) ??
                  DuplicateEnergyMeterGroup(allEnergyMeterGroups)       ??
                  DuplicateProviderGroup(operators.Values, providers.Values) ??
@@ -1482,6 +1495,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                  networkOperators.Values.SingleOrDefault(),
                                  treeHashAlgorithms,
                                  urls,
+                                 laboratories.Values,
                                  // Checked above: it is not checked again.
                                  new CheckedEntities(
                                      allEnergyMeters,

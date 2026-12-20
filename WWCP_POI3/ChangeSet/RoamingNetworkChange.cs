@@ -1411,6 +1411,50 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region Add                   (CalibrationLaboratory)
+
+        /// <summary>
+        /// Add the given calibration laboratory to its roaming network, with its keys and its accreditations, both the
+        /// roaming network operator's to state.
+        /// </summary>
+        /// <param name="CalibrationLaboratory">The new calibration laboratory.</param>
+        public static RoamingNetworkChange Add(CalibrationLaboratory CalibrationLaboratory)
+
+            => Add(nameof(POI.CalibrationLaboratory),
+                   CalibrationLaboratory.Id.ToString(),
+                   CalibrationLaboratory.ToJSON(Embedded: true));
+
+        /// <summary>
+        /// Remove the given calibration laboratory, optionally checking its complete previous JSON representation.
+        /// </summary>
+        public static RoamingNetworkChange Remove(CalibrationLaboratory_Id  CalibrationLaboratoryId,
+                                                  JToken?                   OldValue                  = null)
+
+            => Remove(nameof(POI.CalibrationLaboratory),
+                      CalibrationLaboratoryId.ToString(),
+                      OldValue);
+
+        /// <summary>
+        /// Update one property of the given calibration laboratory, optionally asserting its previous value.
+        /// </summary>
+        public static RoamingNetworkChange UpdateProperty(CalibrationLaboratory  CalibrationLaboratory,
+                                                          String                 PropertyName,
+                                                          JToken?                OldValue,
+                                                          JToken                 NewValue)
+
+            => UpdateProperty(nameof(POI.CalibrationLaboratory), CalibrationLaboratory.Id.ToString(), PropertyName, OldValue, NewValue);
+
+        /// <summary>
+        /// Remove one property of the given calibration laboratory, optionally asserting its previous value.
+        /// </summary>
+        public static RoamingNetworkChange RemoveProperty(CalibrationLaboratory  CalibrationLaboratory,
+                                                          String                 PropertyName,
+                                                          JToken?                OldValue   = null)
+
+            => RemoveProperty(nameof(POI.CalibrationLaboratory), CalibrationLaboratory.Id.ToString(), PropertyName, OldValue);
+
+        #endregion
+
         #region Add                   (ConformityCertificate, ConformityAssessmentBodyId)
 
         /// <summary>

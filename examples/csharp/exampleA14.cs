@@ -19,13 +19,14 @@ public static class ExampleA14
     // manufacturers and the meter as QA names it.
 
 
-    internal static readonly ConformityAssessmentBody_Id        labId              = ConformityAssessmentBody_Id.      Parse("EM-LAB");
+    internal static readonly CalibrationLaboratory_Id           labId              = CalibrationLaboratory_Id.         Parse("EM-LAB");
     internal static readonly EnergyMeterModel_Id                sm3                = EnergyMeterModel_Id.              Parse("SM-3");
     internal static readonly EVSE_Id                            EVSEId             = EVSE_Id.                          Parse("DE*GEF*E2*1");
     internal static readonly DigitalCertificateOfConformity_Id  typeExaminationId  = DigitalCertificateOfConformity_Id.Parse("DE-26-M-PTB-0108");
     internal static readonly DigitalCertificateOfConformity_Id  qualitySystemId    = DigitalCertificateOfConformity_Id.Parse("DE-26-QS-PTB-0042");
     internal static readonly DigitalDeclarationOfConformity_Id  declarationId      = DigitalDeclarationOfConformity_Id.Parse("DoC-SM-3-2026-01");
     internal static readonly DigitalCalibrationCertificate_Id   calibrationId      = DigitalCalibrationCertificate_Id. Parse("DCC-2026-0815");
+    internal const           String                             accreditationNumber = "D-K-12345-01-00";
 
     /// <summary>
     /// The EU-type examination certificate of the SM-3, as the PTB hands it out.
@@ -56,24 +57,38 @@ public static class ExampleA14
 
         #region 1. The roaming network operator adds a calibration laboratory
 
-        // EM-LAB calibrates energy meters, accredited for it, and is no notified body; its keys are of epoch 2, ML-DSA: one
-        // for its certificates, one for itself.
+        // EM-LAB calibrates energy meters, accredited for it by the DAkkS after ISO/IEC 17025: a calibration laboratory, a
+        // party of its own, no conformity assessment body. Its keys are of epoch 2, ML-DSA: one for its calibration
+        // certificates, one for itself; and an ES256 key its laboratory software signs the XML certificates of the PTB with
+        // (example A17), for ten years, longer than the calibration of a meter holds.
         var labIdentityKey      = COSEKeyPair.NewMLDsa65();
         var labCertificatesKey  = COSEKeyPair.NewMLDsa65();
         var labPartyKey         = COSEKeyPair.NewMLDsa65();
+        var labXMLKey           = COSEKeyPair.NewES256();
 
         Directory.CreateDirectory("EM-LAB");
         Helpers.SaveKey(labIdentityKey.Private,      "EM-LAB/identity-privateKey.pem");
-        Helpers.SaveKey(labCertificatesKey.Private,  "EM-LAB/signing-certificates-privateKey.pem");
+        Helpers.SaveKey(labCertificatesKey.Private,  "EM-LAB/signing-calibrationCertificates-privateKey.pem");
         Helpers.SaveKey(labPartyKey.Private,         "EM-LAB/signing-party-privateKey.pem");
+        Helpers.SaveKey(labXMLKey.Private,           "EM-LAB/signing-xml-privateKey.pem");
 
-        var lab           = new ConformityAssessmentBody(
+        // Its accreditation is the roaming network operator's to state, which vets the laboratory: by the DAkkS, its
+        // number, for energy meters, from when until when.
+        var lab           = new CalibrationLaboratory(
                                 labId,
-                                I18NString.Create(Languages.en, "Jena Energy Meter Calibration Laboratory"),
-                                Homepage:      URL.Parse("https://www.em-lab.example"),
-                                IdentityKeys:  [ POIPublicKey.From(labIdentityKey.Private) ],
-                                SigningKeys:   [ POIPublicKey.From(labCertificatesKey.Private, NotAfter: now.AddYears(1), Usages: [ POIKeyUsages.Certificates ]),
-                                                 POIPublicKey.From(labPartyKey.       Private, NotAfter: now.AddYears(1), Usages: [ POIKeyUsages.Party        ]) ]
+                                ImmutableI18NString.Create(Languages.en, "Jena Energy Meter Calibration Laboratory"),
+                                Homepage:        URL.Parse("https://www.em-lab.example"),
+                                Accreditations:  [ new Accreditation("DAkkS",
+                                                                     accreditationNumber,
+                                                                     [ QIDigitalItem.EnergyMeterType ],
+                                                                     DateTimeOffset.Parse("2025-03-01T00:00:00.000Z"),
+                                                                     DateTimeOffset.Parse("2030-02-28T23:59:59.999Z"),
+                                                                     Scope:     ImmutableI18NString.Create(Languages.en, "Electrical energy meters, active energy, accuracy classes A to C"),
+                                                                     ScopeURL:  URL.Parse("https://www.dakks.example/as/D-K-12345-01-00.pdf")) ],
+                                IdentityKeys:    [ POIPublicKey.From(labIdentityKey.Private) ],
+                                SigningKeys:     [ POIPublicKey.From(labCertificatesKey.Private, NotAfter: now.AddYears(1), Usages: [ POIKeyUsages.CalibrationCertificates ]),
+                                                   POIPublicKey.From(labPartyKey.       Private, NotAfter: now.AddYears(1), Usages: [ POIKeyUsages.Party                   ]),
+                                                   POIPublicKey.From(labXMLKey.         Private, NotAfter: now.AddYears(10), Usages: [ POIKeyUsages.CalibrationCertificates ]) ]
                             );
 
         // Who is a member is the roaming network operator's: two of its holders; the new identity key signs as the proof
@@ -239,7 +254,7 @@ public static class ExampleA14
                                                              UsedMethods:          [ new QIDigitalStandard("EN 50470-3:2022", ImmutableI18NString.Create(Languages.en, "Accuracy test of static meters")) ],
                                                              InfluenceConditions:  [ new QIDigitalQuantity(23.1m, @"\degreecelsius", RefType: "basic_temperature", ExpandedUncertainty: 0.5m, CoverageFactor: 2) ]) ],
                                   PerformanceLocation:        DCCPerformanceLocation.Customer,
-                                  CalibrationLaboratoryCode:  "D-K-12345-01-00",
+                                  CalibrationLaboratoryCode:  accreditationNumber,
                                   Customer:                   "GraphDefined Charging Solutions",
                                   OrderNumber:                "PO-2026-0815",
                                   Statements:                 [ new DCCStatement(ImmutableI18NString.Create(Languages.en, "The meter conforms to its accuracy class B."),
@@ -337,13 +352,21 @@ public static class ExampleA14
 
         }
 
-        // d) The calibration certificate: of a laboratory of QA, signed by its key for certificates; its item the meter as QA
-        //    names it at runtime, its measurement results within their limits, and its meter one both certificates of
+        // d) The calibration certificate: of a calibration laboratory of QA, signed by its key for calibration certificates;
+        //    accredited for energy meters when it signed, its code the number of that accreditation; its item the meter as
+        //    QA names it at runtime, its measurement results within their limits, and its meter one both certificates of
         //    conformity cover.
         if (!DigitalCalibrationCertificate.TryParse(File.ReadAllText(CalibrationCertificate), out var calibration, out error))
             Helpers.Fail(error);
 
+        if (!qa.TryGetCalibrationLaboratoryById(calibration.CalibrationLaboratoryId, out var laboratory))
+            Helpers.Fail($"QA has no calibration laboratory '{calibration.CalibrationLaboratoryId}'");
+
+        if (!laboratory.TryGetAccreditation(calibration.Item.Type, calibration.Signature!.SignedAt, out var accreditation))
+            Helpers.Fail($"QA names no accreditation of '{calibration.CalibrationLaboratoryId}' for the item of {calibration.Id}");
+
         Console.WriteLine($"{calibration.Id}, by {calibration.CalibrationLaboratoryId}, {calibration.CalibrationLaboratoryCode}: {(calibration.TryVerify(qa, out error, now) ? "valid" : error)}");
+        Console.WriteLine($"  accredited by the {accreditation.AccreditationBody}, {accreditation.Number}, after {accreditation.Standard}, for {String.Join(", ", accreditation.ItemTypes)}, {accreditation.ValidFrom:yyyy-MM-dd} to {accreditation.ValidUntil:yyyy-MM-dd}");
         Console.WriteLine($"  the {calibration.Item.Text}, the {calibration.Item.ModelId} of {calibration.Item.ManufacturerId} of serial number {calibration.Item.SerialNumber}, hardware {calibration.Item.HardwareRevision}, firmware {calibration.Item.FirmwareVersion}: as QA names it");
 
         foreach (var measurement in calibration.MeasurementResults)
@@ -371,7 +394,15 @@ public static class ExampleA14
 
         Console.WriteLine($"Another error at Imax: {(DigitalCalibrationCertificate.TryParse(changed, out var changedCalibration, out error) && changedCalibration.TryVerify(qa, out error, now) ? "valid" : error)}");
 
-        // b) The certificates of conformity for the DC meter of DE*GEF*E1*1, a KDM-500 of KERNBERG.
+        // b) The calibration certificate naming a code which is no accreditation of the laboratory, signed by it all the
+        //    same.
+        var otherCode = Helpers.ReadJSON(CalibrationCertificate);
+        otherCode.Remove("signature");
+        otherCode["calibrationLaboratoryCode"] = "D-K-99999-01-00";
+
+        Console.WriteLine($"Another accreditation: {(DigitalCalibrationCertificate.TryParse(otherCode, out var otherCalibration, out error) && Signed(otherCalibration, "EM-LAB/signing-calibrationCertificates-privateKey.pem", COSEAlgorithm.MLDsa65).TryVerify(qa, out error, now) ? "valid" : error)}");
+
+        // c) The certificates of conformity for the DC meter of DE*GEF*E1*1, a KDM-500 of KERNBERG.
         if (!qa.TryGetChargingStationOperatorById(ExampleA2.gefId, out var gef))
             Helpers.Fail($"QA has no charging station operator '{ExampleA2.gefId}'");
 

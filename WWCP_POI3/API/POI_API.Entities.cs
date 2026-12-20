@@ -126,6 +126,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
     /// GET ~/RNs/{RN_Id}/CABs/{CAB_Id}                                            a conformity assessment body, with its certificates;
     ///     ?without=certificates leaves them out, which ~/RNs/{RN_Id}/CABs/{CAB_Id}/certificates lists
     /// GET ~/RNs/{RN_Id}/CABs/{CAB_Id}/certificates/{Certificate_Id}                              a certificate of the body
+    /// GET ~/RNs/{RN_Id}/CLs                                                      its calibration laboratories, in short
+    /// GET ~/RNs/{RN_Id}/CLs/{CL_Id}                                              a calibration laboratory, with its accreditations
     /// GET ~/RNs/{RN_Id}/POs                                                      its parking operators, in short
     /// GET ~/RNs/{RN_Id}/POs/{PO_Id}                                              a parking operator;
     ///     ?without=parkingGarages,parkingSpaces,parkingSpaceTemplates,parkingSpaceGroups,parkingSensors,parkingProducts,
@@ -200,7 +202,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// What a roaming network may leave out: what it holds, each of them with a list of its own.
         /// </summary>
-        private static readonly String[]     RoamingNetworkOmittables = [ "chargingStationManufacturers", "chargingStationOperators", "conformityAssessmentBodies", "eMobilityProviders", "energyMeterManufacturers", "gridOperators", "parkingOperators", "transparencySoftwareManufacturers" ];
+        private static readonly String[]     RoamingNetworkOmittables = [ "calibrationLaboratories", "chargingStationManufacturers", "chargingStationOperators", "conformityAssessmentBodies", "eMobilityProviders", "energyMeterManufacturers", "gridOperators", "parkingOperators", "transparencySoftwareManufacturers" ];
 
         /// <summary>
         /// The view of a collection as a list of its children as their parent embeds them.
@@ -392,7 +394,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             #endregion
 
-            #region ~/RNs/{RN_Id}/CSOs, GOs, EMPs, CSMs, EMMs, TSMs, CABs, POs
+            #region ~/RNs/{RN_Id}/CSOs, GOs, EMPs, CSMs, EMMs, TSMs, CABs, CLs, POs
 
             AddListHandlers(roamingNetworkPath, "CSOs",  roamingNetwork => roamingNetwork.ChargingStationOperators,      EntitySummaries);
             AddListHandlers(roamingNetworkPath, "GOs",   roamingNetwork => roamingNetwork.GridOperators,                 EntitySummaries);
@@ -401,6 +403,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             AddListHandlers(roamingNetworkPath, "EMMs",  roamingNetwork => roamingNetwork.EnergyMeterManufacturers,      EntitySummaries);
             AddListHandlers(roamingNetworkPath, "TSMs",  roamingNetwork => roamingNetwork.TransparencySoftwareManufacturers, EntitySummaries);
             AddListHandlers(roamingNetworkPath, "CABs",  roamingNetwork => roamingNetwork.ConformityAssessmentBodies,    EntitySummaries);
+            AddListHandlers(roamingNetworkPath, "CLs",   roamingNetwork => roamingNetwork.CalibrationLaboratories,       EntitySummaries);
             AddListHandlers(roamingNetworkPath, "POs",   roamingNetwork => roamingNetwork.ParkingOperators,              EntitySummaries);
 
             #endregion
@@ -1238,6 +1241,27 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                            [ ConformityAssessmentBody.PropertyKeys.Certificates ],
                                                                            "a conformity assessment body")
                                              : EntityErrorResponse(request, HTTPStatusCode.NotFound, $"The conformity assessment body '{conformityAssessmentBodyId}' is unknown in the roaming network '{roamingNetwork.Id}'!");
+
+                              });
+
+            #endregion
+
+            #region ~/RNs/{RN_Id}/CLs/{CL_Id}
+
+            AddEntityHandlers(roamingNetworkPath + "/CLs/{calibrationLaboratoryId}",
+                              request => {
+
+                                  if (!TryGetRequestedRoamingNetwork(request, out var roamingNetwork, out var errorResponse))
+                                      return errorResponse;
+
+                                  if (!CalibrationLaboratory_Id.TryParse(request.ParsedURLParameters[1], out var calibrationLaboratoryId))
+                                      return EntityErrorResponse(request, HTTPStatusCode.BadRequest, "Invalid calibration laboratory identification!");
+
+                                  return roamingNetwork.TryGetCalibrationLaboratoryById(calibrationLaboratoryId, out var calibrationLaboratory)
+                                             ? CachedEntityResponse(request,
+                                                                    calibrationLaboratory,
+                                                                    () => calibrationLaboratory.ToJSON(Embedded: true))
+                                             : EntityErrorResponse(request, HTTPStatusCode.NotFound, $"The calibration laboratory '{calibrationLaboratoryId}' is unknown in the roaming network '{roamingNetwork.Id}'!");
 
                               });
 

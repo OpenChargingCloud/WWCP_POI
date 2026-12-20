@@ -195,3 +195,15 @@ Console.WriteLine();
 ExampleA16.Run(a11);
 
 ExampleA16.Validate();
+
+Console.WriteLine();
+Console.WriteLine();
+
+
+
+// The calibration certificate of the PTB, in its XML: EM-LAB hands out the calibration of example A14 as the PTB defines
+// the DCC, signed by an XML signature with its ES256 key; anybody checks it against QA as the JSON form, on its own and in
+// one bundle with the papers of example A14.
+ExampleA17.Run(a11);
+
+ExampleA17.Validate();

@@ -30,9 +30,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 {
 
     /// <summary>
-    /// A digital calibration certificate (DCC) of a single charging station or energy meter, issued and signed by the
-    /// calibration laboratory, a conformity assessment body of the roaming network, e.g. a DAkkS accredited laboratory or
-    /// a state-approved testing station verifying meters under the German calibration law.
+    /// A digital calibration certificate (DCC) of a single charging station or energy meter, issued and signed by its
+    /// calibration laboratory, a party of the roaming network (CalibrationLaboratory), e.g. a DAkkS accredited laboratory
+    /// or a state-approved testing station verifying meters under the German calibration law.
     /// </summary>
     /// <remarks>
     /// Its structure follows the PTB DCC schema (3.x): its administrative data (dcc:administrativeData) are its
@@ -40,7 +40,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
     /// the order number, the dates and the location of the calibration (dcc:coreData), its item (dcc:items), its
     /// responsible persons and its statements; its measurement results (dcc:measurementResults) follow. Its date of
     /// issue is when it was signed. The DCC signs with XAdES; this one with a signing key of its laboratory that may sign
-    /// certificates.
+    /// calibration certificates. The DCC of the PTB itself, as XML, is a PTBCalibrationCertificate.
     /// </remarks>
     public sealed class DigitalCalibrationCertificate : AQIDigitalDocument<DigitalCalibrationCertificate>
     {
@@ -155,12 +155,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public String                                     CountryCode                 { get; }
 
         /// <summary>
-        /// Its calibration laboratory, a conformity assessment body of the roaming network: its issuer.
+        /// Its calibration laboratory, a party of the roaming network: its issuer.
         /// </summary>
-        public ConformityAssessmentBody_Id                CalibrationLaboratoryId     { get; }
+        public CalibrationLaboratory_Id                   CalibrationLaboratoryId     { get; }
 
         /// <summary>
-        /// The code of its calibration laboratory, e.g. its DAkkS accreditation "D-K-15071-01-00" (dcc:calibrationLaboratoryCode).
+        /// The code of its calibration laboratory, the number of one of its accreditations, e.g. its DAkkS accreditation
+        /// "D-K-15071-01-00" (dcc:calibrationLaboratoryCode).
         /// </summary>
         public String?                                    CalibrationLaboratoryCode   { get; }
 
@@ -226,7 +227,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <inheritdoc/>
         public override String Usage
-            => POIKeyUsages.Certificates;
+            => POIKeyUsages.CalibrationCertificates;
 
         /// <inheritdoc/>
         public override String IssuerText
@@ -244,7 +245,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// Create a new digital calibration certificate; Sign(…) signs it.
         /// </summary>
         /// <param name="Id">Its identification, assigned by its calibration laboratory.</param>
-        /// <param name="CalibrationLaboratoryId">Its calibration laboratory, a conformity assessment body.</param>
+        /// <param name="CalibrationLaboratoryId">Its calibration laboratory.</param>
         /// <param name="Item">The charging station or energy meter it calibrated.</param>
         /// <param name="BeginPerformanceDate">When the calibration began.</param>
         /// <param name="EndPerformanceDate">When the calibration ended.</param>
@@ -260,7 +261,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="Comment">Its comment.</param>
         /// <param name="Signature">Its signature, if it is signed.</param>
         public DigitalCalibrationCertificate(DigitalCalibrationCertificate_Id      Id,
-                                             ConformityAssessmentBody_Id           CalibrationLaboratoryId,
+                                             CalibrationLaboratory_Id              CalibrationLaboratoryId,
                                              QIDigitalItem                         Item,
                                              DateTimeOffset                        BeginPerformanceDate,
                                              DateTimeOffset                        EndPerformanceDate,
@@ -373,53 +374,104 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region TryVerify(RoamingNetwork, out ErrorResponse, At = null)
+        #region TryVerify(RoamingNetwork, out ErrorResponse, At = null, RequireAccreditation = true)
 
         /// <summary>
-        /// Verify this certificate against the given roaming network: signed by a signing key of its calibration
-        /// laboratory, a conformity assessment body of the network, that may sign certificates; and its item a charging
-        /// station or an energy meter of the network as it calibrated it.
+        /// Verify this certificate against the given roaming network (concepts/QIDigital.md 3.3): signed by a signing key
+        /// of its calibration laboratory, a party of the network, that may sign calibration certificates; its code the
+        /// number of an accreditation of the laboratory for its item, valid when it was signed, and such an accreditation
+        /// required unless told otherwise; and its item a charging station or an energy meter of the network as it
+        /// calibrated it.
         /// </summary>
         /// <param name="RoamingNetwork">The roaming network.</param>
         /// <param name="ErrorResponse">An optional error response.</param>
         /// <param name="At">When the key must be valid as well, if anything.</param>
+        /// <param name="RequireAccreditation">Whether the laboratory must name an accreditation for its item, valid when it was signed.</param>
         public Boolean TryVerify(RoamingNetwork                    RoamingNetwork,
                                  [NotNullWhen(false)] out String?  ErrorResponse,
-                                 DateTimeOffset?                   At   = null)
+                                 DateTimeOffset?                   At                     = null,
+                                 Boolean                           RequireAccreditation   = true)
         {
 
-            if (!RoamingNetwork.TryGetConformityAssessmentBodyById(CalibrationLaboratoryId, out var calibrationLaboratory))
+            if (!RoamingNetwork.TryGetCalibrationLaboratoryById(CalibrationLaboratoryId, out var calibrationLaboratory))
             {
-                ErrorResponse = $"The calibration laboratory '{CalibrationLaboratoryId}' of {DocumentText} is no conformity assessment body of the roaming network '{RoamingNetwork.Id}'!";
+                ErrorResponse = NotOfTheNetwork(RoamingNetwork.Id.ToString());
                 return false;
             }
 
-            return TryVerify(calibrationLaboratory.SigningKeys, out ErrorResponse, At) &&
+            return TryVerify(calibrationLaboratory.SigningKeys, out ErrorResponse, At)            &&
+                   TryVerifyAccreditation(calibrationLaboratory, RequireAccreditation, out ErrorResponse) &&
                    Item.TryVerify(RoamingNetwork, out ErrorResponse);
 
         }
 
         #endregion
 
-        #region TryVerify(Station, out ErrorResponse, At = null)
+        #region TryVerify(Station, out ErrorResponse, At = null, RequireAccreditation = true)
 
         /// <summary>
         /// Verify this calibration certificate against the attested calibration laboratory and runtime station or meter of a
-        /// verified charging station proof.
+        /// verified charging station proof, which gives the laboratory when it was asked for (calibrationLaboratoryIds).
         /// </summary>
         public Boolean TryVerify(VerifiedChargingStation           Station,
                                  [NotNullWhen(false)] out String?  ErrorResponse,
-                                 DateTimeOffset?                   At   = null)
+                                 DateTimeOffset?                   At                     = null,
+                                 Boolean                           RequireAccreditation   = true)
         {
 
-            if (!VerifiedQIDigitalBundle.TryGetBody(Station, CalibrationLaboratoryId, out var calibrationLaboratory, out var keysError))
+            if (!VerifiedQIDigitalBundle.TryGetLaboratory(Station, CalibrationLaboratoryId, out var calibrationLaboratory, out var laboratoryError))
             {
-                ErrorResponse = keysError ?? $"The calibration laboratory '{CalibrationLaboratoryId}' of {DocumentText} is no conformity assessment body of the roaming network '{Station.RoamingNetworkId}'!";
+                ErrorResponse = laboratoryError ?? NotOfTheNetwork(Station.RoamingNetworkId.ToString());
                 return false;
             }
 
-            return TryVerify(calibrationLaboratory.SigningKeys, out ErrorResponse, At) &&
+            return TryVerify(calibrationLaboratory.SigningKeys, out ErrorResponse, At)            &&
+                   TryVerifyAccreditation(calibrationLaboratory, RequireAccreditation, out ErrorResponse) &&
                    Item.TryVerify(Station, out ErrorResponse);
+
+        }
+
+        #endregion
+
+        #region (private) NotOfTheNetwork(RoamingNetworkId)
+
+        private String NotOfTheNetwork(String RoamingNetworkId)
+
+            => $"The calibration laboratory '{CalibrationLaboratoryId}' of {DocumentText} is not one of the roaming network '{RoamingNetworkId}'!";
+
+        #endregion
+
+        #region (private) TryVerifyAccreditation(CalibrationLaboratory, RequireAccreditation, out ErrorResponse)
+
+        /// <summary>
+        /// Its code, if it names one, the number of an accreditation of its laboratory for its item, valid when it was
+        /// signed, whatever is required; and, if required, the laboratory naming such an accreditation (concepts/QIDigital.md
+        /// 3.3, step 2). Checked after its signature: it is signed.
+        /// </summary>
+        private Boolean TryVerifyAccreditation(CalibrationLaboratory             CalibrationLaboratory,
+                                               Boolean                           RequireAccreditation,
+                                               [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            var signedAt  = Signature!.SignedAt;
+            var forItem   = Item.Type == QIDigitalItem.ChargingStationType ? "a charging station" : "an energy meter";
+
+            if (CalibrationLaboratoryCode is not null &&
+                !CalibrationLaboratory.TryGetAccreditation(Item.Type, signedAt, out _, CalibrationLaboratoryCode))
+            {
+                ErrorResponse = $"The calibration laboratory code '{CalibrationLaboratoryCode}' of {DocumentText} is no accreditation of the calibration laboratory '{CalibrationLaboratoryId}' for {forItem} valid at {signedAt.ToISO8601()}!";
+                return false;
+            }
+
+            if (RequireAccreditation &&
+                !CalibrationLaboratory.TryGetAccreditation(Item.Type, signedAt, out _))
+            {
+                ErrorResponse = $"The calibration laboratory '{CalibrationLaboratoryId}' names no accreditation for {forItem} valid at {signedAt.ToISO8601()}!";
+                return false;
+            }
+
+            ErrorResponse = null;
+            return true;
 
         }
 
@@ -488,7 +540,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
 
                 if (!QIDigitalJSON.TryParseRequiredText(JSON, PropertyKeys.Id,                      "digital calibration certificate identification", DigitalCalibrationCertificate_Id.TryParse, out DigitalCalibrationCertificate_Id id,                      out ErrorResponse) ||
-                    !QIDigitalJSON.TryParseRequiredText(JSON, PropertyKeys.CalibrationLaboratoryId, "calibration laboratory identification",          ConformityAssessmentBody_Id.     TryParse, out ConformityAssessmentBody_Id      calibrationLaboratoryId, out ErrorResponse))
+                    !QIDigitalJSON.TryParseRequiredText(JSON, PropertyKeys.CalibrationLaboratoryId, "calibration laboratory identification",          CalibrationLaboratory_Id.        TryParse, out CalibrationLaboratory_Id         calibrationLaboratoryId, out ErrorResponse))
                 {
                     return false;
                 }

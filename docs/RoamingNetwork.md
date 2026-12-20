@@ -61,11 +61,12 @@ See [README.md](README.md#common-properties).
 | `energyMeterManufacturers` | `EnergyMeterManufacturers` | [EnergyMeterManufacturer](EnergyMeterManufacturer.md)[] | add/remove | Parties, each with its models; ordered by `@id` (ordinal). |
 | `transparencySoftwareManufacturers` | `TransparencySoftwareManufacturers` | [TransparencySoftwareManufacturer](TransparencySoftwareManufacturer.md)[] | add/remove | Parties, each with its releases, one per version of a software; ordered by `@id` (ordinal). `TransparencySoftware` gives the releases of all of them by their identifications, unique within the network. |
 | `conformityAssessmentBodies` | `ConformityAssessmentBodies` | [ConformityAssessmentBody](ConformityAssessmentBody.md)[] | add/remove | Parties, each with the certificates it issued; ordered by `@id` (ordinal). `Certificates` gives the certificates of all of them by their identifications, unique within the network. |
+| `calibrationLaboratories` | `CalibrationLaboratories` | [CalibrationLaboratory](CalibrationLaboratory.md)[] | add/remove | Parties, each with its accreditations; ordered by `@id` (ordinal). No two hold the same accreditation. |
 
 Every collection is omitted when empty. Children are never written or read by their identifications alone:
 `TryParse` refuses `chargingStationOperatorIds`, `chargingStationManufacturerIds`, `eMobilityProviderIds`,
-`gridOperatorIds`, `parkingOperatorIds`, `energyMeterManufacturerIds`, `transparencySoftwareManufacturerIds`
-and `conformityAssessmentBodyIds`. The network has no `brands`: brands are embedded in what they are a brand
+`gridOperatorIds`, `parkingOperatorIds`, `energyMeterManufacturerIds`, `transparencySoftwareManufacturerIds`,
+`conformityAssessmentBodyIds` and `calibrationLaboratoryIds`. The network has no `brands`: brands are embedded in what they are a brand
 of ([Brand](Brand.md)).
 
 **Views.** `ToJSON(…)` has view options: `Embedded: true` drops `@context`; `ExpandChargingStationOperatorIds`
@@ -98,7 +99,8 @@ timestamps, e.g. `JObject.Parse`, has them compared by their instants.
   `TryGetParkingOperatorById`, `TryGetChargingStationManufacturerById`, `TryGetEnergyMeterManufacturerById` (and
   `TryGetModel` of a manufacturer),
   `TryGetTransparencySoftwareManufacturerById`, `TryGetTransparencySoftwareById`, `TransparencySoftwareManufacturerOf`,
-  `TryGetConformityAssessmentBodyById`, `TryGetConformityCertificateById`, `ConformityAssessmentBodyOf`, ….
+  `TryGetConformityAssessmentBodyById`, `TryGetConformityCertificateById`, `ConformityAssessmentBodyOf`,
+  `TryGetCalibrationLaboratoryById`, ….
 
 
 ## @context
@@ -204,6 +206,14 @@ without keys: each for a model of charging stations or of energy meters, naming 
 by the `certificateIds` of [ChargingStation](ChargingStation.md)s, [EnergyMeter](EnergyMeter.md)s and their templates
 by their identifications alone: these are unique within the network, whichever body embeds them. A body whose
 certificate is still named can not be removed.
+
+
+## calibrationLaboratories
+
+The [CalibrationLaboratory](CalibrationLaboratory.md)s, parties as the operators are: the RNO adds and removes them,
+with their keys, and changes their accreditations; each changes its other properties. No content names a laboratory:
+the calibration certificates it signs live outside the history, and a station proof gives a laboratory when asked by
+`calibrationLaboratoryIds` ([concepts/QIDigital.md](../concepts/QIDigital.md)).
 
 
 ## Change sets of the RNO

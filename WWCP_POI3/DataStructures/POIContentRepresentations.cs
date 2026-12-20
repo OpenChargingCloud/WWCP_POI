@@ -206,7 +206,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                      Array(RoamingNetwork.PropertyKeys.ParkingOperators,                  RoamingNetwork.ParkingOperators,                 party => () => Of(party, Format)),
                      Array(RoamingNetwork.PropertyKeys.EnergyMeterManufacturers,          RoamingNetwork.EnergyMeterManufacturers,         party => () => Of(party, Format)),
                      Array(RoamingNetwork.PropertyKeys.TransparencySoftwareManufacturers, RoamingNetwork.TransparencySoftwareManufacturers, party => () => Of(party, Format)),
-                     Array(RoamingNetwork.PropertyKeys.ConformityAssessmentBodies,        RoamingNetwork.ConformityAssessmentBodies,       party => () => Of(party, Format)) ],
+                     Array(RoamingNetwork.PropertyKeys.ConformityAssessmentBodies,        RoamingNetwork.ConformityAssessmentBodies,       party => () => Of(party, Format)),
+                     // Without child arrays: each its JSON as the network embeds it.
+                     Array(RoamingNetwork.PropertyKeys.CalibrationLaboratories,           RoamingNetwork.CalibrationLaboratories,          party => () => Leaf(party, () => party.ToJSON(Embedded: true), Format)) ],
 
                    Format));
 

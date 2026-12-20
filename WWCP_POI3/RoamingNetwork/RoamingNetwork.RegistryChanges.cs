@@ -244,6 +244,25 @@ namespace cloud.charging.open.protocols.WWCP.POI
             (changed, previous) => changed.ShareRuntimeOf(previous)
         );
 
+        /// <summary>
+        /// The properties of a calibration laboratory: those of a charging station manufacturer, and its accreditations,
+        /// which only the roaming network operator changes (SPECIFICATION.md 4.1).
+        /// </summary>
+        private static readonly ImmutableHashSet<String> ChangeableCalibrationLaboratoryProperties = ChangeableManufacturerProperties.Union([
+            CalibrationLaboratory.PropertyKeys.Accreditations
+        ]);
+
+        private static readonly Registry<CalibrationLaboratory_Id, CalibrationLaboratory> CalibrationLaboratoryRegistry = new (
+            "calibration laboratory",
+            "a",
+            ChangeableCalibrationLaboratoryProperties,
+            CalibrationLaboratory_Id.TryParse,
+            CalibrationLaboratory.TryParse,
+            laboratory          => laboratory.Id,
+            laboratory          => laboratory.ToJSON(Embedded: true),
+            (changed, previous) => changed.ShareRuntimeOf(previous)
+        );
+
         #endregion
 
 

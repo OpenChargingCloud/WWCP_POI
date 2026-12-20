@@ -145,13 +145,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="CommitId">The commit of the version, if known.</param>
         /// <param name="Revision">The revision of the commit, if known.</param>
         /// <param name="Attestations">The attestations of the version to embed.</param>
+        /// <param name="ConformityAssessmentBodyIds">Conformity assessment bodies to include, as their certificates are.</param>
+        /// <param name="CalibrationLaboratoryIds">Calibration laboratories to include completely, e.g. of the calibration certificates a verifier checks.</param>
         public Boolean TryGetChargingStationProof(ChargingStation_Id                                ChargingStationId,
                                                   [NotNullWhen(true)]  out RoamingNetworkProof?     Proof,
                                                   [NotNullWhen(false)] out String?                  ErrorResponse,
                                                   RoamingNetworkCommit_Id?                          CommitId                      = null,
                                                   UInt64?                                           Revision                      = null,
                                                   IEnumerable<RoamingNetworkAttestation>?           Attestations                  = null,
-                                                  IEnumerable<ConformityAssessmentBody_Id>?         ConformityAssessmentBodyIds   = null)
+                                                  IEnumerable<ConformityAssessmentBody_Id>?         ConformityAssessmentBodyIds   = null,
+                                                  IEnumerable<CalibrationLaboratory_Id>?            CalibrationLaboratoryIds      = null)
         {
 
             Proof = null;
@@ -387,6 +390,28 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             #endregion
 
+            #region The calibration laboratories asked for, each completely: no content names one (SPECIFICATION.md 8.4)
+
+            var requestedLaboratories = (CalibrationLaboratoryIds ?? []).ToHashSet();
+            var laboratories          = new List<(Int32, JObject)>();
+
+            if (requestedLaboratories.Count > 0)
+                for (var laboratoryIndex = 0; laboratoryIndex < RoamingNetwork.CalibrationLaboratories.Count; laboratoryIndex++)
+                {
+
+                    var laboratory = RoamingNetwork.CalibrationLaboratories[laboratoryIndex];
+
+                    if (requestedLaboratories.Contains(laboratory.Id))
+                        laboratories.Add((laboratoryIndex, laboratory.ToJSON(Embedded: true)));
+
+                }
+
+            if (laboratories.Count > 0)
+                networkJSON[POI.RoamingNetwork.PropertyKeys.CalibrationLaboratories] = Partial(Root.Arrays[POI.RoamingNetwork.PropertyKeys.CalibrationLaboratories],
+                                                                                               laboratories);
+
+            #endregion
+
             #region The grid connection point of the charging pool
 
             if (effectivePool.GridConnectionPointId.HasValue &&
@@ -490,14 +515,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                   RoamingNetworkCommit_Id?                          CommitId                      = null,
                                                   UInt64?                                           Revision                      = null,
                                                   IEnumerable<RoamingNetworkAttestation>?           Attestations                  = null,
-                                                  IEnumerable<ConformityAssessmentBody_Id>?         ConformityAssessmentBodyIds   = null)
+                                                  IEnumerable<ConformityAssessmentBody_Id>?         ConformityAssessmentBodyIds   = null,
+                                                  IEnumerable<CalibrationLaboratory_Id>?            CalibrationLaboratoryIds      = null)
         {
 
             foreach (var chargingStationOperator in RoamingNetwork.ChargingStationOperators)
                 if (chargingStationOperator.TryGetEVSE(EVSEId, out _))
                     foreach (var chargingStation in chargingStationOperator.ChargingStations)
                         if (chargingStation.EVSEs.Contains(EVSEId))
-                            return TryGetChargingStationProof(chargingStation.Id, out Proof, out ErrorResponse, CommitId, Revision, Attestations, ConformityAssessmentBodyIds);
+                            return TryGetChargingStationProof(chargingStation.Id, out Proof, out ErrorResponse, CommitId, Revision, Attestations, ConformityAssessmentBodyIds, CalibrationLaboratoryIds);
 
             Proof          = null;
             ErrorResponse  = $"The EVSE '{EVSEId}' is unknown in the roaming network '{RoamingNetwork.Id}'!";

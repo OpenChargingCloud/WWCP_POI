@@ -348,7 +348,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                              (PropertyKeys.ParkingOperators,                  nameof(ParkingOperator),                   roamingNetwork => roamingNetwork.ParkingOperators),
                                                              (PropertyKeys.EnergyMeterManufacturers,          nameof(EnergyMeterManufacturer),           roamingNetwork => roamingNetwork.EnergyMeterManufacturers),
                                                              (PropertyKeys.TransparencySoftwareManufacturers, nameof(TransparencySoftwareManufacturer),  roamingNetwork => roamingNetwork.TransparencySoftwareManufacturers),
-                                                             (PropertyKeys.ConformityAssessmentBodies,        nameof(ConformityAssessmentBody),          roamingNetwork => roamingNetwork.ConformityAssessmentBodies)) },
+                                                             (PropertyKeys.ConformityAssessmentBodies,        nameof(ConformityAssessmentBody),          roamingNetwork => roamingNetwork.ConformityAssessmentBodies),
+                                                             (PropertyKeys.CalibrationLaboratories,           nameof(CalibrationLaboratory),             roamingNetwork => roamingNetwork.CalibrationLaboratories)) },
 
             { nameof(ChargingStationOperator),           Parent<ChargingStationOperator>(
                                                              chargingStationOperator => chargingStationOperator.Id,
@@ -447,6 +448,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                              (ParkingOperator.PropertyKeys.ParkingProducts,        nameof(ParkingProduct),        parkingOperator => parkingOperator.ParkingProducts)) },
 
             { nameof(RoamingNetworkOperator),            Leaf<RoamingNetworkOperator>  (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
+            { nameof(CalibrationLaboratory),             Leaf<CalibrationLaboratory>   (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
             { nameof(ChargingTariffTemplate),            Leaf<ChargingTariffTemplate>  (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
             { nameof(ChargingTariff),                    Leaf<ChargingTariff>          (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
             { nameof(EVSETemplate),                      Leaf<EVSETemplate>            (entity => entity.Id, entity => entity.ToJSON(Embedded: true)) },
@@ -1279,6 +1281,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 nameof(TransparencySoftwareManufacturer) => TransparencySoftwareManufacturer_Id.TryParse(EntityId, out var softwareMakerId)  ? softwareMakerId   : null,
                 nameof(TransparencySoftware)             => TransparencySoftware_Id.           TryParse(EntityId, out var softwareId)        ? softwareId        : null,
                 nameof(ConformityAssessmentBody)         => ConformityAssessmentBody_Id.       TryParse(EntityId, out var bodyId)            ? bodyId            : null,
+                nameof(CalibrationLaboratory)            => CalibrationLaboratory_Id.          TryParse(EntityId, out var laboratoryId)      ? laboratoryId      : null,
                 nameof(ConformityCertificate)  => ConformityCertificate_Id.TryParse(EntityId, out var certificateId)     ? certificateId     : null,
                 nameof(ChargingTariff)                   => ChargingTariff_Id.                 TryParse(EntityId, out var tariffId)          ? tariffId          : null,
                 nameof(ChargingPool)                     => ChargingPool_Id.                   TryParse(EntityId, out var poolId)            ? poolId            : null,
@@ -1370,6 +1373,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                    nameof(TransparencySoftwareManufacturer) => TransparencySoftwareManufacturerRegistry.ChangeableProperties,
                    nameof(TransparencySoftware)             => ChangeableTransparencySoftwareProperties,
                    nameof(ConformityAssessmentBody)         => ConformityAssessmentBodyRegistry.       ChangeableProperties,
+                   nameof(CalibrationLaboratory)            => CalibrationLaboratoryRegistry.          ChangeableProperties,
                    nameof(ConformityCertificate)  => ChangeableConformityCertificateProperties,
                    nameof(ParkingGarage)                    => ChangeableParkingGarageProperties,
                    nameof(ParkingSpace)                     => ChangeableParkingSpaceProperties,

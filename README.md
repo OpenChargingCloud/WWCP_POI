@@ -42,6 +42,7 @@ flowchart TD
     TransparencySoftwareManufacturer --> TransparencySoftware
     RoamingNetwork --> ConformityAssessmentBody
     ConformityAssessmentBody --> ConformityCertificate
+    RoamingNetwork --> CalibrationLaboratory
     RoamingNetwork --> EnergyMeterManufacturer
     EnergyMeterManufacturer --> EnergyMeterModel
     ParkingOperator --> ParkingGarage
@@ -95,7 +96,7 @@ flowchart TD
 ```
 
 Solid lines embed completely (`chargingStationOperators`, `chargingStationManufacturers`, `chargingStationModels`, `eMobilityProviders`,
-`gridOperators`, `parkingOperators`, `energyMeterManufacturers`, `energyMeterModels`, `transparencySoftwareManufacturers`, `transparencySoftware`, `conformityAssessmentBodies`, `certificates`, `chargingTariffs`,
+`gridOperators`, `parkingOperators`, `energyMeterManufacturers`, `energyMeterModels`, `transparencySoftwareManufacturers`, `transparencySoftware`, `conformityAssessmentBodies`, `certificates`, `calibrationLaboratories`, `chargingTariffs`,
 `EVSETemplates`, `chargingStationTemplates`, `chargingPoolTemplates`, `chargingTariffTemplates`, `energyMeterTemplates`,
 `EVSEGroups`, `chargingStationGroups`, `chargingPoolGroups`, `chargingTariffGroups`, `energyMeterGroups`, `chargingTariffOffers`,
 `chargingPools`, `chargingStations`, `EVSEs`, `chargingConnectors`, `energyMeters`, `gridConnectionPoints`, `parkingGarages`,

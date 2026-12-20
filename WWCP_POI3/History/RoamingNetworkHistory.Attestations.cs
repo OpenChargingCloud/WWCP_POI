@@ -320,7 +320,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                   [NotNullWhen(false)] out String?               ErrorResponse,
                                                   ETagHashAlgorithm?                             HashAlgorithm                 = null,
                                                   DateTimeOffset?                                At                            = null,
-                                                  IEnumerable<ConformityAssessmentBody_Id>?      ConformityAssessmentBodyIds   = null)
+                                                  IEnumerable<ConformityAssessmentBody_Id>?      ConformityAssessmentBodyIds   = null,
+                                                  IEnumerable<CalibrationLaboratory_Id>?         CalibrationLaboratoryIds      = null)
         {
 
             Proof = null;
@@ -336,7 +337,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                    head.Commit.Id,
                                                    head.Commit.Revision,
                                                    attestations,
-                                                   ConformityAssessmentBodyIds);
+                                                   ConformityAssessmentBodyIds,
+                                                   CalibrationLaboratoryIds);
 
         }
 
@@ -357,7 +359,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                   [NotNullWhen(false)] out String?               ErrorResponse,
                                                   ETagHashAlgorithm?                             HashAlgorithm                 = null,
                                                   DateTimeOffset?                                At                            = null,
-                                                  IEnumerable<ConformityAssessmentBody_Id>?      ConformityAssessmentBodyIds   = null)
+                                                  IEnumerable<ConformityAssessmentBody_Id>?      ConformityAssessmentBodyIds   = null,
+                                                  IEnumerable<CalibrationLaboratory_Id>?         CalibrationLaboratoryIds      = null)
         {
 
             Proof = null;
@@ -373,7 +376,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                    head.Commit.Id,
                                                    head.Commit.Revision,
                                                    attestations,
-                                                   ConformityAssessmentBodyIds);
+                                                   ConformityAssessmentBodyIds,
+                                                   CalibrationLaboratoryIds);
 
         }
 

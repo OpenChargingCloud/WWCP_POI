@@ -144,7 +144,7 @@ DE*GEF*E1*1: its EV Taler tariff DE*GEF*T_DC, in EUR
 An offer for DE*GEF*E1*1 is DE*GEF's when its taler://pay URI names https://taler.gef.example/instances/de-gef/ and its contract terms are signed by ESMBKNR5CMZPAYH9AD0QNKCPYSJSE0EN5MH4FMPKN683R63HMD3G
 The app asks for offers at https://poi.gef.example/RNs/QA/EVSEs/DE*GEF*E1*1/evTaler/sessions
 Web payment page: https://pay.gef.example/pools/P1, of its pool before https://pay.gef.example/ of DE*GEF
-Another merchant key: Valid attestations of trusted keys of 0 holders attest the root effectiveTree:sha256:hex:8022eec03d1e79b7c5f7694245ae59a152aa4dd33132b17bb4e75f122f12136a of the proof, not of 2!
+Another merchant key: Valid attestations of trusted keys of 0 holders attest the root effectiveTree:sha256:hex:44b4a91ed763900a1913cbcc7ead10aa66a6c2426afee6dc356e84d6d06e7947 of the proof, not of 2!
 ```
 
 

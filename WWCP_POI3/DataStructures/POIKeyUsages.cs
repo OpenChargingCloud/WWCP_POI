@@ -84,6 +84,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public const String Certificates     = "certificates";
 
         /// <summary>
+        /// The calibration certificates of a calibration laboratory, as JSON-LD and as XML of the PTB (SPECIFICATION.md
+        /// 14.10): signed outside the history, with a key a verifier takes from the roaming network or a verified proof of
+        /// the station. Only a signing key of a calibration laboratory names it, and such a key names no other usage but
+        /// "party".
+        /// </summary>
+        public const String CalibrationCertificates = "calibrationCertificates";
+
+        /// <summary>
         /// The EV Taler merchant of a charging station operator (concepts/EVTaler.md, section 4.4) and the web payment page
         /// of a charging station operator, a charging pool, a charging station and their templates: whoever changes them
         /// redirects the payments of the stations, so its key may be kept apart, e.g. offline.
@@ -109,6 +117,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                                        Models,
                                                                                        Software,
                                                                                        Certificates,
+                                                                                       CalibrationCertificates,
                                                                                        Payments,
                                                                                        Party);
 

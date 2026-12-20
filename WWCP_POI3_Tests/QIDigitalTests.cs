@@ -37,7 +37,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
     /// checked against the roaming network.
     /// </summary>
     [TestFixture]
-    public class QIDigitalTests
+    public partial class QIDigitalTests
     {
 
         #region Data
@@ -54,7 +54,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
         private static readonly ChargingStationModel_Id         DC300      = ChargingStationModel_Id.       Parse("DC-300");
         private static readonly EnergyMeterModel_Id             M500       = EnergyMeterModel_Id.           Parse("M-500");
         private static readonly ConformityAssessmentBody_Id     PTB        = ConformityAssessmentBody_Id.   Parse("PTB");
-        private static readonly ConformityAssessmentBody_Id     LAB        = ConformityAssessmentBody_Id.   Parse("EM-LAB");
+        private static readonly CalibrationLaboratory_Id        LAB        = CalibrationLaboratory_Id.      Parse("EM-LAB");
 
         private static readonly HardwareRevision                R30        = HardwareRevision.Parse("3.0");
         private static readonly FirmwareVersion                 F17        = FirmwareVersion. Parse("1.7");
@@ -95,9 +95,15 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                                                                                   NotifiedBodyNumber:  "0102",
                                                                                   NotifiedFor:         [ ConformityAssessmentBody.Legislations.MID ],
                                                                                   Created:             Created),
-                                                     new ConformityAssessmentBody(LAB,
-                                                                                  I18NString.Create(Languages.en, "EM test laboratory"),
-                                                                                  Created:             Created) ],
+                                                   ],
+                    CalibrationLaboratories:       [ new CalibrationLaboratory(LAB,
+                                                                               I18NString.Create(Languages.en, "EM test laboratory"),
+                                                                               Accreditations:  [ new Accreditation("DAkkS",
+                                                                                                                    "D-K-15071-01-00",
+                                                                                                                    [ QIDigitalItem.ChargingStationType, QIDigitalItem.EnergyMeterType ],
+                                                                                                                    DateTimeOffset.Parse("2026-01-01T00:00:00.000Z"),
+                                                                                                                    DateTimeOffset.Parse("2031-01-01T00:00:00.000Z")) ],
+                                                                               Created:         Created) ],
                     ChargingStationOperators:      [ new ChargingStationOperator(GEF,
                                                                                  Created:               Created,
                                                                                  EnergyMeterTemplates:  MeterOfTemplate
@@ -370,7 +376,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                 Assert.That(error3,                                            Does.Contain("is not signed"));
 
                 Assert.That(dcc.TryVerify([ infraKey ], out var error4),       Is.False);
-                Assert.That(error4,                                            Does.Contain("may not sign 'certificates'"));
+                Assert.That(error4,                                            Does.Contain("may not sign 'calibrationCertificates'"));
 
             }
 
@@ -893,15 +899,22 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
             var allDocs        = new[] { typeExam, qualitySystem, declaration, calibration };
 
             var bodyIds        = VerifiedQIDigitalBundle.RequiredConformityAssessmentBodyIds(allDocs);
-            Assert.That(bodyIds.Select(id => id.ToString()), Is.EqualTo(new[] { "EM-LAB", "PTB" }));
+            var labIds         = VerifiedQIDigitalBundle.RequiredCalibrationLaboratoryIds(allDocs);
+            Assert.That(bodyIds.Select(id => id.ToString()), Is.EqualTo(new[] { "PTB" }));
+            Assert.That(labIds. Select(id => id.ToString()), Is.EqualTo(new[] { "EM-LAB" }));
 
-            // Station proof WITHOUT conformityAssessmentBodyIds omits EM-LAB and PTB -> refused.
+            // Station proof WITHOUT conformityAssessmentBodyIds and calibrationLaboratoryIds omits PTB and EM-LAB -> refused.
             Assert.That(history.TryGetChargingStationProof(EVSE_Id.Parse("DE*GEF*E1*1"), out var plainProof, out var plainErr, At: T0), Is.True, plainErr);
             Assert.That(VerifiedQIDigitalBundle.TryVerify(anchor, plainProof!, allDocs, out _, out var missingBodyError, T0, EVSEId: "DE*GEF*E1*1"), Is.False);
             Assert.That(missingBodyError, Does.Contain("PTB"));
 
-            // Station proof WITH conformityAssessmentBodyIds includes EM-LAB and PTB -> full metrological chain verified!
-            Assert.That(history.TryGetChargingStationProof(EVSE_Id.Parse("DE*GEF*E1*1"), out var proof, out var proofErr, At: T0, ConformityAssessmentBodyIds: bodyIds), Is.True, proofErr);
+            // Station proof WITH conformityAssessmentBodyIds but WITHOUT calibrationLaboratoryIds omits EM-LAB -> refused.
+            Assert.That(history.TryGetChargingStationProof(EVSE_Id.Parse("DE*GEF*E1*1"), out var bodiesProof, out var bodiesErr, At: T0, ConformityAssessmentBodyIds: bodyIds), Is.True, bodiesErr);
+            Assert.That(VerifiedQIDigitalBundle.TryVerify(anchor, bodiesProof!, allDocs, out _, out var missingLabError, T0, EVSEId: "DE*GEF*E1*1"), Is.False);
+            Assert.That(missingLabError, Is.EqualTo("The calibration laboratory 'EM-LAB' of the digital calibration certificate 'DCC-2026-4711' is not one of the roaming network 'rn1'!"));
+
+            // Station proof WITH conformityAssessmentBodyIds and calibrationLaboratoryIds includes PTB and EM-LAB -> full metrological chain verified!
+            Assert.That(history.TryGetChargingStationProof(EVSE_Id.Parse("DE*GEF*E1*1"), out var proof, out var proofErr, At: T0, ConformityAssessmentBodyIds: bodyIds, CalibrationLaboratoryIds: labIds), Is.True, proofErr);
             Assert.That(VerifiedQIDigitalBundle.TryVerify(anchor,
                                                           proof!,
                                                           allDocs,

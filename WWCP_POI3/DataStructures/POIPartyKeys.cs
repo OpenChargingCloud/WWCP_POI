@@ -110,14 +110,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region Check(SigningKeys, IdentityKeys, Party)
+        #region Check(SigningKeys, IdentityKeys, Party, SigningKeyUsages = null)
 
         /// <summary>
-        /// The given keys in the order of their identifications; a key must not be both a signing and an identity key.
+        /// The given keys in the order of their identifications; a key must not be both a signing and an identity key, and
+        /// a signing key names only the usages its party may name: those given, a calibration laboratory's; every one but
+        /// "calibrationCertificates" otherwise (SPECIFICATION.md 4.1).
         /// </summary>
         internal static (ImmutableArray<POIPublicKey> SigningKeys, ImmutableArray<POIPublicKey> IdentityKeys) Check(IEnumerable<POIPublicKey>?  SigningKeys,
                                                                                                                     IEnumerable<POIPublicKey>?  IdentityKeys,
-                                                                                                                    String                      Party)
+                                                                                                                    String                      Party,
+                                                                                                                    IReadOnlySet<String>?       SigningKeyUsages   = null)
         {
 
             var signingKeys   = POIPublicKey.Ordered(SigningKeys,  $"signing key of {Party}");
@@ -129,6 +132,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
             // Usages restrict what a signing key signs; an identity key signs changes of keys only.
             if (identityKeys.FirstOrDefault(key => !key.Usages.IsEmpty) is POIPublicKey withUsages)
                 throw new ArgumentException($"The identity key '{withUsages.Id}' of {Party} names no usages: they are of signing keys!");
+
+            foreach (var signingKey in signingKeys)
+                foreach (var usage in signingKey.Usages)
+                    if (SigningKeyUsages is not null
+                            ? !SigningKeyUsages.Contains(usage)
+                            : usage == POIKeyUsages.CalibrationCertificates)
+                    {
+                        throw new ArgumentException($"The signing key '{signingKey.Id}' of {Party} may not name the usage '{usage}'!");
+                    }
 
             return (signingKeys, identityKeys);
 

@@ -69,11 +69,11 @@ jobs:
       # and Hermod reaches for Styx the same way. The examples are a node's
       # work as well: they also reference WWCP_Node, which brings Norn, Urdr
       # and WWCP_Core, whose WWCP_CoreData brings COSE.NET. There are no
-      # submodules here, so all eight repositories are
+      # submodules here, so all ten repositories are
       # checked out side by side to reproduce the layout those relative paths
       # assume, the one the RoamingHubCLI superproject checks them out in.
       #
-      # Note what this does not do: pin any of them. All seven are built from
+      # Note what this does not do: pin any of them. All nine are built from
       # master, so a breaking change in one of them turns this red without
       # anything here having moved. That is the honest signal for a library
       # that has to keep up with its dependencies; RoamingHubCLI, which pins
@@ -126,6 +126,20 @@ jobs:
           repository: Vanaheimr/COSE.NET
           path: COSE.NET
           submodules: true
+
+      # WWCP_POI3 reads the calibration certificate of the PTB in its XML with
+      # DCC.NET: ..\..\DCC.NET\DCC\DCC.csproj, which references
+      # ..\..\MetrologicalCBOR.NET\MetrologicalCBOR\MetrologicalCBOR.csproj as
+      # a sibling of its own, not as a submodule.
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/DCC.NET
+          path: DCC.NET
+
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/MetrologicalCBOR.NET
+          path: MetrologicalCBOR.NET
 
       - uses: actions/setup-dotnet@v6
         with:

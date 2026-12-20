@@ -117,6 +117,12 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
         public static POIPartyId Party(ConformityAssessmentBody_Id BodyId)
             => new (nameof(ConformityAssessmentBody), BodyId.ToString());
 
+        /// <summary>
+        /// A calibration laboratory.
+        /// </summary>
+        public static POIPartyId Party(CalibrationLaboratory_Id LaboratoryId)
+            => new (nameof(CalibrationLaboratory), LaboratoryId.ToString());
+
         #endregion
 
         #region Key(Party, Kind)
@@ -214,7 +220,8 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                                                   ("chargingStationManufacturers",      nameof(ChargingStationManufacturer)),
                                                   ("energyMeterManufacturers",          nameof(EnergyMeterManufacturer)),
                                                   ("transparencySoftwareManufacturers", nameof(TransparencySoftwareManufacturer)),
-                                                  ("conformityAssessmentBodies",        nameof(ConformityAssessmentBody)) })
+                                                  ("conformityAssessmentBodies",        nameof(ConformityAssessmentBody)),
+                                                  ("calibrationLaboratories",           nameof(CalibrationLaboratory)) })
                 foreach (var party in (json[array] as JArray ?? []).OfType<JObject>())
                     WithKeys(party, new POIPartyId(type, party["@id"]!.Value<String>()!));
 

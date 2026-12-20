@@ -422,6 +422,29 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                     Authoritative, at, out normalized, out oldTimestamp, out oldValue);
                     break;
 
+                case nameof(CalibrationLaboratory):
+
+                    if (!CalibrationLaboratory_Id.TryParse(EntityId, out var laboratoryId) ||
+                        !network.TryGetCalibrationLaboratoryById(laboratoryId, out var laboratory))
+                    {
+                        return Unknown(EntityType, EntityId, out ErrorResponse);
+                    }
+
+                    result = Kind == POIRuntimeStatusKind.AdminStatus
+
+                                 ? Set<CalibrationLaboratoryAdminStatusType>(Value, CalibrationLaboratoryAdminStatusType.TryParse,
+                                                    () => laboratory.CurrentAdminStatus,
+                                                    (status, timestamp) => laboratory.SetAdminStatus(status, timestamp, context),
+                                                    (status, timestamp) => laboratory.SetAdminStatus([ new Timestamped<CalibrationLaboratoryAdminStatusType>(timestamp, status) ], ChangeMethods.Insert, context),
+                                                    Authoritative, at, out normalized, out oldTimestamp, out oldValue)
+
+                                 : Set<CalibrationLaboratoryStatusType>(Value, CalibrationLaboratoryStatusType.TryParse,
+                                                    () => laboratory.CurrentStatus,
+                                                    (status, timestamp) => laboratory.SetStatus(status, timestamp, context),
+                                                    (status, timestamp) => laboratory.SetStatus([ new Timestamped<CalibrationLaboratoryStatusType>(timestamp, status) ], ChangeMethods.Insert, context),
+                                                    Authoritative, at, out normalized, out oldTimestamp, out oldValue);
+                    break;
+
                 case nameof(TransparencySoftwareManufacturer):
 
                     if (!TransparencySoftwareManufacturer_Id.TryParse(EntityId, out var softwareManufacturerId) ||
@@ -1185,6 +1208,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     Add(statuses, POIRuntimeStatusKind.Status,      nameof(ConformityAssessmentBody), body.Id.ToString(), body.CurrentStatus);
                 }
 
+                foreach (var laboratory in network.CalibrationLaboratories)
+                {
+                    Add(statuses, POIRuntimeStatusKind.AdminStatus, nameof(CalibrationLaboratory), laboratory.Id.ToString(), laboratory.CurrentAdminStatus);
+                    Add(statuses, POIRuntimeStatusKind.Status,      nameof(CalibrationLaboratory), laboratory.Id.ToString(), laboratory.CurrentStatus);
+                }
+
                 foreach (var chargingStationOperator in network.ChargingStationOperators)
                 {
 
@@ -1349,6 +1378,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 entities.UnionWith(RoamingNetwork.EnergyMeterManufacturers);
                 entities.UnionWith(RoamingNetwork.TransparencySoftwareManufacturers);
                 entities.UnionWith(RoamingNetwork.ConformityAssessmentBodies);
+                entities.UnionWith(RoamingNetwork.CalibrationLaboratories);
                 entities.UnionWith(RoamingNetwork.EVSEGroups);
                 entities.UnionWith(RoamingNetwork.ChargingStationGroups);
                 entities.UnionWith(RoamingNetwork.ChargingPoolGroups);
@@ -1402,6 +1432,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                             EnergyMeterManufacturer      meterManufacturer        => ListenTo(meterManufacturer),
                                             TransparencySoftwareManufacturer  softwareManufacturer  => ListenTo(softwareManufacturer),
                                             ConformityAssessmentBody     conformityAssessmentBody  => ListenTo(conformityAssessmentBody),
+                                            CalibrationLaboratory        calibrationLaboratory     => ListenTo(calibrationLaboratory),
                                             ChargingStationOperator      chargingStationOperator  => ListenTo(chargingStationOperator),
                                             _                                                     => throw new InvalidOperationException($"No status events of {POIJSON.WithArticle(entity.GetType().Name, false)}!")
                                         };
@@ -1467,6 +1498,33 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             OnChargingStationManufacturerStatusChangedDelegate onStatusChanged = (timestamp, eventTrackingId, entity, oldStatus, newStatus, dataSource) => {
                 Raise(POIRuntimeStatusKind.Status, nameof(ChargingStationManufacturer), entity.Id.ToString(), newStatus, oldStatus, dataSource);
+                return Task.CompletedTask;
+            };
+
+            Entity.OnAdminStatusChanged  += onAdminStatusChanged;
+            Entity.OnStatusChanged       += onStatusChanged;
+
+            return () => {
+                Entity.OnAdminStatusChanged  -= onAdminStatusChanged;
+                Entity.OnStatusChanged       -= onStatusChanged;
+            };
+
+        }
+
+        #endregion
+
+        #region (private) ListenTo(CalibrationLaboratory)
+
+        private Action ListenTo(CalibrationLaboratory Entity)
+        {
+
+            OnCalibrationLaboratoryAdminStatusChangedDelegate onAdminStatusChanged = (timestamp, eventTrackingId, entity, oldStatus, newStatus, dataSource) => {
+                Raise(POIRuntimeStatusKind.AdminStatus, nameof(CalibrationLaboratory), entity.Id.ToString(), newStatus, oldStatus, dataSource);
+                return Task.CompletedTask;
+            };
+
+            OnCalibrationLaboratoryStatusChangedDelegate onStatusChanged = (timestamp, eventTrackingId, entity, oldStatus, newStatus, dataSource) => {
+                Raise(POIRuntimeStatusKind.Status, nameof(CalibrationLaboratory), entity.Id.ToString(), newStatus, oldStatus, dataSource);
                 return Task.CompletedTask;
             };
 
@@ -2349,7 +2407,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                    Concat(RoamingNetwork.ChargingStationManufacturers).
                                    Concat(RoamingNetwork.EnergyMeterManufacturers).
                                    Concat(RoamingNetwork.TransparencySoftwareManufacturers).
-                                   Concat(RoamingNetwork.ConformityAssessmentBodies))
+                                   Concat(RoamingNetwork.ConformityAssessmentBodies).
+                                   Concat(RoamingNetwork.CalibrationLaboratories))
             {
                 yield return entity;
             }
@@ -2392,6 +2451,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                    EnergyMeterManufacturer      meterManufacturer     => [ meterManufacturer.    NextAdminStatus?.Timestamp, meterManufacturer.    NextStatus?.Timestamp ],
                    TransparencySoftwareManufacturer  softwareManufacturer  => [ softwareManufacturer.NextAdminStatus?.Timestamp, softwareManufacturer.NextStatus?.Timestamp ],
                    ConformityAssessmentBody     conformityAssessmentBody  => [ conformityAssessmentBody.NextAdminStatus?.Timestamp, conformityAssessmentBody.NextStatus?.Timestamp ],
+                   CalibrationLaboratory        calibrationLaboratory     => [ calibrationLaboratory.   NextAdminStatus?.Timestamp, calibrationLaboratory.   NextStatus?.Timestamp ],
                    _                                                  => []
                };
 
@@ -2581,6 +2641,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 {
                     _ = body.AdminStatus;
                     _ = body.Status;
+                }
+
+                foreach (var laboratory in network.CalibrationLaboratories)
+                {
+                    _ = laboratory.AdminStatus;
+                    _ = laboratory.Status;
                 }
 
                 foreach (var chargingStationOperator in network.ChargingStationOperators)

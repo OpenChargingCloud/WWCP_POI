@@ -231,7 +231,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
             nameof(ChargingStationManufacturer),
             nameof(EnergyMeterManufacturer),
             nameof(TransparencySoftwareManufacturer),
-            nameof(ConformityAssessmentBody)
+            nameof(ConformityAssessmentBody),
+            nameof(CalibrationLaboratory)
         ];
 
         /// <summary>
@@ -327,6 +328,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                     conformityAssessmentBodies.TryGet(bodyId, out var body)
                                                         ? body : null,
 
+                nameof(CalibrationLaboratory)    => CalibrationLaboratory_Id.TryParse(PartyId.EntityId, out var laboratoryId) &&
+                                                    calibrationLaboratories.TryGet(laboratoryId, out var laboratory)
+                                                        ? laboratory : null,
+
                 _                                => null
 
             };
@@ -397,6 +402,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 foreach (var body in conformityAssessmentBodies)
                     yield return (new POIPartyId(nameof(ConformityAssessmentBody),         body.                Id.ToString()), body);
+
+                foreach (var laboratory in calibrationLaboratories)
+                    yield return (new POIPartyId(nameof(CalibrationLaboratory),            laboratory.          Id.ToString()), laboratory);
 
             }
         }
@@ -1085,6 +1093,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (Change.EntityType == nameof(ConformityAssessmentBody) &&
                     Change.EntityPropertyName is ConformityAssessmentBody.PropertyKeys.NotifiedBodyNumber
                                               or ConformityAssessmentBody.PropertyKeys.NotifiedFor)
+                {
+                    Owners = [ (roamingNetworkOperator, POIKeyKind.Signing) ];
+                    return true;
+                }
+
+                // The accreditations of a calibration laboratory are the roaming network operator's, which checks them
+                // against the register of the accreditation body: no laboratory declares itself accredited.
+                if (Change.EntityType == nameof(CalibrationLaboratory) &&
+                    Change.EntityPropertyName is CalibrationLaboratory.PropertyKeys.Accreditations)
                 {
                     Owners = [ (roamingNetworkOperator, POIKeyKind.Signing) ];
                     return true;

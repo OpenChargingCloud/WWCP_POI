@@ -122,7 +122,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                           IEnumerable<EnergyMeterManufacturer>?          EnergyMeterManufacturers           = null,
 
                                                           IEnumerable<ETagHashAlgorithm>?                TreeHashAlgorithms                 = null,
-                                                          IEnumerable<URL>?                              URLs                               = null)
+                                                          IEnumerable<URL>?                              URLs                               = null,
+                                                          IEnumerable<CalibrationLaboratory>?            CalibrationLaboratories            = null)
 
 
             => new (RoamingNetworkId,
@@ -151,7 +152,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     EnergyMeterManufacturers,
                     RoamingNetworkOperator,
                     TreeHashAlgorithms,
-                    URLs);
+                    URLs,
+                    CalibrationLaboratories);
 
         #endregion
 

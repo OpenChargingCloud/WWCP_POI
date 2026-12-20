@@ -36,7 +36,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
     {
         CertificateOfConformity,
         DeclarationOfConformity,
-        CalibrationCertificate
+        CalibrationCertificate,
+        PTBCalibrationCertificate
     }
 
 
@@ -48,7 +49,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
             => Kind switch {
                    QIDigitalDocumentKind.CertificateOfConformity => "certificateOfConformity",
                    QIDigitalDocumentKind.DeclarationOfConformity => "declarationOfConformity",
-                   QIDigitalDocumentKind.CalibrationCertificate  => "calibrationCertificate",
+                   QIDigitalDocumentKind.CalibrationCertificate     => "calibrationCertificate",
+                   QIDigitalDocumentKind.PTBCalibrationCertificate  => "ptbCalibrationCertificate",
                    _                                             => throw new ArgumentOutOfRangeException(nameof(Kind), Kind, null)
                };
 
@@ -108,16 +110,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
 
     /// <summary>
-    /// Summary of one verified QI-Digital document in input order.
+    /// Summary of one verified QI-Digital document in input order, the JSON documents first, then the XML ones. Of an XML
+    /// calibration certificate of the PTB: the key of its first signature, as algorithm the ds:SignatureMethod of that
+    /// signature, the keys of all its signatures, and its issue date at 00:00:00.000Z as time of signing.
     /// </summary>
-    public sealed record VerifiedQIDigitalDocumentEntry(QIDigitalDocumentKind  Kind,
-                                                        String                 Id,
-                                                        String                 Digest,
-                                                        String                 IssuerId,
-                                                        String                 KeyId,
-                                                        String                 Algorithm,
-                                                        DateTimeOffset         SignedAt,
-                                                        DateTimeOffset?        ValidUntil);
+    public sealed record VerifiedQIDigitalDocumentEntry(QIDigitalDocumentKind   Kind,
+                                                        String                  Id,
+                                                        String                  Digest,
+                                                        String                  IssuerId,
+                                                        String                  KeyId,
+                                                        String                  Algorithm,
+                                                        DateTimeOffset          SignedAt,
+                                                        DateTimeOffset?         ValidUntil,
+                                                        ImmutableArray<String>  KeyIds);
 
 
     /// <summary>
@@ -129,6 +134,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                Boolean                               RequireCalibrationCertificate            = false,
                                                Boolean                               RequireCompleteDeclarationCertificates   = true,
                                                Boolean                               RequirePassingCalibration                = true,
+                                               Boolean                               RequireAccreditedCalibration             = true,
                                                Boolean                               RequireNotDueForRecalibration            = true,
                                                Func<String, DateTimeOffset, Boolean>? IsRevoked                               = null);
 
@@ -151,6 +157,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public ImmutableArray<DigitalCertificateOfConformity>      CertificatesOfConformity  { get; }
         public ImmutableArray<DigitalDeclarationOfConformity>      DeclarationsOfConformity  { get; }
         public ImmutableArray<DigitalCalibrationCertificate>       CalibrationCertificates   { get; }
+        public ImmutableArray<PTBCalibrationCertificate>           PTBCalibrationCertificates { get; }
         public ImmutableArray<VerifiedQIDigitalDocumentEntry>      Documents                 { get; }
 
         #endregion
@@ -166,6 +173,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                         IEnumerable<DigitalCertificateOfConformity>     CertificatesOfConformity,
                                         IEnumerable<DigitalDeclarationOfConformity>     DeclarationsOfConformity,
                                         IEnumerable<DigitalCalibrationCertificate>      CalibrationCertificates,
+                                        IEnumerable<PTBCalibrationCertificate>          PTBCalibrationCertificates,
                                         IEnumerable<VerifiedQIDigitalDocumentEntry>     Documents)
         {
 
@@ -178,6 +186,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             this.CertificatesOfConformity  = [.. CertificatesOfConformity];
             this.DeclarationsOfConformity  = [.. DeclarationsOfConformity];
             this.CalibrationCertificates   = [.. CalibrationCertificates];
+            this.PTBCalibrationCertificates = [.. PTBCalibrationCertificates];
             this.Documents                 = [.. Documents];
 
         }
@@ -189,7 +198,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// Extract the sorted distinct ConformityAssessmentBody identifications referenced across the given QI-Digital JSON
-        /// documents, for requesting `?conformityAssessmentBodyIds=` on charging station proofs (SPECIFICATION.md, 8.4 &amp; 14.10).
+        /// documents, for requesting `?conformityAssessmentBodyIds=` on charging station proofs (SPECIFICATION.md, 8.4 &amp; 14.10):
+        /// those of certificates of conformity and of the notified bodies of declarations. A calibration laboratory is none
+        /// (RequiredCalibrationLaboratoryIds).
         /// </summary>
         public static ImmutableArray<ConformityAssessmentBody_Id> RequiredConformityAssessmentBodyIds(IEnumerable<JObject> Documents)
         {
@@ -205,12 +216,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     ids.Add(dcocBodyId);
                 }
 
-                if (doc["calibrationLaboratoryId"]?.Type == JTokenType.String &&
-                    ConformityAssessmentBody_Id.TryParse(doc["calibrationLaboratoryId"]!.Value<String>()!, out var labId))
-                {
-                    ids.Add(labId);
-                }
-
                 if (doc["notifiedBodies"] is JArray notifiedBodies)
                     foreach (var entry in notifiedBodies.OfType<JObject>())
                         if (entry["conformityAssessmentBodyId"]?.Type == JTokenType.String &&
@@ -220,6 +225,49 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         }
 
             }
+
+            return [.. ids.OrderBy(id => id.ToString(), StringComparer.Ordinal)];
+
+        }
+
+        #endregion
+
+        #region (static) RequiredCalibrationLaboratoryIds(Documents)
+
+        /// <summary>
+        /// Extract the sorted distinct CalibrationLaboratory identifications referenced across the given QI-Digital JSON
+        /// documents, by their calibrationLaboratoryId, for requesting `?calibrationLaboratoryIds=` on charging station
+        /// proofs (SPECIFICATION.md, 8.4 &amp; 14.10; concepts/QIDigital.md 4).
+        /// </summary>
+        public static ImmutableArray<CalibrationLaboratory_Id> RequiredCalibrationLaboratoryIds(IEnumerable<JObject> Documents)
+
+            => RequiredCalibrationLaboratoryIds(Documents, []);
+
+        #endregion
+
+        #region (static) RequiredCalibrationLaboratoryIds(Documents, XMLDocuments)
+
+        /// <summary>
+        /// Extract the sorted distinct CalibrationLaboratory identifications referenced across the given QI-Digital JSON
+        /// documents, by their calibrationLaboratoryId, and the given XML calibration certificates of the PTB, by their
+        /// wwcp_calibrationLaboratoryId (concepts/QIDigital.md 4); a certificate that cannot be read names none.
+        /// </summary>
+        public static ImmutableArray<CalibrationLaboratory_Id> RequiredCalibrationLaboratoryIds(IEnumerable<JObject>  Documents,
+                                                                                               IEnumerable<String>   XMLDocuments)
+        {
+
+            var ids = new HashSet<CalibrationLaboratory_Id>();
+
+            foreach (var doc in Documents ?? [])
+                if (doc["calibrationLaboratoryId"]?.Type == JTokenType.String &&
+                    CalibrationLaboratory_Id.TryParse(doc["calibrationLaboratoryId"]!.Value<String>()!, out var labId))
+                {
+                    ids.Add(labId);
+                }
+
+            foreach (var xml in XMLDocuments ?? [])
+                if (PTBCalibrationCertificate.TryParse(xml, out var certificate, out _))
+                    ids.Add(certificate.CalibrationLaboratoryId);
 
             return [.. ids.OrderBy(id => id.ToString(), StringComparer.Ordinal)];
 
@@ -296,11 +344,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                         String?                                             EVSEId                      = null,
                                         MeasurementKeySource?                               MeterSource                 = null,
                                         String?                                             MeterId                     = null,
-                                        QIDigitalBundlePolicy?                              Policy                      = null)
+                                        QIDigitalBundlePolicy?                              Policy                      = null,
+                                        IEnumerable<String>?                                XMLDocuments                = null)
 
             => TryVerifyCore(RoamingNetwork,
                              null,
                              Documents,
+                             XMLDocuments,
                              out Bundle,
                              out ErrorResponse,
                              At ?? Timestamp.Now,
@@ -327,11 +377,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                         String?                                             EVSEId                      = null,
                                         MeasurementKeySource?                               MeterSource                 = null,
                                         String?                                             MeterId                     = null,
-                                        QIDigitalBundlePolicy?                              Policy                      = null)
+                                        QIDigitalBundlePolicy?                              Policy                      = null,
+                                        IEnumerable<String>?                                XMLDocuments                = null)
 
             => TryVerifyCore(null,
                              Station,
                              Documents,
+                             XMLDocuments,
                              out Bundle,
                              out ErrorResponse,
                              At ?? Station.Verification.VerifiedAt,
@@ -360,7 +412,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                         String?                                             EVSEId                      = null,
                                         MeasurementKeySource?                               MeterSource                 = null,
                                         String?                                             MeterId                     = null,
-                                        QIDigitalBundlePolicy?                              Policy                      = null)
+                                        QIDigitalBundlePolicy?                              Policy                      = null,
+                                        IEnumerable<String>?                                XMLDocuments                = null)
         {
 
             Bundle = null;
@@ -370,7 +423,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!VerifiedChargingStation.TryVerify(TrustAnchor, Proof, out var station, out ErrorResponse, ChargingStationId, EVSEId, evalAt))
                 return false;
 
-            return TryVerify(station, Documents, out Bundle, out ErrorResponse, evalAt, ChargingStationId, EVSEId, MeterSource, MeterId, Policy);
+            return TryVerify(station, Documents, out Bundle, out ErrorResponse, evalAt, ChargingStationId, EVSEId, MeterSource, MeterId, Policy, XMLDocuments);
 
         }
 
@@ -391,7 +444,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                         String?                                             EVSEId                      = null,
                                         MeasurementKeySource?                               MeterSource                 = null,
                                         String?                                             MeterId                     = null,
-                                        QIDigitalBundlePolicy?                              Policy                      = null)
+                                        QIDigitalBundlePolicy?                              Policy                      = null,
+                                        IEnumerable<String>?                                XMLDocuments                = null)
         {
 
             Bundle = null;
@@ -399,7 +453,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!VerifiedChargingStation.TryVerify(TrustContext, Proof, out var station, out ErrorResponse, ChargingStationId, EVSEId))
                 return false;
 
-            return TryVerify(station, Documents, out Bundle, out ErrorResponse, TrustContext.EvaluatedAt, ChargingStationId, EVSEId, MeterSource, MeterId, Policy);
+            return TryVerify(station, Documents, out Bundle, out ErrorResponse, TrustContext.EvaluatedAt, ChargingStationId, EVSEId, MeterSource, MeterId, Policy, XMLDocuments);
 
         }
 
@@ -410,7 +464,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         private static Boolean TryVerifyCore(RoamingNetwork?                                     Network,
                                              VerifiedChargingStation?                            Station,
-                                             IEnumerable<JObject>                                RawDocuments,
+                                             IEnumerable<JObject>?                               RawDocuments,
+                                             IEnumerable<String>?                                RawXMLDocuments,
                                              [NotNullWhen(true)]  out VerifiedQIDigitalBundle?   Bundle,
                                              [NotNullWhen(false)] out String?                    ErrorResponse,
                                              DateTimeOffset                                      At,
@@ -424,9 +479,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             Bundle = null;
 
-            var inputList = (RawDocuments ?? []).ToArray();
+            var inputList     = (RawDocuments    ?? []).ToArray();
+            var xmlInputList  = (RawXMLDocuments ?? []).ToArray();
 
-            if (inputList.Length == 0)
+            if (inputList.Length == 0 && xmlInputList.Length == 0)
             {
                 ErrorResponse = "A QI-Digital bundle requires at least one document!";
                 return false;
@@ -449,6 +505,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var certificates  = new List<DigitalCertificateOfConformity>();
             var declarations  = new List<DigitalDeclarationOfConformity>();
             var calibrations  = new List<DigitalCalibrationCertificate>();
+            var ptbCalibrations = new List<PTBCalibrationCertificate>();
+            var seenPTBIds    = new HashSet<String>(StringComparer.OrdinalIgnoreCase);
             var entries       = new List<VerifiedQIDigitalDocumentEntry>();
 
             foreach (var raw in inputList)
@@ -491,7 +549,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                        cert.Signature.KeyId,
                                                                        cert.Signature.Algorithm,
                                                                        cert.Signature.SignedAt,
-                                                                       docValidUntil));
+                                                                       docValidUntil,
+                                                                       [ cert.Signature.KeyId ]));
                         break;
                     }
 
@@ -525,7 +584,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                        decl.Signature.KeyId,
                                                                        decl.Signature.Algorithm,
                                                                        decl.Signature.SignedAt,
-                                                                       signingKey?.NotAfter));
+                                                                       signingKey?.NotAfter,
+                                                                       [ decl.Signature.KeyId ]));
                         break;
                     }
 
@@ -539,10 +599,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                             return false;
                         }
 
-                        if (!(Network is not null ? cal.TryVerify(Network, out ErrorResponse, At) : cal.TryVerify(Station!, out ErrorResponse, At)))
+                        if (!(Network is not null ? cal.TryVerify(Network,  out ErrorResponse, At, Policy.RequireAccreditedCalibration)
+                                                  : cal.TryVerify(Station!, out ErrorResponse, At, Policy.RequireAccreditedCalibration)))
                             return false;
 
-                        var signingKey = FindBodySigningKey(Network, Station, cal.CalibrationLaboratoryId, cal.Signature!.KeyId);
+                        var signingKey = FindLaboratorySigningKey(Network, Station, cal.CalibrationLaboratoryId, cal.Signature!.KeyId);
                         if (Policy.IsRevoked is not null && (Policy.IsRevoked(cal.Signature.KeyId, cal.Signature.SignedAt) || Policy.IsRevoked(cal.Signature.KeyId, At)))
                         {
                             ErrorResponse = $"The signing key '{cal.Signature.KeyId}' of {cal.IssuerText} has been revoked!";
@@ -572,13 +633,77 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                        cal.Signature.KeyId,
                                                                        cal.Signature.Algorithm,
                                                                        cal.Signature.SignedAt,
-                                                                       docValidUntil));
+                                                                       docValidUntil,
+                                                                       [ cal.Signature.KeyId ]));
                         break;
                     }
 
                 }
 
             }
+
+            // Then the XML calibration certificates of the PTB, in their order (concepts/QIDigital.md 3.4 and 5).
+            foreach (var xml in xmlInputList)
+            {
+
+                if (!PTBCalibrationCertificate.TryParse(xml, out var ptb, out ErrorResponse))
+                    return false;
+
+                if (!seenPTBIds.Add(ptb.Id))
+                {
+                    ErrorResponse = $"Duplicate QI-Digital XML calibration certificate '{ptb.Id}' in bundle!";
+                    return false;
+                }
+
+                ImmutableArray<POIPublicKey> signingKeys;
+
+                if (!(Network is not null ? ptb.TryVerify(Network,  out signingKeys, out ErrorResponse, At, Policy.RequireAccreditedCalibration)
+                                          : ptb.TryVerify(Station!, out signingKeys, out ErrorResponse, At, Policy.RequireAccreditedCalibration)))
+                    return false;
+
+                if (Policy.IsRevoked is not null &&
+                    signingKeys.FirstOrDefault(key => Policy.IsRevoked(key.Id, ptb.IssueDateEnd) || Policy.IsRevoked(key.Id, At)) is POIPublicKey revokedKey)
+                {
+                    ErrorResponse = $"The signing key '{revokedKey.Id}' of {ptb.IssuerText} has been revoked!";
+                    return false;
+                }
+
+                if (Policy.RequirePassingCalibration && !ptb.Passes)
+                {
+                    ErrorResponse = $"The XML calibration certificate '{ptb.Id}' does not pass all stated conformity checks!";
+                    return false;
+                }
+
+                if (Policy.RequireNotDueForRecalibration && ptb.IsDueAt(At))
+                {
+                    ErrorResponse = $"The XML calibration certificate '{ptb.Id}' is due for recalibration at {At.ToISO8601()}!";
+                    return false;
+                }
+
+                var docValidUntil = Policy.RequireNotDueForRecalibration ? ptb.RecalibrationDueAt : null;
+
+                foreach (var key in signingKeys)
+                    docValidUntil = MinTimestamp(docValidUntil, key.NotAfter);
+
+                CapValidity(docValidUntil);
+
+                ptbCalibrations.Add(ptb);
+                entries.Add(new VerifiedQIDigitalDocumentEntry(QIDigitalDocumentKind.PTBCalibrationCertificate,
+                                                               ptb.Id,
+                                                               ptb.Digest,
+                                                               ptb.CalibrationLaboratoryId.ToString(),
+                                                               signingKeys[0].Id,
+                                                               ptb.Signatures[0].SignatureMethod,
+                                                               ptb.SignedAt,
+                                                               docValidUntil,
+                                                               [ .. signingKeys.Select(key => key.Id) ]));
+
+            }
+
+            // Every calibration certificate of either form, with the item it is for.
+            var calibratedItems = calibrations.   Select(cal => (Item: cal.Item, Text: $"The digital calibration certificate '{cal.Id}'", Healthy: cal.Passes && !cal.IsDueAt(At))).
+                                  Concat(ptbCalibrations.Select(ptb => (Item: ptb.Item, Text: $"The XML calibration certificate '{ptb.Id}'",    Healthy: ptb.Passes && !ptb.IsDueAt(At)))).
+                                  ToArray();
 
             // Cross-check every declaration against its referenced certificates of conformity.
             foreach (var decl in declarations)
@@ -612,7 +737,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                       EVSEId,
                                       MeterSource,
                                       MeterId,
-                                      calibrations,
+                                      [ .. calibratedItems.Select(calibrated => calibrated.Item) ],
                                       out var targetItem,
                                       out ErrorResponse))
             {
@@ -622,11 +747,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (targetItem is not null)
             {
 
-                foreach (var cal in calibrations)
+                foreach (var calibrated in calibratedItems)
                 {
-                    if (!SameQIDigitalItemIdentity(cal.Item, targetItem))
+                    if (!SameQIDigitalItemIdentity(calibrated.Item, targetItem))
                     {
-                        ErrorResponse = $"The digital calibration certificate '{cal.Id}' is for the {cal.Item.Text}, not for the {targetItem.Text}!";
+                        ErrorResponse = $"{calibrated.Text} is for the {calibrated.Item.Text}, not for the {targetItem.Text}!";
                         return false;
                     }
                 }
@@ -645,7 +770,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var hasStandaloneModel   = certificates.Any(c => c.Module is DCoCModule.F or DCoCModule.F1 or DCoCModule.G);
             var hasQualitySystemDCoC = certificates.Any(c => c.Manufacturer is not null);
             var hasDDoC              = declarations.Count > 0;
-            var hasDCC               = calibrations.Count > 0;
+            var hasDCC               = calibratedItems.Length > 0;
 
             if (Policy.RequireTypeExamination && !hasModelDCoC)
             {
@@ -672,7 +797,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
 
             var fullConformity = hasDDoC && hasModelDCoC && (hasQualitySystemDCoC || hasStandaloneModel);
-            var complianceLevel = targetItem is not null && hasDCC && fullConformity && calibrations.All(c => c.Passes && !c.IsDueAt(At))
+            var complianceLevel = targetItem is not null && hasDCC && fullConformity && calibratedItems.All(calibrated => calibrated.Healthy)
                                       ? QIDigitalComplianceLevel.FullMetrologicalChain
                                       : hasDDoC && (hasModelDCoC || hasQualitySystemDCoC)
                                             ? QIDigitalComplianceLevel.ConformityAssessed
@@ -689,6 +814,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                         certificates,
                                                         declarations,
                                                         calibrations,
+                                                        ptbCalibrations,
                                                         entries);
             ErrorResponse = null;
             return true;
@@ -706,7 +832,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                     String?                                     EVSEId,
                                                     MeasurementKeySource?                       MeterSource,
                                                     String?                                     MeterId,
-                                                    IReadOnlyList<DigitalCalibrationCertificate> Calibrations,
+                                                    IReadOnlyList<QIDigitalItem>                CalibratedItems,
                                                     out QIDigitalItem?                          TargetItem,
                                                     [NotNullWhen(false)] out String?            ErrorResponse)
         {
@@ -721,16 +847,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!hasSelector)
             {
 
-                if (Calibrations.Count == 0)
+                if (CalibratedItems.Count == 0)
                 {
                     ErrorResponse = null;
                     return true;
                 }
 
-                var first = Calibrations[0].Item;
-                for (var i = 1; i < Calibrations.Count; i++)
+                var first = CalibratedItems[0];
+                for (var i = 1; i < CalibratedItems.Count; i++)
                 {
-                    if (!SameQIDigitalItemIdentity(first, Calibrations[i].Item))
+                    if (!SameQIDigitalItemIdentity(first, CalibratedItems[i]))
                     {
                         ErrorResponse = "All calibration certificates in a bundle must refer to the same equipment item!";
                         return false;
@@ -1036,6 +1162,39 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         }
 
+        /// <summary>
+        /// The calibration laboratory of the given identification as the given verified station proof gives it: completely,
+        /// with its accreditations and keys, when it was asked for (calibrationLaboratoryIds); none otherwise.
+        /// </summary>
+        /// <param name="Station">A verified charging station proof.</param>
+        /// <param name="LaboratoryId">The identification of a calibration laboratory.</param>
+        /// <param name="Laboratory">The calibration laboratory.</param>
+        /// <param name="ErrorResponse">Why the laboratory the proof gives cannot be read, null when it gives none.</param>
+        internal static Boolean TryGetLaboratory(VerifiedChargingStation                          Station,
+                                                 CalibrationLaboratory_Id                         LaboratoryId,
+                                                 [NotNullWhen(true)] out CalibrationLaboratory?   Laboratory,
+                                                 out String?                                      ErrorResponse)
+        {
+
+            Laboratory     = null;
+            ErrorResponse  = null;
+
+            if (Station.Proof.Given(RoamingNetwork.PropertyKeys.CalibrationLaboratories).
+                        FirstOrDefault(item => CalibrationLaboratory_Id.TryParse(VerifiedChargingStation.IdOf(item), out var id) && id == LaboratoryId) is not JObject laboratoryJSON)
+            {
+                return false;
+            }
+
+            if (!CalibrationLaboratory.TryParse(laboratoryJSON, out Laboratory, out var parseError))
+            {
+                ErrorResponse = $"The calibration laboratory '{VerifiedChargingStation.IdOf(laboratoryJSON).Trim()}' in the proof is invalid: {parseError}";
+                return false;
+            }
+
+            return true;
+
+        }
+
         internal static Boolean TryGetManufacturerSigningKeys(VerifiedChargingStation                 Station,
                                                               Boolean                                 IsChargingStation,
                                                               String                                  ManufacturerId,
@@ -1077,6 +1236,22 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (Station is not null && TryGetBody(Station, BodyId, out var proofBody, out _))
                 return proofBody.SigningKeys.FirstOrDefault(k => k.Id == KeyId);
+
+            return null;
+
+        }
+
+        private static POIPublicKey? FindLaboratorySigningKey(RoamingNetwork?            Network,
+                                                              VerifiedChargingStation?   Station,
+                                                              CalibrationLaboratory_Id   LaboratoryId,
+                                                              String                     KeyId)
+        {
+
+            if (Network is not null && Network.TryGetCalibrationLaboratoryById(LaboratoryId, out var laboratory))
+                return laboratory.SigningKeys.FirstOrDefault(k => k.Id == KeyId);
+
+            if (Station is not null && TryGetLaboratory(Station, LaboratoryId, out var proofLaboratory, out _))
+                return proofLaboratory.SigningKeys.FirstOrDefault(k => k.Id == KeyId);
 
             return null;
 

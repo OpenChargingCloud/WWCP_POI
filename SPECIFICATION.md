@@ -66,7 +66,7 @@ A version of a roaming network is identified by its **content**: its JSON repres
   with their models; e-mobility providers with their groups and offers; grid operators with their grid connection
   points, energy meter templates and groups; parking operators; energy meter manufacturers with their models; transparency
   software manufacturers with their releases; conformity assessment bodies with their transparency software
-  certificates), the brands of operators, pools,
+  certificates; calibration laboratories with their accreditations), the brands of operators, pools,
   stations, EVSEs and RFID authentication modes, the `signingKeys` and `identityKeys` of its
   operator and of its parties, the key statement of its operator and the certificates of its signing keys
   (section 8.6), `created`, `lastChange`
@@ -82,8 +82,8 @@ A version of a roaming network is identified by its **content**: its JSON repres
   trailing zero, `null`, an empty list, a property its type does not define, the JSON-LD context of an embedded
   object, `dataLicenseIds` for `dataLicenses`, a `lastChange` left out. A key of a party (section 4.1) written
   otherwise - a timestamp in another form or `null`, a `key` in CBOR that is not deterministic - and the `notifiedFor`
-  of a conformity assessment body out of its ordinal order are refused as the entity is read, also outside of a
-  version. An implementation MUST write the values it gives so:
+  of a conformity assessment body out of its ordinal order, and the `accreditations` of a calibration laboratory
+  written otherwise (4.1), are refused as the entity is read, also outside of a version. An implementation MUST write the values it gives so:
   - **Order:** the order of properties does not matter, as canonical JSON sorts them. Arrays are in the order the
     content holds them in, each element once (an element given twice is refused):
     - in the ordinal order of their identifications, as written: embedded entities, brands, charging connectors, energy
@@ -94,10 +94,11 @@ A version of a roaming network is identified by its **content**: its JSON repres
       `compatibleTransparencySoftwareIds`) and of predefined values (`facilities`, `paymentOptions`, `uiFeatures`,
       `features`, `parkingRestrictions`, `services`, `standards`, `nutsCodes`, `vehicleTypes`, `euVehicleCategories`,
       `paymentMeans`, `paymentBrands`, `signatureMethods`, `connectorTypes`, `measurands`, `notifiedFor`, `cardTypes`,
-      `dimensions`, `usages`), and the `URLs` of a data license;
+      `dimensions`, `usages`, `itemTypes`), and the `URLs` of a data license;
     - by other keys: the `signingKeyCertificates` of the roaming network operator by the `@id` of their signing key,
       then their `keyId`; `authenticationModes` by their `type`; the `transparencySoftwareStatus` of an energy meter by
-      its `transparencySoftwareId`; the `openSourceLicenses` of a release by their `@id` in upper case, their
+      its `transparencySoftwareId`; the `accreditations` of a calibration laboratory by their `accreditationBody`, then
+      their `number`, ordinally, as written; the `openSourceLicenses` of a release by their `@id` in upper case, their
       description, their URLs; `daysOfWeek` Monday first; `currentTypes` and `chargingModes` in the order of their
       definition;
     - as given: the `elements` of a tariff and their `priceComponents`, `images`, `relatedLocations`, `templateIds`,
@@ -113,6 +114,13 @@ A version of a roaming network is identified by its **content**: its JSON repres
     of a price statement (12.1); a reader refuses any other text there. Predefined values of
     signature methods, energy meter roles and legal status in their defined spelling (`OCMF`), NUTS codes in upper
     case, every other one trimmed; enumerations by their exact names.
+  - **Without case:** where this specification compares identifications or other texts *without case*
+    (*case-insensitively*), it compares them as `StringComparison.OrdinalIgnoreCase` of .NET does: code point by code
+    point, a surrogate pair as one character, each mapped to its simple uppercase letter (the simple case mapping of
+    Unicode, without a culture), one character to one. So `Ä` is `ä`, `ᾳ` is `ᾼ`, the micro sign `µ` (U+00B5) is the
+    Greek `Μ`, and Deseret `𐐀` (U+10400) is `𐐨` (U+10428); but a character outside ASCII never becomes an ASCII one:
+    `ı` is no `I`, `ſ` no `S`, the Kelvin sign `K` no `K`, and `ß` is neither `SS` nor `ẞ`, `ﬀ` no `FF`. Every other
+    comparison is ordinal.
   - **Texts:** multi-language texts keyed by the lower-case code of a known language; a country by its ISO 3166-1
     alpha-3 code (`DEU`); URLs with their scheme (`https://` unless given); e-mail addresses as `a@example.com` or
     `Name <a@example.com>`; image types as registered (`image/png`); the shares of an energy mix as `42.5 %`, its
@@ -358,8 +366,14 @@ and an identity key naming any:
 | `models` | the models of a charging station or energy meter manufacturer |
 | `software` | the transparency software releases of a transparency software manufacturer |
 | `certificates` | the certificates of a conformity assessment body, of charging station and energy meter models |
+| `calibrationCertificates` | the calibration certificates of a calibration laboratory, as JSON-LD (`digitalCalibrationCertificate/v1`) and as XML of the PTB (`ptbCalibrationCertificate`): signed outside the history, a verifier takes the key from the roaming network or from a verified proof of the station (14.10) |
 | `payments` | the `evTaler` merchant of a charging station operator and the `webPaymentURL` of an operator, a charging pool, a station and their templates: whoever changes them redirects the payments of its stations; and its settlement statements of EV Taler sessions, which are no content ([concepts/EVTaler.md](concepts/EVTaler.md), 5.4) |
 | `party` | everything else the party owns: its own properties but `evTaler` and `webPaymentURL`, its `signingKeys` by a signing key; of the RNO also the roaming network, adding and removing parties, commits and attestations (8.5) |
+
+A signing key of a calibration laboratory naming usages names only `party` and `calibrationCertificates`, and no
+key of another party names `calibrationCertificates`; a reader MUST refuse a key naming otherwise, as the party is
+read. The key signing calibration certificates is typically held by a test bench or an HSM of the laboratory, apart
+from the one changing its data, as `chargeTransparencyRecords` and `witnessPublications` are apart for an operator.
 
 A change is signed by a signing key of its owner that may sign the usage of the entity it changes, whoever owns
 it; a change of the `evTaler` of a charging station operator, an element change within it as well, and of the
@@ -373,9 +387,10 @@ operator not taking part, with the keys it signs everything else with.
 A reader MUST calculate the thumbprint and refuse a key whose `@id` differs, and a key with
 private parts. The roaming network operator (RNO) and every other party - charging station operators,
 e-mobility providers, grid operators, parking operators, charging station and energy meter manufacturers,
-transparency software manufacturers and conformity assessment bodies - each name 1..n `signingKeys`, e.g.
-secp256r1, and 1..n `identityKeys`, e.g. secp521r1; a key is not both. A grid operator or a conformity assessment
-body not taking part names neither. The RNO names no `signingKeys` of its own: its signing keys are those its
+transparency software manufacturers, conformity assessment bodies and calibration laboratories - each name 1..n
+`signingKeys`, e.g. secp256r1, and 1..n `identityKeys`, e.g. secp521r1; a key is not both. A grid operator or a
+conformity assessment body not taking part names neither; a calibration laboratory always names both, as nobody
+signs its calibration certificates in its place. The RNO names no `signingKeys` of its own: its signing keys are those its
 `signingKeyCertificates` certify (8.6), and a reader MUST refuse an RNO naming `signingKeys`. The RNO is the `operator` the roaming network embeds, the party
 `{"entityType": "RoamingNetworkOperator", "entityId": its @id}`; the roaming network names no keys
 of its own, and a reader MUST refuse one that does. The `keyId` of a
@@ -386,7 +401,7 @@ Every change has exactly one **owner**:
 | Change | Owner |
 |---|---|
 | the RNO itself, the roaming network itself | the RNO |
-| `Add` and `Remove` of a charging station operator, e-mobility provider, grid operator, parking operator, charging station manufacturer, energy meter manufacturer, transparency software manufacturer or conformity assessment body | the RNO |
+| `Add` and `Remove` of a charging station operator, e-mobility provider, grid operator, parking operator, charging station manufacturer, energy meter manufacturer, transparency software manufacturer, conformity assessment body or calibration laboratory | the RNO |
 | the other properties of such a party | the party; the RNO for a party without signing keys |
 | pools, stations, EVSEs and tariffs | the charging station operator their identification names |
 | templates, groups and charging tariff offers | the party embedding them (the parent of an `Add`): a charging station operator, an e-mobility provider (its groups and offers), a grid operator (its energy meter templates and groups) or a parking operator (its parking space templates and groups) |
@@ -396,6 +411,7 @@ Every change has exactly one **owner**:
 | transparency software releases | their transparency software manufacturer (the parent of an `Add`) |
 | certificates (`ConformityCertificate`) | the conformity assessment body that issued them (the parent of an `Add`); the RNO for a body without signing keys |
 | `notifiedBodyNumber` and `notifiedFor` of a conformity assessment body | the RNO, which vets the body: no body declares itself notified |
+| `accreditations` of a calibration laboratory | the RNO, which vets the laboratory: no laboratory declares itself accredited |
 | a grid connection point | its maintainer: the party its `maintainedBy` names, else its grid operator; an `Add` also its grid operator |
 | `maintainedBy` of a grid connection point | its grid operator, its maintainer, or an identity key of the RNO |
 
@@ -417,6 +433,36 @@ needs the signatures of both. A `notifiedBodyNumber` names one body: a version M
 number. The `version` of a transparency software release is the one it was added with: a new version is a new release,
 and a change set changing it, also by removing the release and adding it again, MUST be refused, so that a certificate
 naming a release names the version that was assessed.
+
+**Calibration laboratories** (`CalibrationLaboratory`, context
+`https://open.charging.cloud/contexts/wwcp/roamingNetwork/calibrationLaboratory/v1`, child array
+`calibrationLaboratories`) issue the calibration certificates of single charging stations and energy meters
+(14.10). A laboratory is a party of its own, not a conformity assessment body: an accredited laboratory is no notified
+body, and a body is no laboratory unless it is both, in which case it is a party of each kind, of the same `@id` if
+it likes, told apart by their kind (`entityType`, `conformityAssessmentBodyId`, `calibrationLaboratoryId`). The `@id`
+of a laboratory is trimmed, as given, and compared without case (section 2). A laboratory has the properties of a
+body but `notifiedBodyNumber`, `notifiedFor` and its `certificates`: `name`, `description`, `dataSource`,
+`dataLicenses`, `address`, `logos`, `geoLocation`, `telephone`, `email`, `homepage`, `hotline`, `termsAndConditions`,
+`signingKeys`, `identityKeys`, `created`, `lastChange`, `customData`; and its `accreditations`. It embeds no child arrays. No content names a laboratory, only the
+certificates it signs outside the history do, so removing one is never refused for being named.
+
+**What an accreditation says:** each of the `accreditations` of a laboratory is
+
+```json
+{ "accreditationBody": "DAkkS", "number": "D-K-15071-01-00", "standard": "ISO/IEC 17025:2017",
+  "itemTypes": [ "ChargingStation", "EnergyMeter" ],
+  "scope": { "de": "…", "en": "…" }, "scopeURL": "https://…",
+  "validFrom": "2024-03-01T00:00:00.000Z", "validUntil": "2029-02-28T23:59:59.999Z" }
+```
+
+`accreditationBody`, the national accreditation body (`DAkkS`, `UKAS`, `COFRAC`), and `number`, its accreditation
+number, are trimmed texts, as given; `standard` is one of the predefined values, so far only `ISO/IEC 17025:2017`;
+`itemTypes`, at least one of `ChargingStation` and `EnergyMeter`, says which equipment it covers, the part of its scope
+a verifier checks; `validFrom` is before `validUntil`; `scope`, a multi-language text, and `scopeURL`, the annex of the
+accreditation, are optional and describe it to people. A pair of `accreditationBody` and `number` names one
+accreditation: a version MUST NOT hold it twice, in one laboratory or in two, both compared without case (section 2). A
+laboratory without accreditations is a laboratory; its certificates count only where a verifier does not require an
+accredited calibration (14.10). The RNO changes the accreditations, the laboratory everything else it owns.
 
 **How releases and certificates are identified:** the `@id` of a transparency software release is the `@id` of its
 manufacturer, a colon and a name of its own without one, e.g. `OpenChargingCloud:chargy-2.0`; the `@id` of a
@@ -1214,7 +1260,7 @@ RFC 9162, section 2.1.1:
 
 | Parent | Child arrays |
 |---|---|
-| roaming network | `chargingStationOperators`, `chargingStationManufacturers`, `eMobilityProviders`, `gridOperators`, `parkingOperators`, `energyMeterManufacturers`, `transparencySoftwareManufacturers`, `conformityAssessmentBodies` |
+| roaming network | `chargingStationOperators`, `chargingStationManufacturers`, `eMobilityProviders`, `gridOperators`, `parkingOperators`, `energyMeterManufacturers`, `transparencySoftwareManufacturers`, `conformityAssessmentBodies`, `calibrationLaboratories` |
 | charging station operator | `chargingPools`, `chargingTariffs`, `EVSETemplates`, `chargingStationTemplates`, `chargingPoolTemplates`, `chargingTariffTemplates`, `energyMeterTemplates`, `EVSEGroups`, `chargingStationGroups`, `chargingPoolGroups`, `chargingTariffGroups`, `energyMeterGroups`, `chargingTariffOffers`, `parkingSpaces` |
 | charging pool | `chargingStations` |
 | charging station | `EVSEs` |
@@ -1319,9 +1365,12 @@ All other child arrays are pruned. POI_API serves it as
 `GET ~/RNs/{RN_Id}/CSOs/{CSO_Id}/CPs/{CP_Id}/CSs/{CS_Id}/proof` (also `~/RNs/{RN_Id}/CSs/{CS_Id}/proof`;
 `…/EVSEs/{EVSE_Id}/proof` and `~/RNs/{RN_Id}/EVSEs/{EVSE_Id}/proof` give the proof of its station), with
 `?hashAlgorithm=` one of the network's, the first one by default, and optional comma-separated
-`?conformityAssessmentBodyIds=` naming additional conformity assessment bodies (e.g. calibration laboratories and
-notified bodies of QI-Digital papers, 14.10) whose skeletons are included in `conformityAssessmentBodies`, and over
-the WebSocket as `chargingStationProof {chargingStationId | EVSEId, hashAlgorithm?, conformityAssessmentBodyIds?}`.
+`?conformityAssessmentBodyIds=` naming additional conformity assessment bodies (e.g. the notified bodies of
+QI-Digital papers, 14.10) whose skeletons are included in `conformityAssessmentBodies`, and optional comma-separated
+`?calibrationLaboratoryIds=` naming calibration laboratories (14.10), each included completely as a leaf of a partial
+`calibrationLaboratories`, which is pruned otherwise; over the WebSocket as `chargingStationProof {chargingStationId |
+EVSEId, hashAlgorithm?, conformityAssessmentBodyIds?, calibrationLaboratoryIds?}`. A body or laboratory named that the
+network does not hold is left out, and the verifier of a paper naming it refuses the paper.
 It is made for the head of the history, with the attestations of the head valid at the time; the tree of the head is
 kept until the head changes.
 
@@ -3423,11 +3472,11 @@ lowercase hexadecimal digits when given):
 ### 14.10 QI-Digital metrological documents and bundle verification
 
 Metrological certificates and conformity declarations for charging stations and energy meters are exchanged as external
-signed JSON-LD documents verified against a `RoamingNetwork` or an RNO-attested `ChargingStationProof` (8.4, with
-optional `conformityAssessmentBodyIds`), as specified in the companion profile
+signed documents verified against a `RoamingNetwork` or an RNO-attested `ChargingStationProof` (8.4, with optional
+`conformityAssessmentBodyIds` and `calibrationLaboratoryIds`), as specified in the companion profile
 [concepts/QIDigital.md](concepts/QIDigital.md):
 
-- **Document kinds and JSON-LD contexts:**
+- **Document kinds:**
   - `DigitalCertificateOfConformity` (`"https://open.charging.cloud/contexts/wwcp/qiDigital/digitalCertificateOfConformity/v1"`,
     kind `"certificateOfConformity"`, key usage `"certificates"`): issued by a `ConformityAssessmentBody` with matching
     4-digit `notifiedBodyNumber` and `notifiedFor` containing `legislation.name`; modules `"B"`, `"F"`, `"F1"`, `"G"`
@@ -3439,24 +3488,41 @@ optional `conformityAssessmentBodyIds`), as specified in the companion profile
     harmonisation `legislations` and optional `notifiedBodies` (`conformityAssessmentBodyId`, `notifiedBodyNumber`,
     `module?`, `certificateId?`), cross-checked against each named `DigitalCertificateOfConformity`.
   - `DigitalCalibrationCertificate` (`"https://open.charging.cloud/contexts/wwcp/qiDigital/digitalCalibrationCertificate/v1"`,
-    kind `"calibrationCertificate"`, key usage `"certificates"`): issued by `calibrationLaboratoryId` (a
-    `ConformityAssessmentBody` of the network, with or without `notifiedBodyNumber`) for a single `item`
-    (`ChargingStation` or `EnergyMeter`), whose `manufacturerId`, `modelId`, exact `serialNumber`, `hardwareRevision`
-    and `firmwareVersion` MUST match the effective runtime entity in the network or station proof.
-- **Signature input and digest:** every QI-Digital document signs the canonical JSON of `{ "@context", ...content,
-  "signature": { "signedAt", "algorithm", "keyId" } }` (`signature.value` omitted), hashed with SHA-256 for `digest`;
-  the issuer's signing key MUST be valid at `signature.signedAt` and at `at` (and not revoked at either instant when a
-  revocation policy is supplied).
+    kind `"calibrationCertificate"`, key usage `"calibrationCertificates"`): issued by `calibrationLaboratoryId`, a
+    `CalibrationLaboratory` of the network (4.1), for a single `item` (`ChargingStation` or `EnergyMeter`), whose
+    `manufacturerId`, `modelId`, exact `serialNumber`, `hardwareRevision` and `firmwareVersion` MUST match the effective
+    runtime entity in the network or station proof.
+  - `PTBCalibrationCertificate` (kind `"ptbCalibrationCertificate"`, key usage `"calibrationCertificates"`): the
+    calibration certificate of the PTB as XML (`{https://ptb.de/dcc}digitalCalibrationCertificate`, schema version
+    `3.4.0-rc.4`, D-SI 2.3.0), handed over as a text whose bytes are its UTF-8 without a byte order mark, identified by
+    its `coreData/uniqueIdentifier`, naming its laboratory and its item by reference types of the namespace `wwcp`,
+    signed by one or two enveloped XML signatures whose `dsig11:DEREncodedKeyValue`, or for RSA `ds:RSAKeyValue`, is
+    the public key of a signing key of its laboratory, and checked as a `DigitalCalibrationCertificate` is, its `issueDate` in place of `signedAt`
+    (QIDigital.md 3.4). A laboratory MAY issue the same calibration in both forms; each is checked on its own.
+- **Signature input and digest of the JSON-LD documents:** every QI-Digital JSON-LD document signs the canonical JSON
+  of `{ "@context", ...content, "signature": { "signedAt", "algorithm", "keyId" } }` (`signature.value` omitted),
+  hashed with SHA-256 for `digest`; the issuer's signing key MUST be valid at `signature.signedAt` and at `at` (and not
+  revoked at either instant when a revocation policy is supplied). The `digest` of a `PTBCalibrationCertificate` is the
+  SHA-256 of its bytes; its signing keys MUST be valid at every instant of the UTC day of its `issueDate` and at `at`
+  (and not revoked then).
+- **Accredited calibration:** a calibration certificate of either form counts as accredited when its laboratory names
+  an accreditation (4.1) whose `itemTypes` contain the type of its item and which is valid when it was signed: at
+  `signature.signedAt` (JSON-LD), throughout the UTC day of its `issueDate` (PTB). A certificate naming a
+  `calibrationLaboratoryCode` MUST name the `number` of such an accreditation, compared without case (section 2), whatever the
+  policy. An accreditation that ended since does not withdraw a certificate signed while it held.
 - **Bundle verification** (`verifyQIDigitalBundle` / `VerifiedQIDigitalBundle.TryVerify`): parses a non-empty set of
-  distinct `(kind, @id)` QI-Digital documents, verifies each against the `RoamingNetwork` (`trustSource:
-  "roaming-network"`) or attested `ChargingStationProof` (`trustSource: "station-proof"`), resolves the optional target
-  equipment (`evseId`, `chargingStationId`, `meterSource` as in 14.1, `meterId`; or the single `item` shared by present
-  `DCC`s), cross-checks every `DDoC` against its named `D-CoC`s (requiring all named `certificateId`s in the bundle when
+  distinct `(kind, id)` QI-Digital documents, the JSON-LD `documents` first, then the XML `xmlDocuments`, verifies each
+  against the `RoamingNetwork` (`trustSource: "roaming-network"`) or attested `ChargingStationProof` (`trustSource:
+  "station-proof"`), resolves the optional target equipment (`evseId`, `chargingStationId`, `meterSource` as in 14.1,
+  `meterId`; or the single `item` shared by present calibration certificates of both forms), cross-checks every `DDoC`
+  against its named `D-CoC`s (requiring all named `certificateId`s in the bundle when
   `requireCompleteDeclarationCertificates` is `true`, the default), checks `D-CoC` and `DDoC` coverage of `targetItem`,
-  enforces `passes` (`requirePassingCalibration`, default `true`), `!isDueAt(at)` (`requireNotDueForRecalibration`,
-  default `true`) and optional required-document flags (`requireTypeExamination`, `requireQualitySystemApproval`,
-  `requireDeclarationOfConformity`, `requireCalibrationCertificate`), and returns `complianceLevel`
-  (`"full-metrological-chain"`, `"conformity-assessed"`, `"calibrated"` or `"partial"`) and conservative `validUntil`.
+  enforces for the calibration certificates of both forms an accredited calibration (`requireAccreditedCalibration`,
+  default `true`), `passes` (`requirePassingCalibration`, default `true`) and `!isDueAt(at)`
+  (`requireNotDueForRecalibration`, default `true`), and optional required-document flags (`requireTypeExamination`,
+  `requireQualitySystemApproval`, `requireDeclarationOfConformity`, `requireCalibrationCertificate`, met by either
+  form), and returns `complianceLevel` (`"full-metrological-chain"`, `"conformity-assessed"`, `"calibrated"` or
+  `"partial"`) and conservative `validUntil`.
 
 ### 14.11 Operational status and availability verification
 
@@ -3753,3 +3819,6 @@ recovery ceremony**:
    `notAfter` (9.5, point 2; deterministic tariff and offer cost calculation is specified in 14.8).
 3. **Witness discovery and actual time (witness discovery resolved in section 13.4):** curator-signed witness and trust
    discovery lists (`trustList/v1`) are specified in 13.4; independently attested physical measurement time remains open.
+4. **Further XML signatures of PTB calibration certificates:** `Ed25519` and `Ed448` (RFC 9231) and `PS256` to `PS512`
+   (RSA-PSS) are refused until both reference libraries, DCC.NET and DCC.TS, write and read them alike (QIDigital.md
+   3.4).

@@ -3,10 +3,11 @@ name: Nightly
 # The counterpart to ci.yml. That workflow gates every push; this one runs the
 # same build, the same tests and the same examples once a night, whether or not
 # anybody pushed — and that is the point. Nothing here is pinned: Styx, Hermod,
-# Norn, Urdr, WWCP_Node, WWCP_Core and COSE.NET are built from master, so a breaking
-# change in one of them is found on the night it lands rather than on the day
-# somebody next touches this repository. On top of that, the night measures
-# what a push has no time for: the load tests' quick suite.
+# Norn, Urdr, WWCP_Node, WWCP_Core, COSE.NET, DCC.NET and MetrologicalCBOR.NET
+# are built from master, so a breaking change in one of them is found on the
+# night it lands rather than on the day somebody next touches this repository.
+# On top of that, the night measures what a push has no time for: the load
+# tests' quick suite.
 #
 # Two things worth knowing about scheduled workflows: they only ever run on the
 # default branch, and GitHub disables them after 60 days without any repository
@@ -31,7 +32,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # Everything, against the tips. Same two legs as ci.yml — see there for why
   # it is exactly Windows and a debian:13 container, and for the side-by-side
-  # checkout of the seven repositories this one is built on.
+  # checkout of the nine repositories this one is built on.
   # ---------------------------------------------------------------------------
   full-suite:
     strategy:
@@ -103,6 +104,20 @@ jobs:
           repository: Vanaheimr/COSE.NET
           path: COSE.NET
           submodules: true
+
+      # WWCP_POI3 reads the calibration certificate of the PTB in its XML with
+      # DCC.NET: ..\..\DCC.NET\DCC\DCC.csproj, which references
+      # ..\..\MetrologicalCBOR.NET\MetrologicalCBOR\MetrologicalCBOR.csproj as
+      # a sibling of its own, not as a submodule.
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/DCC.NET
+          path: DCC.NET
+
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/MetrologicalCBOR.NET
+          path: MetrologicalCBOR.NET
 
       - uses: actions/setup-dotnet@v6
         with:
