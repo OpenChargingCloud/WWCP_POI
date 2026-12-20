@@ -258,7 +258,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var operatorId  = IdOf(Operator);
 
             // By the chains of their price statements: an entity in any spelling (12.1).
-            var entities    = new Dictionary<String, (String Type, String Id, HashSet<String>? Tariffs)>(StringComparer.Ordinal) {
+            var entities    = new Dictionary<String, (String Type, String Id, HashSet<String>? Tariffs)>(StringComparer.OrdinalIgnoreCase) {
                                   [ ChainOf(nameof(POI.ChargingPool),    IdOf(ChargingPool))    ] = (nameof(POI.ChargingPool),    IdOf(ChargingPool),    null),
                                   [ ChainOf(nameof(POI.ChargingStation), IdOf(ChargingStation)) ] = (nameof(POI.ChargingStation), IdOf(ChargingStation), null)
                               };
@@ -394,7 +394,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var at          = At ?? Verification.VerifiedAt;
             var operatorId  = IdOf(Operator);
 
-            var entities    = new Dictionary<String, (String Type, String Id)>(StringComparer.Ordinal) {
+            var entities    = new Dictionary<String, (String Type, String Id)>(StringComparer.OrdinalIgnoreCase) {
                                   [ ChainOf(nameof(POI.ChargingPool),    IdOf(ChargingPool))    ] = (nameof(POI.ChargingPool),    IdOf(ChargingPool)),
                                   [ ChainOf(nameof(POI.ChargingStation), IdOf(ChargingStation)) ] = (nameof(POI.ChargingStation), IdOf(ChargingStation))
                               };
@@ -620,12 +620,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region (private static) ChainOf(EntityType, EntityId)
 
         /// <summary>
-        /// The chain of the price statements of an entity, in any spelling of it (WWCP_POI.TS priceStatementChainOf).
+        /// The chain of the price statements of an entity, in any spelling of it (WWCP_POI.TS priceStatementChainOf): its
+        /// type and its identification without '*' and whitespace around it, both compared without case, as
+        /// OrdinalIgnoreCase compares (SPECIFICATION.md 2), by the dictionaries it is a key of.
         /// </summary>
         private static String ChainOf(String  EntityType,
                                       String  EntityId)
 
-            => $"{EntityType}:{EntityId.Trim().Replace("*", "").ToUpperInvariant()}";
+            => $"{EntityType}:{EntityId.Trim().Replace("*", "")}";
 
         #endregion
 

@@ -83,11 +83,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public const UInt64 MaxStatusStatementSequenceGap                 = 1_000_000;
 
         private readonly Lock                                                                                   statusStatementLock           = new ();
-        private readonly Dictionary<(String EntityType, String EntityId), RoamingNetworkStatusStatement>        statusStatements              = [];
+        private readonly Dictionary<(String EntityType, String EntityId), RoamingNetworkStatusStatement>        statusStatements              = new (ChainComparer);
         private readonly List<RoamingNetworkStatusStatement>                                                    pendingStatusStatements       = [];
         private readonly Dictionary<ChargingStationOperator_Id, Int32>                                          pendingStatusPerOperator      = [];
         private readonly Dictionary<RoamingNetworkCheckpoint_Id, ImmutableArray<RoamingNetworkStatusStatement>> checkpointStatusStatements    = [];
-        private readonly Dictionary<(String EntityType, String EntityId), RoamingNetworkStatusStatement>        previousEpochStatusStatements = [];
+        private readonly Dictionary<(String EntityType, String EntityId), RoamingNetworkStatusStatement>        previousEpochStatusStatements = new (ChainComparer);
         private          RoamingNetworkCheckpoint?                                                              latestCheckpointForStatus;
         private readonly AsyncLocal<Boolean>                                                                    applyingStatusStatement       = new ();
 
@@ -958,7 +958,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 keyVersions.Add(previousVersion);
             }
 
-            var ofChains = new Dictionary<((String, String) Chain, UInt64 Sequence), String>();
+            var ofChains = new Dictionary<((String, String) Chain, UInt64 Sequence), String>(ChainSequenceComparer);
 
             foreach (var statusStatement in ordered)
             {

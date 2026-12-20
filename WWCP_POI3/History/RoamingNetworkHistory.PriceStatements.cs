@@ -90,7 +90,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public const UInt64 MaxPriceStatementSequenceGap                 = 1_000_000;
 
         private readonly Lock                                                                                priceStatementLock         = new ();
-        private readonly Dictionary<(String EntityType, String EntityId), RoamingNetworkPriceStatement>     priceStatements            = [];
+        private readonly Dictionary<(String EntityType, String EntityId), RoamingNetworkPriceStatement>     priceStatements            = new (ChainComparer);
         private readonly List<RoamingNetworkPriceStatement>                                                  pendingPriceStatements     = [];
         private readonly Dictionary<ChargingStationOperator_Id, Int32>                                       pendingPerOperator         = [];
         private readonly Dictionary<RoamingNetworkCheckpoint_Id, ImmutableArray<RoamingNetworkPriceStatement>> checkpointPriceStatements = [];
@@ -100,7 +100,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// not those of this epoch: not taken along, but the next statement of their entities made here follows them in
         /// sequence. Nothing taken is checked against them (SPECIFICATION.md, section 11.4).
         /// </summary>
-        private readonly Dictionary<(String EntityType, String EntityId), RoamingNetworkPriceStatement>     previousEpochPriceStatements = [];
+        private readonly Dictionary<(String EntityType, String EntityId), RoamingNetworkPriceStatement>     previousEpochPriceStatements = new (ChainComparer);
 
         /// <summary>
         /// The latest checkpoint, for price statements to name without the lock of the history:
@@ -183,15 +183,56 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// The key of the chain of price statements of the given entity: its type and its identification as the
-        /// identifications compare - without '*', whitespace around it, or the case of its letters - so that two
-        /// spellings of one EVSE, "DE*GEF*E1*1" and "DE*GEF*E11", are one chain, and a split view between them is seen.
+        /// identifications compare - without '*' and whitespace around it - compared by ChainComparer, the type ordinally,
+        /// the identification without case (SPECIFICATION.md 2), so that two spellings of one EVSE, "DE*GEF*E1*1" and
+        /// "de*gef*e11", are one chain, and a split view between them is seen.
         /// </summary>
         /// <param name="EntityType">ChargingPool, ChargingStation or EVSE.</param>
         /// <param name="EntityId">The identification of the entity.</param>
         public static (String EntityType, String EntityId) ChainOf(String  EntityType,
                                                                    String  EntityId)
 
-            => (EntityType, EntityId.Trim().Replace("*", "").ToUpperInvariant());
+            => (EntityType, EntityId.Trim().Replace("*", ""));
+
+        /// <summary>
+        /// Compares the keys of ChainOf: the type ordinally, the identification without case, as OrdinalIgnoreCase
+        /// compares (SPECIFICATION.md 2).
+        /// </summary>
+        public static readonly IEqualityComparer<(String EntityType, String EntityId)> ChainComparer = new ChainEqualityComparer();
+
+        /// <summary>
+        /// Compares the keys of ChainOf with a sequence number, the keys as ChainComparer does.
+        /// </summary>
+        internal static readonly IEqualityComparer<((String, String) Chain, UInt64 Sequence)> ChainSequenceComparer = new ChainSequenceEqualityComparer();
+
+        private sealed class ChainEqualityComparer : IEqualityComparer<(String EntityType, String EntityId)>
+        {
+
+            public Boolean Equals((String EntityType, String EntityId) Chain1, (String EntityType, String EntityId) Chain2)
+
+                => String.Equals(Chain1.EntityType, Chain2.EntityType, StringComparison.Ordinal) &&
+                   String.Equals(Chain1.EntityId,   Chain2.EntityId,   StringComparison.OrdinalIgnoreCase);
+
+            public Int32 GetHashCode((String EntityType, String EntityId) Chain)
+
+                => HashCode.Combine(StringComparer.Ordinal.          GetHashCode(Chain.EntityType),
+                                    StringComparer.OrdinalIgnoreCase.GetHashCode(Chain.EntityId));
+
+        }
+
+        private sealed class ChainSequenceEqualityComparer : IEqualityComparer<((String, String) Chain, UInt64 Sequence)>
+        {
+
+            public Boolean Equals(((String, String) Chain, UInt64 Sequence) Key1, ((String, String) Chain, UInt64 Sequence) Key2)
+
+                => Key1.Sequence == Key2.Sequence &&
+                   ChainComparer.Equals(Key1.Chain, Key2.Chain);
+
+            public Int32 GetHashCode(((String, String) Chain, UInt64 Sequence) Key)
+
+                => HashCode.Combine(ChainComparer.GetHashCode(Key.Chain), Key.Sequence);
+
+        }
 
         private static (String EntityType, String EntityId) ChainOf(RoamingNetworkPriceStatement PriceStatement)
 
@@ -966,7 +1007,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 keyVersions.Add(previousVersion);
             }
 
-            var ofChains = new Dictionary<((String, String) Chain, UInt64 Sequence), String>();
+            var ofChains = new Dictionary<((String, String) Chain, UInt64 Sequence), String>(ChainSequenceComparer);
 
             foreach (var priceStatement in ordered)
             {

@@ -723,8 +723,9 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
                 Assert.That(history.TryAddPriceStatement(otherOf0, out var eOther), Is.EqualTo(POIPriceStatementResult.Refused), "A second chain of one EVSE.");
                 Assert.That(eOther,                                                  Does.Contain("as the roaming network does"));
 
-                Assert.That(RoamingNetworkHistory.ChainOf(EVSEType, "DE*GEF*E11"),   Is.EqualTo(RoamingNetworkHistory.ChainOf(EVSEType, E11)));
-                Assert.That(RoamingNetworkHistory.ChainOf(EVSEType, " de*gef*e1*1"), Is.EqualTo(RoamingNetworkHistory.ChainOf(EVSEType, E11)));
+                Assert.That(RoamingNetworkHistory.ChainComparer.Equals(RoamingNetworkHistory.ChainOf(EVSEType, "DE*GEF*E11"),   RoamingNetworkHistory.ChainOf(EVSEType, E11)), Is.True);
+                Assert.That(RoamingNetworkHistory.ChainComparer.Equals(RoamingNetworkHistory.ChainOf(EVSEType, " de*gef*e1*1"), RoamingNetworkHistory.ChainOf(EVSEType, E11)), Is.True);
+                Assert.That(RoamingNetworkHistory.ChainComparer.Equals(RoamingNetworkHistory.ChainOf(EVSEType, "DE*GEF*E1*ſ"),  RoamingNetworkHistory.ChainOf(EVSEType, "DE*GEF*E1*S")), Is.False, "No character outside ASCII becomes an ASCII one.");
                 Assert.That(history.TryGetPriceStatement(EVSEType, "DE*GEF*E11", out var current) ? current.Digest : null,
                             Is.EqualTo(s0.Digest), "One chain of the EVSE, whatever the spelling asked for.");
                 Assert.That(Digests(history.PriceStatements),                        Is.EqualTo(Digests([ s0 ])));
