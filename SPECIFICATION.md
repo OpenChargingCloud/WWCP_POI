@@ -2834,8 +2834,10 @@ and selectively import** into local trust.
 
 1. **Longer transition chains:** `sequence` is bounded to `0..31`; compacting older transitions into a
    fresh baseline anchor is the application's choice.
-2. **Local observation journals:** monotonic head tracking and persistent fork/gap memory across packets
-   (`compareObservedVersions` of WWCP_POI.TS) remain local application state rather than wire objects.
+2. **Local observation journals:** monotonic head tracking, persistent fork/gap memory across packets, its compacted
+   archives and the comparison of several servers (`compareObservedVersions`, `compactObservedVersions` and
+   `compareChargingStation` of WWCP_POI.TS) remain local application state rather than wire objects. Agreement of
+   several servers proves neither that a version is the latest one nor that their operators are independent.
 
 
 ## 14. Session, meter and price publication verification
@@ -3822,3 +3824,7 @@ recovery ceremony**:
 4. **Further XML signatures of PTB calibration certificates:** `Ed25519` and `Ed448` (RFC 9231) and `PS256` to `PS512`
    (RSA-PSS) are refused until both reference libraries, DCC.NET and DCC.TS, write and read them alike (QIDigital.md
    3.4).
+5. **Verification reports:** the signed report of a local verification (`createVerificationReport` of WWCP_POI.TS) is a
+   profile of that implementation, not an object of this specification: its steps and counters are those of one
+   implementation. A report states what its signer concluded, and authorizes nothing. A format to be compared between
+   implementations would compare inputs, configuration and findings only.

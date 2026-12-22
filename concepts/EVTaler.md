@@ -698,6 +698,14 @@ WWCP_POI checks only that the merchant is the operator's. Doing it as well would
   the offers server makes (`EVTalerOfferSession` uses it), for whoever relays the offers of a backend: the backend
   checks none of its own. The page still checks the TOTP, holds one session per EVSE and limits its clients, as
   `EVTalerOffersAPI` does before `StartSession`.
+- A price statement without `validUntil` is valid until the next one, so a server that did not get the next one, or
+  keeps it back, gives the old one validly signed (2026-12-22). A page keeping `LastSeenVersions` and giving it with
+  every `GetEVSE` passes over a server giving an earlier price statement than it saw, another one in its place or none,
+  or an older version of the roaming network, and takes the next URL; `OutdatedAnswers` names such servers, also where
+  the next one proves the EVSE. Several servers need not agree: with a single one that answers, drivers can still pay.
+  It is local state (SPECIFICATION.md, 13.5), kept across a restart with `ToJSON` and `TryParse`, and forgotten with
+  `Forget`. All URLs together are asked for `TotalTimeout`, 30 seconds by default, each for an equal share of what is
+  left.
 - Not yet: `IEVTalerChargingControl` at the charging station management system of CSMSCLI, with OCPP 2.1's
   RequestStartTransaction and its transactionLimit, the limit raised in the answer to the next TransactionEvent, the
   signed meter values of Transaction.Begin and Transaction.End, the web payments of its stations, as their

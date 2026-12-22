@@ -1927,6 +1927,412 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region (class) ServerViews
+
+        /// <summary>
+        /// POI servers as the test plays them, by the host of their URL: each gives the proof and the price statements it is
+        /// told to, once the test lets it, and one it knows nothing of never answers.
+        /// </summary>
+        private sealed class ServerViews : HttpMessageHandler
+        {
+
+            public Dictionary<String, (RoamingNetworkProof Proof, RoamingNetworkPriceStatement[] PriceStatements)>  Views   { get; } = [];
+            public ConcurrentQueue<String>                                                                          Asked   { get; } = new ();
+            public Dictionary<String, Task>                                                                         Waits   { get; } = [];
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage Request, CancellationToken CancellationToken)
+            {
+
+                Asked.Enqueue(Request.RequestUri!.Host);
+
+                if (!Views.TryGetValue(Request.RequestUri.Host, out var view))
+                    await Task.Delay(Timeout.InfiniteTimeSpan, CancellationToken);
+
+                if (Waits.TryGetValue(Request.RequestUri.Host, out var wait))
+                    await wait.WaitAsync(CancellationToken);
+
+                var path = Request.RequestUri.AbsolutePath;
+                var json = path.EndsWith("/proof",         StringComparison.Ordinal) ? view.Proof.ToJSON()
+                         : path.EndsWith("/keyStatements", StringComparison.Ordinal) ? new JObject(new JProperty("keyStatements",   new JArray()))
+                         :                                                             new JObject(new JProperty("priceStatements", new JArray(view.PriceStatements.Select(statement => statement.ToJSON()))));
+
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json") };
+
+            }
+
+        }
+
+        #endregion
+
+        #region (static) Stated(Price, Sequence, Previous, At, ValidFrom = null, ValidUntil = null)
+
+        /// <summary>
+        /// A price statement of DE*GEF for DE*GEF*E1*1: its ad hoc tariff at the given price per kWh.
+        /// </summary>
+        private static RoamingNetworkPriceStatement Stated(Decimal                      Price,
+                                                           UInt64                       Sequence,
+                                                           String?                      Previous,
+                                                           DateTimeOffset               At,
+                                                           DateTimeOffset?              ValidFrom    = null,
+                                                           DateTimeOffset?              ValidUntil   = null)
+
+            => Proofs.PriceStatementTests.Signer(GEF).StatePrices(RN,
+                                                                  nameof(EVSE),
+                                                                  E1.ToString(),
+                                                                  new ChargingPrices([ new ChargingTariffPrices(AdHoc,
+                                                                                                                [ new ChargingTariffElement([ new ChargingPriceComponent(ChargingDimensionTypes.ENERGY, Price, StepSize: 1) ]) ]) ]),
+                                                                  Sequence,
+                                                                  Previous,
+                                                                  At,
+                                                                  ValidFrom ?? At,
+                                                                  ValidUntil);
+
+        #endregion
+
+        #region (static) ProofOf(History, At)
+
+        private static RoamingNetworkProof ProofOf(RoamingNetworkHistory History, DateTimeOffset At)
+        {
+            Assert.That(History.TryGetChargingStationProof(E1, out var proof, out var error, null, At), Is.True, error);
+            return proof!;
+        }
+
+        #endregion
+
+        #region (static) AnchorOf(History, Hosts)
+
+        private static RoamingNetworkTrustAnchor AnchorOf(RoamingNetworkHistory History, params String[] Hosts)
+
+            => new (RN,
+                    Hosts.Select(host => URL.Parse($"http://{host}/RNs/rn1")),
+                    [ TestParties.Key(TestParties.Party(History.Head.RoamingNetwork), POIKeyKind.Identity).Public.Id ]);
+
+        #endregion
+
+        #region The_proof_client_passes_over_a_server_giving_an_older_price_than_seen()
+
+        /// <summary>
+        /// A price statement without validUntil is valid until the next one: a server that did not get the next one, or keeps
+        /// it back, gives the old one validly signed. A client remembering what it saw takes the next URL then, and proves
+        /// nothing where there is none; one that does not remember takes it.
+        /// </summary>
+        [Test]
+        public async Task The_proof_client_passes_over_a_server_giving_an_older_price_than_seen()
+        {
+
+            var now       = DateTimeOffset.UtcNow;
+            var history   = NewHistory(now);
+            var proof     = ProofOf(history, now);
+            var old       = Stated(0.65m, 0, null,       now.AddMinutes(-10));
+            var current   = Stated(0.79m, 1, old.Digest, now.AddMinutes(-5));
+            var views     = new ServerViews();
+            var lastSeen  = new LastSeenVersions();
+
+            using var client = new ChargingStationProofClient(views);
+
+            Task<ChargingStationProofResult> Get(LastSeenVersions? LastSeen, params String[] Hosts)
+                => client.GetEVSE(AnchorOf(history, Hosts), E1, now, LastSeen: LastSeen);
+
+            views.Views["new"]   = (proof, [ current ]);
+            views.Views["old"]   = (proof, [ old ]);
+            views.Views["none"]  = (proof, []);
+
+            var first         = await Get(lastSeen, "new");
+            var again         = await Get(lastSeen, "new");
+            var passedOver    = await Get(lastSeen, "old", "none", "new");
+            var refused       = await Get(lastSeen, "old");
+            var missing       = await Get(lastSeen, "none");
+            var unremembered  = await Get(null,     "old");
+            var firstSeen     = await Get(new LastSeenVersions(), "old", "new");
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(first.IsProven,                Is.True, first.ErrorResponse);
+                Assert.That(again.IsProven,                Is.True, again.ErrorResponse);
+
+                Assert.That(passedOver.EVSE?.URL.ToString(),                       Is.EqualTo("http://new/RNs/rn1"), passedOver.ErrorResponse);
+                Assert.That(passedOver.EVSE?.PriceStatements.Single().Digest,      Is.EqualTo(current.Digest));
+
+                Assert.That(passedOver.OutdatedAnswers.Select(answer => answer.URL.ToString()),  Is.EqualTo(new[] { "http://old/RNs/rn1", "http://none/RNs/rn1" }), "Told, although the EVSE is proven.");
+                Assert.That(again.OutdatedAnswers,         Is.Empty);
+
+                Assert.That(refused.IsProven,              Is.False);
+                Assert.That(refused.OutdatedAnswers.Single().Description,  Is.EqualTo("The price statement 0 of the EVSE 'DE*GEF*E1*1' is an older one: its price statement 1 was seen!"));
+                Assert.That(refused.ErrorResponse,         Does.EndWith("http://old/RNs/rn1: The price statement 0 of the EVSE 'DE*GEF*E1*1' is an older one: its price statement 1 was seen!"));
+
+                Assert.That(missing.IsProven,              Is.False);
+                Assert.That(missing.ErrorResponse,         Does.EndWith("http://none/RNs/rn1: The price statement of the EVSE 'DE*GEF*E1*1' is missing, although its price statement 1 was seen and is still valid!"));
+
+                Assert.That(unremembered.IsProven,         Is.True, unremembered.ErrorResponse);
+                Assert.That(firstSeen.EVSE?.URL.ToString(), Is.EqualTo("http://old/RNs/rn1"), "What was never seen is not missed.");
+
+            }
+
+        }
+
+        #endregion
+
+        #region The_last_seen_price_statement_is_not_contradicted_and_only_a_signed_one_is_remembered()
+
+        /// <summary>
+        /// Another statement of the sequence seen last, one after it naming another before it, and one too far beyond it are
+        /// refused, and none of them is remembered; nor is one its operator did not sign, which would else have every later
+        /// one refused. One seen before it is in force replaces nothing yet, and one that is over is not missed.
+        /// </summary>
+        [Test]
+        public async Task The_last_seen_price_statement_is_not_contradicted_and_only_a_signed_one_is_remembered()
+        {
+
+            var now       = DateTimeOffset.UtcNow;
+            var history   = NewHistory(now);
+            var proof     = ProofOf(history, now);
+            var zero      = Stated(0.65m, 0, null,         now.AddMinutes(-10));
+            var one       = Stated(0.79m, 1, zero.Digest,  now.AddMinutes(-5));
+            var views     = new ServerViews();
+            var lastSeen  = new LastSeenVersions();
+
+            using var client = new ChargingStationProofClient(views);
+
+            async Task<String?> Refusal(RoamingNetworkPriceStatement? Statement, DateTimeOffset? At = null)
+            {
+                views.Views["poi"] = (proof, Statement is null ? [] : [ Statement ]);
+                return (await client.GetEVSE(AnchorOf(history, "poi"), E1, At ?? now, LastSeen: lastSeen)).ErrorResponse;
+            }
+
+            var forged = one.ToJSON();
+            forged["sequence"] = 900_000;
+
+            Assert.That(RoamingNetworkPriceStatement.TryParse(forged, out var forgedStatement, out var forgedError), Is.True, forgedError);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(await Refusal(one),                                                                 Is.Null);
+                Assert.That(await Refusal(forgedStatement),                                                     Does.Contain("The price statements are not verified: The signature of the price statement is invalid"));
+                Assert.That(await Refusal(Stated(0.10m, 1,         zero.Digest, now.AddMinutes(-5))),           Does.EndWith("The price statement 1 of the EVSE 'DE*GEF*E1*1' is another one than the one seen: a split view!"));
+                Assert.That(await Refusal(Stated(0.10m, 2,         zero.Digest, now.AddMinutes(-4))),           Does.EndWith("The price statement 2 of the EVSE 'DE*GEF*E1*1' does not follow the one seen before!"));
+                Assert.That(await Refusal(Stated(0.10m, 1_000_002, one.Digest,  now.AddMinutes(-4))),           Does.EndWith("The price statement 1000002 of the EVSE 'DE*GEF*E1*1' lies more than 1000000 beyond the one seen before, 1!"));
+                Assert.That(await Refusal(one),                                                                 Is.Null, "Nothing refused was remembered.");
+
+                // Statement 2 begins in five minutes and ends in ten.
+                var two = Stated(0.99m, 2, one.Digest, now, ValidFrom: now.AddMinutes(5), ValidUntil: now.AddMinutes(10));
+
+                Assert.That(await Refusal(two),                          Is.Null);
+                Assert.That(await Refusal(one),                          Is.Null,                              "Not in force yet, it replaces nothing.");
+                Assert.That(await Refusal(one,  now.AddMinutes( 6)),     Does.EndWith("its price statement 2 was seen!"));
+                Assert.That(await Refusal(null, now.AddMinutes( 6)),     Does.Contain("is missing, although its price statement 2 was seen"));
+                Assert.That(await Refusal(one,  now.AddMinutes(11)),     Does.EndWith("its price statement 2 was seen!"), "Over, it still replaced the one before.");
+                Assert.That(await Refusal(null, now.AddMinutes(11)),     Is.Null,                              "Over, it is not missed.");
+
+            }
+
+        }
+
+        #endregion
+
+        #region The_proof_client_passes_over_an_older_version_unless_it_is_attested_later()
+
+        /// <summary>
+        /// A version of a lower revision than seen is refused while its attestations are no later ones. Attested later, it is
+        /// what the operator says to be its version now, as the first ones of a next epoch, whose revisions begin at 0 again.
+        /// </summary>
+        [Test]
+        public async Task The_proof_client_passes_over_an_older_version_unless_it_is_attested_later()
+        {
+
+            var now       = DateTimeOffset.UtcNow;
+            var at        = now.AddMinutes(3);
+            var history   = NewHistory(now);
+            var before    = ProofOf(history, now);
+
+            Assert.That(history.TryAttest(out _, out var attestError, now.AddMinutes(2)),  Is.True, attestError);
+
+            var renewed   = ProofOf(history, at);
+            var network   = history.Head.RoamingNetwork;
+            var result    = history.Commit(network.CreateSignedChangeSet([ RoamingNetworkChange.UpdateProperty(network, "dataSource", null, "v1") ]));
+
+            Assert.That(result.Status, Is.EqualTo(RoamingNetworkCommitStatus.Committed), result.ErrorResponse);
+            Assert.That(history.TryAttest(out _, out attestError, now.AddMinutes(1)),      Is.True, attestError);
+
+            var after     = ProofOf(history, now.AddMinutes(1));
+            var views     = new ServerViews();
+            var lastSeen  = new LastSeenVersions();
+
+            using var client = new ChargingStationProofClient(views);
+
+            async Task<ChargingStationProofResult> Get(RoamingNetworkProof Proof)
+            {
+                views.Views["poi"] = (Proof, []);
+                return await client.GetEVSE(AnchorOf(history, "poi"), E1, at, LastSeen: lastSeen);
+            }
+
+            var newest    = await Get(after);
+            var older     = await Get(before);
+            var later     = await Get(renewed);
+            var newer     = await Get(after);
+            var olderYet  = await Get(before);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(newest.  IsProven,       Is.True,  newest.ErrorResponse);
+                Assert.That(older.   IsProven,       Is.False);
+                Assert.That(older.   ErrorResponse,  Does.Contain($"The version of the roaming network 'rn1' is an older one: revision {before.Revision}, attested at "));
+                Assert.That(later.   IsProven,       Is.True,  later.ErrorResponse);
+                Assert.That(newer.   IsProven,       Is.True,  newer.ErrorResponse);
+                Assert.That(olderYet.IsProven,       Is.False);
+            }
+
+        }
+
+        #endregion
+
+        #region What_was_seen_last_survives_a_restart_and_can_be_forgotten()
+
+        /// <summary>
+        /// Written as a text and read again, what was seen last still refuses the older price statement and takes the one it
+        /// saw; forgotten, the older one is taken as the first one. What is no such text is refused.
+        /// </summary>
+        [Test]
+        public async Task What_was_seen_last_survives_a_restart_and_can_be_forgotten()
+        {
+
+            var now       = DateTimeOffset.UtcNow;
+            var history   = NewHistory(now);
+            var proof     = ProofOf(history, now);
+            var old       = Stated(0.65m, 0, null,       now.AddMinutes(-10));
+            var current   = Stated(0.70m, 1, old.Digest, now.AddMinutes(-5));
+            var views     = new ServerViews();
+            var lastSeen  = new LastSeenVersions();
+
+            views.Views["new"]  = (proof, [ current ]);
+            views.Views["old"]  = (proof, [ old ]);
+
+            using var client = new ChargingStationProofClient(views);
+
+            Assert.That((await client.GetEVSE(AnchorOf(history, "new"), E1, now, LastSeen: lastSeen)).IsProven,  Is.True);
+
+            var text = lastSeen.ToJSON().ToString();
+
+            Assert.That(LastSeenVersions.TryParse(text, out var restarted, out var error),  Is.True, error);
+
+            var older      = await client.GetEVSE(AnchorOf(history, "old"), E1, now, LastSeen: restarted);
+            var same       = await client.GetEVSE(AnchorOf(history, "new"), E1, now, LastSeen: restarted);
+            var written    = restarted!.ToJSON().ToString();
+            var forgotten  = restarted.Forget(RN);
+            var first      = await client.GetEVSE(AnchorOf(history, "old"), E1, now, LastSeen: restarted);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(older.OutdatedAnswers,                Has.Count.EqualTo(1), older.ErrorResponse);
+                Assert.That(same.IsProven,                        Is.True, same.ErrorResponse);
+                Assert.That(written,                              Is.EqualTo(text));
+                Assert.That(forgotten,                            Is.True);
+                Assert.That(first.IsProven,                       Is.True, first.ErrorResponse);
+                Assert.That(new LastSeenVersions().Forget(RN),    Is.False);
+
+                Assert.That(LastSeenVersions.TryParse("{",                                              out _, out error),  Is.False);
+                Assert.That(error,                                Does.StartWith("The latest versions seen are no JSON: "));
+                Assert.That(LastSeenVersions.TryParse("{}",                                             out _, out error),  Is.False);
+                Assert.That(error,                                Is.EqualTo("The latest versions seen are a JSON object with an array 'roamingNetworks'!"));
+                Assert.That(LastSeenVersions.TryParse(text.Replace("\"revision\": ", "\"revision\": -"),  out _, out error),  Is.False);
+                Assert.That(error,                                Is.EqualTo("The latest versions seen name an invalid roaming network!"));
+                Assert.That(LastSeenVersions.TryParse(text.Replace("\"sequence\": 1", "\"sequence\": \"1\""),  out _, out error),  Is.False);
+                Assert.That(error,                                Does.StartWith("The latest versions seen of the roaming network 'rn1' have an invalid price statement: "));
+
+            }
+
+        }
+
+        #endregion
+
+        #region A_server_is_not_behind_that_was_asked_before_the_new_price_was_seen()
+
+        /// <summary>
+        /// Two calls at the same time: the slower one was asked before the other one saw the new price statement, and is no
+        /// older than what had been seen then. It does not take back what the other one saw.
+        /// </summary>
+        [Test]
+        public async Task A_server_is_not_behind_that_was_asked_before_the_new_price_was_seen()
+        {
+
+            var now       = DateTimeOffset.UtcNow;
+            var history   = NewHistory(now);
+            var proof     = ProofOf(history, now);
+            var old       = Stated(0.65m, 0, null,       now.AddMinutes(-10));
+            var current   = Stated(0.79m, 1, old.Digest, now.AddMinutes(-5));
+            var views     = new ServerViews();
+            var lastSeen  = new LastSeenVersions();
+            var answers   = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            views.Views["fast"]  = (proof, [ current ]);
+            views.Views["slow"]  = (proof, [ old ]);
+            views.Waits["slow"]  = answers.Task;
+
+            using var client = new ChargingStationProofClient(views);
+
+            var slow    = client.GetEVSE(AnchorOf(history, "slow"), E1, now, LastSeen: lastSeen);
+            await WaitFor(() => views.Asked.Contains("slow"));
+
+            var fast    = await client.GetEVSE(AnchorOf(history, "fast"), E1, now, LastSeen: lastSeen);
+            answers.SetResult();
+
+            var behind  = await slow;
+            var after   = await client.GetEVSE(AnchorOf(history, "slow"), E1, now, LastSeen: lastSeen);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(fast.  IsProven,         Is.True,  fast.ErrorResponse);
+                Assert.That(behind.IsProven,         Is.True,  behind.ErrorResponse);
+                Assert.That(behind.OutdatedAnswers,  Is.Empty);
+                Assert.That(after. IsProven,         Is.False, "Asked now, it is behind.");
+            }
+
+        }
+
+        #endregion
+
+        #region The_proof_client_asks_all_URLs_no_longer_than_its_total_timeout()
+
+        /// <summary>
+        /// A server that never answers takes its share of the total timeout, and leaves the next one its own; a call
+        /// cancelled by its caller is cancelled, not refused.
+        /// </summary>
+        [Test]
+        public async Task The_proof_client_asks_all_URLs_no_longer_than_its_total_timeout()
+        {
+
+            var now      = DateTimeOffset.UtcNow;
+            var history  = NewHistory(now);
+            var views    = new ServerViews();
+
+            views.Views["live"] = (ProofOf(history, now), []);
+
+            using var client     = new ChargingStationProofClient(views, RequestTimeout: TimeSpan.FromMinutes(5), TotalTimeout: TimeSpan.FromSeconds(0.5));
+            using var longer     = new ChargingStationProofClient(views, RequestTimeout: TimeSpan.FromMinutes(5), TotalTimeout: TimeSpan.FromSeconds(10));
+            using var patient    = new ChargingStationProofClient(views, RequestTimeout: TimeSpan.FromMinutes(5), TotalTimeout: TimeSpan.FromMinutes(5));
+            using var cancelled  = new CancellationTokenSource(TimeSpan.FromSeconds(0.5));
+
+            var result  = await client.GetEVSE(AnchorOf(history, "silent", "next"), E1, now).WaitAsync(TimeSpan.FromSeconds(30));
+            var asked   = views.Asked.ToArray();
+            var next    = await longer.GetEVSE(AnchorOf(history, "silent", "live"), E1, now).WaitAsync(TimeSpan.FromSeconds(30));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.IsProven,       Is.False);
+                Assert.That(result.ErrorResponse,  Does.EndWith("http://silent/RNs/rn1: The server did not answer in its share of the time all URLs are asked for. | http://next/RNs/rn1: The server did not answer in its share of the time all URLs are asked for."));
+                Assert.That(asked,                 Is.EqualTo(new[] { "silent", "next" }));
+                Assert.That(next.EVSE?.URL.ToString(),  Is.EqualTo("http://live/RNs/rn1"), next.ErrorResponse);
+                Assert.That(async () => await patient.GetEVSE(AnchorOf(history, "silent"), E1, CancellationToken: cancelled.Token).WaitAsync(TimeSpan.FromSeconds(30)),
+                            Throws.InstanceOf<OperationCanceledException>());
+                Assert.That(() => new ChargingStationProofClient(TotalTimeout: TimeSpan.Zero),  Throws.TypeOf<ArgumentOutOfRangeException>());
+            }
+
+        }
+
+        #endregion
+
         #region (static) WaitFor(Condition)
 
         private static async Task WaitFor(Func<Boolean> Condition)

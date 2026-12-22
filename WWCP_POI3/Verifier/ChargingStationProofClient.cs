@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text;
 
@@ -50,6 +51,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
 
     /// <summary>
+    /// An answer of a POI server that is validly signed and yet older than what was seen before (LastSeenVersions), or
+    /// something else in its place. Its server may be just behind, or keep something back: worth telling whoever runs it.
+    /// </summary>
+    /// <param name="URL">The URL of the roaming network that answered.</param>
+    /// <param name="Description">What is older, or contradicts what was seen.</param>
+    public sealed record OutdatedAnswer(URL     URL,
+                                        String  Description);
+
+
+    /// <summary>
     /// What a ChargingStationProofClient found of an EVSE: the EVSE proven, or why not.
     /// </summary>
     public sealed class ChargingStationProofResult
@@ -66,29 +77,38 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public String?      ErrorResponse    { get; }
 
         /// <summary>
+        /// The answers passed over as they are older than what was seen before, also where a later URL proved the EVSE.
+        /// </summary>
+        public IReadOnlyList<OutdatedAnswer>  OutdatedAnswers    { get; }
+
+        /// <summary>
         /// Whether it is proven.
         /// </summary>
         public Boolean      IsProven
             => EVSE is not null;
 
-        private ChargingStationProofResult(ProvenEVSE?  EVSE,
-                                           String?      ErrorResponse)
+        private ChargingStationProofResult(ProvenEVSE?                     EVSE,
+                                           String?                         ErrorResponse,
+                                           IReadOnlyList<OutdatedAnswer>?  OutdatedAnswers)
         {
-            this.EVSE           = EVSE;
-            this.ErrorResponse  = ErrorResponse;
+            this.EVSE             = EVSE;
+            this.ErrorResponse    = ErrorResponse;
+            this.OutdatedAnswers  = OutdatedAnswers ?? [];
         }
 
         /// <summary>
         /// The EVSE proven.
         /// </summary>
-        public static ChargingStationProofResult Proven(ProvenEVSE EVSE)
-            => new (EVSE, null);
+        public static ChargingStationProofResult Proven(ProvenEVSE                      EVSE,
+                                                        IReadOnlyList<OutdatedAnswer>?  OutdatedAnswers   = null)
+            => new (EVSE, null, OutdatedAnswers);
 
         /// <summary>
         /// Why the EVSE is not proven.
         /// </summary>
-        public static ChargingStationProofResult NotProven(String ErrorResponse)
-            => new (null, ErrorResponse);
+        public static ChargingStationProofResult NotProven(String                          ErrorResponse,
+                                                           IReadOnlyList<OutdatedAnswer>?  OutdatedAnswers   = null)
+            => new (null, ErrorResponse, OutdatedAnswers);
 
         public override String ToString()
             => EVSE is not null
@@ -105,8 +125,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
     /// (GET ~/RNs/{RN_Id}/EVSEs/{EVSE_Id}/priceStatements), at the URLs of a trust anchor pinned beforehand, the preferred
     /// one first and the next where one does not answer or proves nothing. The proof is verified against the trust anchor,
     /// or against the one the key statements lead to from it, where the operator changed its identity keys since; no server
-    /// needs to be trusted. E.g. a web payment page of a charging station management system starting an EV Taler session
-    /// with its backend (EVTalerSessionContext) without a POI server of its own.
+    /// needs to be trusted. Given the latest versions the caller saw (LastSeenVersions), a server giving older ones is passed
+    /// over as well; several servers need not agree. E.g. a web payment page of a charging station management system
+    /// starting an EV Taler session with its backend (EVTalerSessionContext) without a POI server of its own.
     /// </summary>
     public sealed class ChargingStationProofClient : IDisposable
     {
@@ -117,6 +138,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// How long a request waits for its answer by default.
         /// </summary>
         public static readonly TimeSpan  DefaultRequestTimeout   = TimeSpan.FromSeconds(15);
+
+        /// <summary>
+        /// How long all URLs are asked for an EVSE by default.
+        /// </summary>
+        public static readonly TimeSpan  DefaultTotalTimeout     = TimeSpan.FromSeconds(30);
 
         /// <summary>
         /// The most bytes an answer is read of by default.
@@ -133,6 +159,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// How long a request waits for its answer.
         /// </summary>
         public TimeSpan      RequestTimeout     { get; }
+
+        /// <summary>
+        /// How long all URLs are asked for an EVSE, all requests together: each for an equal share of the time left.
+        /// </summary>
+        public TimeSpan      TotalTimeout       { get; }
 
         /// <summary>
         /// The most bytes an answer is read of: a larger one is refused.
@@ -156,19 +187,25 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <param name="RequestTimeout">How long a request waits for its answer.</param>
         /// <param name="MaxResponseSize">The most bytes an answer is read of.</param>
         /// <param name="TimeProvider">The time a proof is verified at, unless one is given.</param>
+        /// <param name="TotalTimeout">How long all URLs are asked for an EVSE, all requests together.</param>
         public ChargingStationProofClient(HttpMessageHandler?  Handler           = null,
                                           TimeSpan?            RequestTimeout    = null,
                                           Int32?               MaxResponseSize   = null,
-                                          TimeProvider?        TimeProvider      = null)
+                                          TimeProvider?        TimeProvider      = null,
+                                          TimeSpan?            TotalTimeout      = null)
         {
 
             if (RequestTimeout.HasValue && RequestTimeout.Value <= TimeSpan.Zero)
                 throw new ArgumentOutOfRangeException(nameof(RequestTimeout), "A request waits some time for its answer!");
 
+            if (TotalTimeout.HasValue && TotalTimeout.Value <= TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(TotalTimeout), "The URLs are asked for some time!");
+
             if (MaxResponseSize.HasValue && MaxResponseSize.Value <= 0)
                 throw new ArgumentOutOfRangeException(nameof(MaxResponseSize), "An answer is read of at least one byte!");
 
             this.RequestTimeout   = RequestTimeout  ?? DefaultRequestTimeout;
+            this.TotalTimeout     = TotalTimeout    ?? DefaultTotalTimeout;
             this.MaxResponseSize  = MaxResponseSize ?? DefaultMaxResponseSize;
             this.TimeProvider     = TimeProvider    ?? TimeProvider.System;
             this.httpClient       = new HttpClient(Handler ?? ServerCertificateRevocation.NewHandler(), disposeHandler: Handler is null) {
@@ -180,40 +217,86 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #endregion
 
 
-        #region GetEVSE(TrustAnchor, EVSEId, At = null, CancellationToken = default)
+        #region GetEVSE(TrustAnchor, EVSEId, At = null, CancellationToken = default, LastSeen = null)
 
         /// <summary>
         /// The given EVSE as the URLs of the given trust anchor prove it, the preferred one first: its charging station,
-        /// verified at the given time, and its current price statements; or why none proves it.
+        /// verified at the given time, and its current price statements; or why none proves it within the TotalTimeout. With
+        /// the latest versions seen given, a URL giving older ones proves nothing (OutdatedAnswers), and what is given is
+        /// remembered in them.
         /// </summary>
         /// <param name="TrustAnchor">The trust anchor of the roaming network, pinned beforehand.</param>
         /// <param name="EVSEId">The EVSE.</param>
         /// <param name="At">The time to verify at; now by default.</param>
         /// <param name="CancellationToken">A cancellation token.</param>
+        /// <param name="LastSeen">The latest versions the caller saw, if it keeps them.</param>
         public async Task<ChargingStationProofResult> GetEVSE(RoamingNetworkTrustAnchor  TrustAnchor,
                                                               EVSE_Id                    EVSEId,
                                                               DateTimeOffset?            At                  = null,
-                                                              CancellationToken          CancellationToken   = default)
+                                                              CancellationToken          CancellationToken   = default,
+                                                              LastSeenVersions?          LastSeen            = null)
         {
 
-            var at      = At ?? TimeProvider.GetUtcNow();
-            var errors  = new List<String>();
+            var at        = At ?? TimeProvider.GetUtcNow();
+            var errors    = new List<String>();
+            var outdated  = new List<OutdatedAnswer>();
+            var asked     = Stopwatch.StartNew();
 
-            foreach (var url in TrustAnchor.URLs)
+            for (var i = 0; i < TrustAnchor.URLs.Length; i++)
             {
 
                 CancellationToken.ThrowIfCancellationRequested();
 
-                var (evse, error) = await TryAt(url, TrustAnchor, EVSEId, at, CancellationToken);
+                var url   = TrustAnchor.URLs[i];
 
-                if (evse is not null)
-                    return ChargingStationProofResult.Proven(evse);
+                // An equal share of the time left: a server that does not answer leaves the next ones theirs.
+                var left  = (TotalTimeout - asked.Elapsed) / (TrustAnchor.URLs.Length - i);
 
-                errors.Add($"{url}: {error}");
+                if (left <= TimeSpan.Zero)
+                {
+                    errors.Add($"{url}: No time was left to ask it.");
+                    continue;
+                }
+
+                using var share = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+                share.CancelAfter(left);
+
+                var seenBefore = LastSeen?.Seen;
+
+                try
+                {
+
+                    var (evse, error) = await TryAt(url, TrustAnchor, EVSEId, at, share.Token);
+
+                    if (evse is not null && LastSeen is not null)
+                    {
+
+                        if (!evse.Station.TryGetCurrentPrices(evse.PriceStatements, out _, out var pricesError, at))
+                            (evse, error) = (null, $"The price statements are not verified: {pricesError}");
+
+                        else if (LastSeen.Take(evse, seenBefore!) is String older)
+                        {
+                            outdated.Add(new OutdatedAnswer(url, older));
+                            (evse, error) = (null, older);
+                        }
+
+                    }
+
+                    if (evse is not null)
+                        return ChargingStationProofResult.Proven(evse, outdated);
+
+                    errors.Add($"{url}: {error}");
+
+                }
+                catch (OperationCanceledException) when (!CancellationToken.IsCancellationRequested)
+                {
+                    errors.Add($"{url}: The server did not answer in its share of the time all URLs are asked for.");
+                }
 
             }
 
-            return ChargingStationProofResult.NotProven($"The EVSE '{EVSEId}' is proven at no URL of the roaming network '{TrustAnchor.Id}': {String.Join(" | ", errors)}");
+            return ChargingStationProofResult.NotProven($"The EVSE '{EVSEId}' is proven at no URL of the roaming network '{TrustAnchor.Id}': {String.Join(" | ", errors)}",
+                                                        outdated);
 
         }
 

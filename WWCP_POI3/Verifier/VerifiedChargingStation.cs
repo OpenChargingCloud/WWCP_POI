@@ -617,15 +617,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region (private static) ChainOf(EntityType, EntityId)
+        #region (internal static) ChainOf(EntityType, EntityId)
 
         /// <summary>
         /// The chain of the price statements of an entity, in any spelling of it (WWCP_POI.TS priceStatementChainOf): its
         /// type and its identification without '*' and whitespace around it, both compared without case, as
         /// OrdinalIgnoreCase compares (SPECIFICATION.md 2), by the dictionaries it is a key of.
         /// </summary>
-        private static String ChainOf(String  EntityType,
-                                      String  EntityId)
+        internal static String ChainOf(String  EntityType,
+                                       String  EntityId)
 
             => $"{EntityType}:{EntityId.Trim().Replace("*", "")}";
 
