@@ -70,6 +70,70 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
         }
 
 
+        /// <summary>
+        /// A key statement of a commit staying behind in the ending epoch, as the operator did not have it when closing the
+        /// epoch, is none of the next one (SPECIFICATION.md, sections 11.2 and 11.4): every server starts it with the same.
+        /// </summary>
+        [Test]
+        public void A_key_statement_of_a_late_commit_stays_behind_in_the_ending_epoch()
+        {
+
+            var (id1Priv, id1Pub) = EdKey(0x21, Holder: "Alpha");
+            var (id2Priv, id2Pub) = EdKey(0x22, Holder: "Alpha");
+            var (sigPriv, sigPub) = EdKey(0x23, Holder: "Alpha", Usages: [ POIKeyUsages.Party ]);
+
+            var network     = StationProofTests.NewNetwork();
+            var rnoId       = network.Operator!.Id;
+            var statement1  = RoamingNetworkKeyStatement.Create([ ((AsymmetricKeyParameter) id1Priv, COSEAlgorithm.Ed25519) ],
+                                                                1, network.Id, rnoId, [ id1Pub ], T0, T0.AddDays(30));
+            var statement2  = RoamingNetworkKeyStatement.Create([ ((AsymmetricKeyParameter) id1Priv, COSEAlgorithm.Ed25519),
+                                                                  ((AsymmetricKeyParameter) id2Priv, COSEAlgorithm.Ed25519) ],
+                                                                1, network.Id, rnoId, [ id2Pub ], T0.AddMinutes(5), T0.AddDays(30));
+
+            var json        = network.ToJSON(IncludeETags: false);
+            var operatorJSON = (JObject) json["operator"]!;
+            operatorJSON.Remove("signingKeys");
+            operatorJSON["identityKeys"]           = new JArray(id1Pub.ToJSON(Embedded: true));
+            operatorJSON["keyStatement"]           = statement1.ToJSON(Embedded: true);
+            operatorJSON["signingKeyCertificates"] = new JArray(RoamingNetworkSigningKeyCertificate.Create(id1Priv, COSEAlgorithm.Ed25519, rnoId, sigPub, T0).ToJSON(Embedded: true));
+
+            Assert.That(RoamingNetwork.TryParse(json, out var withStatement, out var networkError),  Is.True, networkError);
+
+            var history     = RoamingNetworkHistory.Start(withStatement!);
+            var other       = RoamingNetworkHistory.Start(withStatement!);
+
+            history.CheckpointSigners = [ new RoamingNetworkCommitSigner(sigPriv, sigPub.Id, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator, rnoId.ToString()) ];
+
+            // The operator closes the epoch without this commit.
+            var party       = other.Head.RoamingNetwork.Operator!;
+            var late        = other.Commit(other.Head.RoamingNetwork.CreateChangeSet([
+                                               RoamingNetworkChange.UpdateProperty(party, "identityKeys",           null, new JArray(id2Pub.ToJSON(Embedded: true))),
+                                               RoamingNetworkChange.UpdateProperty(party, "keyStatement",           null, statement2.ToJSON(Embedded: true)),
+                                               RoamingNetworkChange.UpdateProperty(party, "signingKeyCertificates", null, new JArray(RoamingNetworkSigningKeyCertificate.Create(id2Priv, COSEAlgorithm.Ed25519, rnoId, sigPub, T0.AddMinutes(5)).ToJSON(Embedded: true)))
+                                           ], CreatedAt: T0.AddMinutes(5)).
+                                           Sign(sigPriv, sigPub.Id, COSEAlgorithm.Ed25519).
+                                           Sign(id1Priv, id1Pub.Id, COSEAlgorithm.Ed25519).
+                                           Sign(id2Priv, id2Pub.Id, COSEAlgorithm.Ed25519));
+
+            Assert.That(late.Status,                                                                       Is.EqualTo(RoamingNetworkCommitStatus.Committed), late.ErrorResponse);
+            Assert.That(history.TryCloseEpoch(new RoamingNetworkEpochProfiles(ETagHashAlgorithm.SHA512), out var final, out var closeError, T0.AddMinutes(6)),  Is.True, closeError);
+            Assert.That(other.TryAddCheckpoint(final!, out var addError, (_, _) => true),                  Is.True, addError);
+            Assert.That(history.TryStartNextEpoch(out var next,      out var startError),                  Is.True, startError);
+            Assert.That(other.  TryStartNextEpoch(out var otherNext, out var otherStartError),             Is.True, otherStartError);
+
+            static IEnumerable<String> Statements(RoamingNetworkHistory History)
+                => History.KeyStatements().Select(statement => CanonicalJSON.Serialize(statement.ToJSON()));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Statements(other).Count(),   Is.EqualTo(2), "Both are known in the ending epoch.");
+                Assert.That(Statements(next!),           Is.EqualTo(new[] { CanonicalJSON.Serialize(statement1.ToJSON()) }));
+                Assert.That(otherNext!.Root.Id,          Is.EqualTo(next!.Root.Id));
+                Assert.That(Statements(otherNext),       Is.EqualTo(Statements(next)));
+            }
+
+        }
+
         [Test]
         public void KeyStatements_And_CheckpointedStatements_Survive_Compaction_Reload_And_EpochTransition()
         {

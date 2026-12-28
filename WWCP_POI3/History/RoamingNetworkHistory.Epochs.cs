@@ -256,7 +256,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                // As from a snapshot: a version of its own, with the runtime status of the head.
+                // As from a snapshot: a version of its own.
                 var snapshot = new JObject(
                                    new JProperty(PropertyKeys.Commit,          SignedBy(signers, genesis).ToJSON(Embedded: true)),
                                    new JProperty(PropertyKeys.RoamingNetwork,  version.ToJSON())
@@ -265,10 +265,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (version.EffectiveFloorsJSON() is JArray effectiveLastChanges)
                     snapshot.Add(PropertyKeys.EffectiveLastChanges, effectiveLastChanges);
 
-                snapshot.Add(PropertyKeys.RuntimeStatus, new JArray(RoamingNetworkRuntimeStatus.Of(head.RoamingNetwork).Select(status => status.ToJSON(Embedded: true))));
                 snapshot.Add(EpochJSONProperty, EpochJSON(nextEpoch, RoamingNetworkEpochLink.To(finalCheckpoint), epoch.Profiles));
 
-                var priorKeyStatements = KeyStatements(MaxCount: 0);
+                // Up to the commit of the final checkpoint, not up to the head: a commit the operator did not have when closing
+                // the epoch stays behind (SPECIFICATION.md, section 11.2), with its key statement.
+                var priorKeyStatements = KeyStatementsUpTo(finalCheckpoint.CommitId, version, MaxCount: 0);
                 if (priorKeyStatements.Count > 0)
                     snapshot.Add(KeyStatementsJSONProperty, new JArray(priorKeyStatements.Select(s => s.ToJSON(Embedded: true))));
 
@@ -277,6 +278,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     ErrorResponse = $"The epoch {nextEpoch.Number} can not be started: {snapshotError}";
                     return false;
                 }
+
+                // The runtime status of the head: the one of an entity only a commit staying behind has is refused there, and
+                // stays behind with it.
+                foreach (var status in RoamingNetworkRuntimeStatus.Of(head.RoamingNetwork))
+                    nextHistory.RuntimeStatus.TryUpdate(status, out _);
 
                 nextHistory.Signers    = signers;
                 nextHistory.Retention  = Retention ?? RoamingNetworkHistoryRetention.KeepEverything;

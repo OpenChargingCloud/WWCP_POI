@@ -370,6 +370,50 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
 
         #endregion
 
+        #region The_status_of_an_entity_only_a_late_commit_has_stays_behind()
+
+        /// <summary>
+        /// A commit staying behind in the ending epoch may have added an entity: its runtime status stays behind with it, and
+        /// does not keep the server from starting the next epoch; the one of the other entities is taken along.
+        /// </summary>
+        [Test]
+        public void The_status_of_an_entity_only_a_late_commit_has_stays_behind()
+        {
+
+            var (history, final)  = Close();
+            var other             = RoamingNetworkHistory.Start(Proofs.StationProofTests.NewNetwork());
+
+            Assert.That(history.TryGetCommitsSince(other.Head.Commit.Id, out var commits, out var commitsError),  Is.True, commitsError);
+            Assert.That(other.TryAppend(commits!, out _, out var appendError),                                      Is.True, appendError);
+
+            var late              = other.Commit(other.Head.RoamingNetwork.CreateChangeSet(
+                                                     [ RoamingNetworkChange.Add(new ChargingStationOperator(ChargingStationOperator_Id.Parse("DE*NEW"), Created: T0.AddMinutes(3)).WithKeys()) ],
+                                                     CreatedAt: T0.AddMinutes(3)).
+                                                     ProvenByNewIdentityKeys().
+                                                     SignedBy(TestParties.Party(other.Head.RoamingNetwork), POIKeyKind.Signing));
+
+            Assert.That(late.IsCommitted,                                                                           Is.True, late.ErrorResponse);
+
+            foreach (var operatorId in new[] { "DE*GEF", "DE*NEW" })
+                Assert.That(other.RuntimeStatus.TryUpdate(POIRuntimeStatusKind.Status, Operator, operatorId, "offline", T0.AddMinutes(4), out _, out var statusError),
+                            Is.EqualTo(POIStatusUpdateResult.Updated), statusError);
+
+            foreach (var checkpoint in history.Checkpoints)
+                Assert.That(other.TryAddCheckpoint(checkpoint, out var addError, CheckpointTests.Verify),           Is.True, addError);
+
+            Assert.That(other.TryStartNextEpoch(out var next, out var startError),                                  Is.True, startError);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(next!.Root.ETags,                                                                       Is.EqualTo(final.ETags));
+                Assert.That(next.RuntimeStatus.TryGet(POIRuntimeStatusKind.Status, Operator, "DE*GEF", out var known) ? known.Value : null,  Is.EqualTo("offline"));
+                Assert.That(next.RuntimeStatus.TryGet(POIRuntimeStatusKind.Status, Operator, "DE*NEW", out _),      Is.False);
+            }
+
+        }
+
+        #endregion
+
         #region The_first_checkpoint_of_an_epoch_names_the_final_checkpoint_it_starts_from_with_its_ETags()
 
         /// <summary>
@@ -969,6 +1013,59 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
 
             Assert.That(Commit(next, "v4", 10).IsCommitted);
             Assert.That(RoamingNetworkHistory.TryFromSnapshot(next.ToSnapshotJSON(IncludeRuntimeStatus: false), out _, out var laterError),  Is.True, laterError);
+
+        }
+
+        #endregion
+
+        #region Only_a_snapshot_of_the_genesis_of_an_epoch_may_leave_its_epoch_out()
+
+        /// <summary>
+        /// A snapshot of the genesis of an epoch without its epoch is taken with the epoch and the profiles the genesis
+        /// names; one of a later commit is refused without it, as that commit names no profiles (SPECIFICATION.md, section
+        /// 11.3).
+        /// </summary>
+        [Test]
+        public void Only_a_snapshot_of_the_genesis_of_an_epoch_may_leave_its_epoch_out()
+        {
+
+            var (history, _)  = Close();
+
+            Assert.That(history.TryStartNextEpoch(out var next, out var startError),  Is.True, startError);
+
+            JObject InJSON()
+            {
+                var snapshot = next!.ToSnapshotJSON(IncludeRuntimeStatus: false);
+                snapshot.Remove("epoch");
+                return snapshot;
+            }
+
+            CBORValue InCBOR()
+                => CBORValue.FromMap(next!.ToSnapshotCBOR(IncludeRuntimeStatus: false).AsMap().
+                                           Where(entry => !(entry.Key.TryGetText(out var key) && key == "epoch")));
+
+            var jsonOfGenesis  = RoamingNetworkHistory.TryFromSnapshot(InJSON(), out var fromJSON, out var jsonError);
+            var cborOfGenesis  = RoamingNetworkHistory.TryFromSnapshot(InCBOR(), out var fromCBOR, out var cborError);
+
+            var later          = Commit(next!, "v3", 5);
+            var expected       = $"The commit '{later.Commit?.Id}' is no commit of the epoch 1 of the snapshot, with its profiles!";
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(jsonOfGenesis,         Is.True, jsonError);
+                Assert.That(cborOfGenesis,         Is.True, cborError);
+                Assert.That(fromJSON?.Epoch,       Is.EqualTo(new RoamingNetworkEpoch(2, Strong)));
+                Assert.That(fromCBOR?.Epoch,       Is.EqualTo(new RoamingNetworkEpoch(2, Strong)));
+                Assert.That(fromJSON?.Root.Id,     Is.EqualTo(next!.Root.Id));
+
+                Assert.That(later.IsCommitted,     Is.True, later.ErrorResponse);
+                Assert.That(RoamingNetworkHistory.TryFromSnapshot(InJSON(), out _, out var laterJSONError),  Is.False);
+                Assert.That(laterJSONError,        Is.EqualTo(expected));
+                Assert.That(RoamingNetworkHistory.TryFromSnapshot(InCBOR(), out _, out var laterCBORError),  Is.False);
+                Assert.That(laterCBORError,        Is.EqualTo(expected));
+
+            }
 
         }
 

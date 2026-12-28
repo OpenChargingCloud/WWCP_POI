@@ -67,9 +67,26 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public IReadOnlyList<RoamingNetworkKeyStatement> KeyStatements(Int32 MaxCount = DefaultMaxKeyStatements)
         {
 
+            var head = Head;
+
+            return KeyStatementsUpTo(head.Commit.Id, head.RoamingNetwork, MaxCount);
+
+        }
+
+        /// <summary>
+        /// The key statements as KeyStatements(…) gives them, but up to the given commit instead of the head: those of commits
+        /// it does not follow are left out.
+        /// </summary>
+        /// <param name="CommitId">The commit, the head or another one held here.</param>
+        /// <param name="Version">The version of the commit.</param>
+        /// <param name="MaxCount">The maximum number of key statements to return, the latest ones (0 = all).</param>
+        private IReadOnlyList<RoamingNetworkKeyStatement> KeyStatementsUpTo(RoamingNetworkCommit_Id  CommitId,
+                                                                            RoamingNetwork           Version,
+                                                                            Int32                    MaxCount)
+        {
+
             var view        = View;
-            var head        = Head;
-            var followed    = view.Ancestors(head.Commit.Id);
+            var followed    = view.Ancestors(CommitId);
             var statements  = new List<RoamingNetworkKeyStatement>();
 
             lock (keyStatementRetentionLock)
@@ -117,8 +134,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             }
 
-            // Always the last: the one of the head, as its version states it.
-            if (head.RoamingNetwork.Operator?.KeyStatement is RoamingNetworkKeyStatement current &&
+            // Always the last: the one of the commit, as its version states it.
+            if (Version.Operator?.KeyStatement is RoamingNetworkKeyStatement current &&
                 (statements.Count == 0 || !Same(statements[^1], current)))
             {
                 statements.Add(current);
