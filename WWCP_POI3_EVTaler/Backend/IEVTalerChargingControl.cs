@@ -20,7 +20,10 @@
 using System.Security.Cryptography;
 using System.Text;
 
+using org.GraphDefined.Vanaheimr.TOTP;
 using org.GraphDefined.Vanaheimr.Hermod;
+
+using TOTPGenerator = org.GraphDefined.Vanaheimr.Hermod.TOTPGenerator;
 
 #endregion
 

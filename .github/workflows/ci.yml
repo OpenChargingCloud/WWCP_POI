@@ -69,11 +69,11 @@ jobs:
       # and Hermod reaches for Styx the same way. The examples are a node's
       # work as well: they also reference WWCP_Node, which brings Norn, Urdr
       # and WWCP_Core, whose WWCP_CoreData brings COSE.NET. There are no
-      # submodules here, so all ten repositories are
+      # submodules here, so all eleven repositories are
       # checked out side by side to reproduce the layout those relative paths
       # assume, the one the RoamingHubCLI superproject checks them out in.
       #
-      # Note what this does not do: pin any of them. All nine are built from
+      # Note what this does not do: pin any of them. All ten others are built from
       # master, so a breaking change in one of them turns this red without
       # anything here having moved. That is the honest signal for a library
       # that has to keep up with its dependencies; RoamingHubCLI, which pins
@@ -82,18 +82,24 @@ jobs:
         with:
           path: WWCP_POI
 
-      # Styx with its submodule: its CBOR, the SI units and the metrology live in
-      # libs/MetrologicalCBOR.NET, which is empty without it.
+      # Styx finds MetrologicalCBOR.NET, its CBOR, the SI units and the metrology,
+      # beside it since Styx 47306f84: it is checked out below.
       - uses: actions/checkout@v7
         with:
           repository: Vanaheimr/Styx
           path: Styx
-          submodules: true
 
       - uses: actions/checkout@v7
         with:
           repository: Vanaheimr/Hermod
           path: Hermod
+
+      # Hermod references ..\..\TOTP.NET\TOTP\TOTP.csproj since Hermod 8f6fab38:
+      # the core of its time-based one-time passwords.
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/TOTP.NET
+          path: TOTP.NET
 
       - uses: actions/checkout@v7
         with:
@@ -120,7 +126,7 @@ jobs:
           path: WWCP_Core
 
       # WWCP_CoreData references ..\..\COSE.NET\COSE\COSE.csproj, and COSE.NET
-      # carries MetrologicalCBOR.NET as a submodule of its own, as Styx does.
+      # carries MetrologicalCBOR.NET as a submodule of its own.
       - uses: actions/checkout@v7
         with:
           repository: Vanaheimr/COSE.NET
