@@ -788,7 +788,8 @@ order of the union of their names, or `ReplaceElement` of other changed elements
 unless these are more than the elements of the new value, or applied in this order they do not give
 exactly the new value; then, as every other property, by `UpdateProperty`/`RemoveProperty`. Their
 `oldValue` is the value they find. A merge commit MUST be refused unless it is the merge of its parents as calculated here,
-exactly. Conflicting tips stay until an owner commits a change set to one of them that resolves
+exactly, and neither of them follows the other: one of two such commits was no tip, and their merge would raise the
+revision without the signature of any owner. Conflicting tips stay until an owner commits a change set to one of them that resolves
 the conflict, e.g. taking the value of the other one.
 
 **No conflict from a change set.** A server commits a change set made for another version than the head, another tip
@@ -2249,6 +2250,11 @@ the next epoch, made by the RNO, signed with the algorithms of the ending epoch,
 witnesses. Its commit is the head, when it is the only tip: open branches are merged first. It may name
 the commit of the checkpoint before it, its commits then being that commit alone. The epoch takes no
 commit and no checkpoint after it.
+
+A server MUST NOT refuse a final checkpoint because its commit is not the head there: the server may hold
+commits the RNO did not have when it closed the epoch. Such commits stay behind in the ending epoch, where
+they can still be read, and the next epoch starts without them (11.4): their change sets name a version of
+the ending epoch, so their owners make and sign them anew for the next one.
 
 ### 11.3 The start of the next one
 

@@ -25,6 +25,7 @@ using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.COSE;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 #endregion
 
@@ -312,6 +313,57 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
                 Assert.That(otherNext.Root.Id,                                                 Is.EqualTo(next.Root.Id), "The same genesis.");
                 Assert.That(otherNext.TryAppend(nextCommits!, out _, out var nextAppendError),  Is.True, nextAppendError);
                 Assert.That(otherNext.Head.Commit.Id,                                          Is.EqualTo(next.Head.Commit.Id));
+            }
+
+        }
+
+        #endregion
+
+        #region A_final_checkpoint_is_taken_by_a_server_holding_a_commit_its_operator_did_not_have(LateFollowsFinal)
+
+        /// <summary>
+        /// A server holding a commit the roaming network operator did not have when closing the epoch, following the commit
+        /// of the final checkpoint or on a branch beside it, takes the final checkpoint all the same: the late commit stays
+        /// behind in the ending epoch, and the server starts the same next epoch as every other one.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void A_final_checkpoint_is_taken_by_a_server_holding_a_commit_its_operator_did_not_have(Boolean LateFollowsFinal)
+        {
+
+            var (history, final)  = Close();
+            var other             = RoamingNetworkHistory.Start(Proofs.StationProofTests.NewNetwork());
+
+            Assert.That(history.TryGetCommitsSince(other.Head.Commit.Id, out var commits, out var commitsError),  Is.True, commitsError);
+
+            var before            = LateFollowsFinal ? commits!.ToArray() : [.. commits!.Take(1)];
+            var after             = commits!.Skip(before.Length).ToArray();
+
+            Assert.That(other.TryAppend(before, out _, out var beforeError),                                        Is.True, beforeError);
+
+            var late              = Commit(other, "late", 3);
+
+            Assert.That(late.IsCommitted,                                                                           Is.True, late.ErrorResponse);
+
+            if (after.Length > 0)
+                Assert.That(other.TryAppend(after, out _, out var afterError),                                      Is.True, afterError);
+
+            var tips              = other.Tips.Count();
+
+            foreach (var checkpoint in history.Checkpoints)
+                Assert.That(other.TryAddCheckpoint(checkpoint, out var addError, CheckpointTests.Verify),           Is.True, addError);
+
+            Assert.That(history.TryStartNextEpoch(out var next,      out var startError),       Is.True, startError);
+            Assert.That(other.  TryStartNextEpoch(out var otherNext, out var otherStartError),  Is.True, otherStartError);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tips,                                                              Is.EqualTo(LateFollowsFinal ? 1 : 2));
+                Assert.That(other.FinalCheckpoint?.Id,                                         Is.EqualTo(final.Id));
+                Assert.That(other.TryGetCommit(late.Commit!.Id, out _),                        Is.True, "It can still be read in the ending epoch.");
+                Assert.That(otherNext!.Root.Id,                                                Is.EqualTo(next!.Root.Id), "The same genesis.");
+                Assert.That(otherNext.Root.ETags,                                              Is.EqualTo(final.ETags));
+                Assert.That(otherNext.TryGetCommit(late.Commit.Id, out _),                     Is.False, "The late commit stays behind.");
             }
 
         }
@@ -857,6 +909,66 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
                 Assert.That(es256Error,  Is.EqualTo($"The signature algorithm 'ES256' of a signature of the commit '{next!.Head.Commit.Id}' is not one of the epoch 2, Ed25519, ML-DSA-65!"));
 
             }
+
+        }
+
+        #endregion
+
+        #region The_genesis_of_a_snapshot_leads_to_the_ETags_of_the_final_checkpoint_before()
+
+        /// <summary>
+        /// The ETags of the genesis of an epoch are those of the final checkpoint of the epoch before (SPECIFICATION.md,
+        /// section 11.3): a snapshot of it naming that checkpoint with other ones is refused. Once the epoch has commits,
+        /// its snapshot no longer holds the genesis, and the first checkpoint tells.
+        /// </summary>
+        [Test]
+        public void The_genesis_of_a_snapshot_leads_to_the_ETags_of_the_final_checkpoint_before()
+        {
+
+            // Of the version of revision 2, not of the one of the final checkpoint.
+            JArray? otherETags   = null;
+
+            var (history, final) = Close(Before: before => {
+                                       otherETags = new JArray(before.Head.Commit.ETags.Select(eTag => eTag.ToJSON()));
+                                       Assert.That(Commit(before, "v3", 3).IsCommitted);
+                                   });
+
+            Assert.That(history.TryStartNextEpoch(out var next, out var startError),  Is.True, startError);
+
+            JObject WithOtherETags()
+            {
+                var snapshot = next!.ToSnapshotJSON(IncludeRuntimeStatus: false);
+                snapshot["epoch"]!["previous"]!["eTags"] = otherETags!.DeepClone();
+                return snapshot;
+            }
+
+            var genesis      = next!.Head.Commit;
+            var expected     = $"The genesis '{genesis.Id}' of the epoch 2 does not have the ETags of the final checkpoint '{final.Id}' of the epoch before!";
+            var ofGenesis    = WithOtherETags();
+
+            // Its epoch is JSON converted into CBOR.
+            var ofGenesisInCBOR  = CBORValue.FromMap(next.ToSnapshotCBOR(IncludeRuntimeStatus: false).AsMap().
+                                                          Select(entry => entry.Key.TryGetText(out var key) && key == "epoch"
+                                                                              ? new KeyValuePair<CBORValue, CBORValue>(entry.Key, CBORJSON.ToCBOR(ofGenesis["epoch"]!))
+                                                                              : entry));
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(genesis.IsGenesis,                                                                                                       Is.True);
+                Assert.That(RoamingNetworkHistory.TryFromSnapshot(next.ToSnapshotJSON(IncludeRuntimeStatus: false), out _, out var genuineError),    Is.True, genuineError);
+                Assert.That(RoamingNetworkHistory.TryFromSnapshot(next.ToSnapshotCBOR(IncludeRuntimeStatus: false), out _, out var genuineCBORError),  Is.True, genuineCBORError);
+
+                Assert.That(RoamingNetworkHistory.TryFromSnapshot(ofGenesis, out _, out var jsonError),                                              Is.False);
+                Assert.That(jsonError,                                                                                                               Is.EqualTo(expected));
+
+                Assert.That(RoamingNetworkHistory.TryFromSnapshot(ofGenesisInCBOR, out _, out var cborError),                                        Is.False);
+                Assert.That(cborError,                                                                                                               Is.EqualTo(expected));
+
+            }
+
+            Assert.That(Commit(next, "v4", 10).IsCommitted);
+            Assert.That(RoamingNetworkHistory.TryFromSnapshot(next.ToSnapshotJSON(IncludeRuntimeStatus: false), out _, out var laterError),  Is.True, laterError);
 
         }
 

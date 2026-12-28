@@ -621,6 +621,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            // The genesis of an epoch has the version of the commit of the final checkpoint before (SPECIFICATION.md, section
+            // 11.3). A snapshot of a later commit does not hold the genesis: the first checkpoint of the epoch tells then.
+            if (PreviousEpoch is not null && Commit.IsGenesis && !Commit.ETags.SequenceEqual(PreviousEpoch.ETags))
+            {
+                ErrorResponse = $"The genesis '{Commit.Id}' of the epoch {epoch.Number} does not have the ETags of the final checkpoint '{PreviousEpoch.CheckpointId}' of the epoch before!";
+                return false;
+            }
+
             if (PreviousProfiles is not null && epoch.Number <= 2)
             {
                 ErrorResponse = epoch.Number == 1
@@ -1178,6 +1186,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     if (!IsCanonicalOrder(parents[0], parents[1]))
                     {
                         ErrorResponse = $"The merge commit '{Commit.Id}' does not name its parents in their order: the higher revision first, the lower identification among equal ones!";
+                        return false;
+                    }
+
+                    // Two tips, so neither follows the other, and in their order only the first one can (SPECIFICATION.md,
+                    // section 5.3). Their merge would change nothing, and nobody signs the change set of a merge: it would raise
+                    // the revision of a tip without the signature of any owner. Whether they are tips here is not asked: other
+                    // commits may follow them by now.
+                    if (!Known && IsOrFollows(parents[0].Id, parents[1].Id))
+                    {
+                        ErrorResponse = $"The merge commit '{Commit.Id}' merges an ancestor with its descendant!";
                         return false;
                     }
 

@@ -875,6 +875,63 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
 
         #endregion
 
+        #region A_merge_of_a_commit_and_one_it_follows_is_refused()
+
+        /// <summary>
+        /// The parents of a merge commit are two tips, so neither of them follows the other (SPECIFICATION.md, section 5.3).
+        /// Merging a commit with one it follows changes nothing, and nobody signs the change set of a merge: taken, it would
+        /// raise the revision of the head without the signature of any owner.
+        /// </summary>
+        [Test]
+        public void A_merge_of_a_commit_and_one_it_follows_is_refused()
+        {
+
+            var (server, _)  = Servers();
+            var genesis      = server.Head;
+
+            Change(server, 1, network => [ RoamingNetworkChange.UpdateProperty(network, "dataSource", null, "v1") ]);
+            var first        = server.Head;
+
+            Change(server, 2, network => [ RoamingNetworkChange.UpdateProperty(EVSE(network), "maxPower", null, 11000) ]);
+            var second       = server.Head;
+
+            // The merge as section 5.3 calculates it: the merge base is the older one itself.
+            static RoamingNetworkCommit MergeOf(RoamingNetworkHead Newer, RoamingNetworkHead Older)
+            {
+
+                var id = "merge-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{Newer.Commit.Id}+{Older.Commit.Id}")))[..32];
+
+                Assert.That(RoamingNetwork.TryMerge(Older.RoamingNetwork, Newer.RoamingNetwork, Older.RoamingNetwork, ChangeSet_Id.Parse(id), out var merged, out var changeSet, out var conflicts),  Is.True, String.Join(" ", conflicts));
+                Assert.That(changeSet!.Changes,  Is.Empty);
+
+                return RoamingNetworkCommit.Merge(Newer.Commit, Older.Commit, changeSet, merged!);
+
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                foreach (var older in new[] { first, genesis })
+                {
+
+                    var merge = MergeOf(second, older);
+
+                    Assert.That(server.TryAppend(merge, out var error),                       Is.False);
+                    Assert.That(error,                                                        Is.EqualTo($"The merge commit '{merge.Id}' merges an ancestor with its descendant!"));
+                    Assert.That(server.TryAppend([ merge ], out var appended, out _),         Is.False);
+                    Assert.That(appended,                                                     Is.Zero);
+
+                }
+
+                Assert.That(server.Head.Commit.Id,  Is.EqualTo(second.Commit.Id));
+                Assert.That(server.Tips.Count(),    Is.EqualTo(1));
+
+            }
+
+        }
+
+        #endregion
+
         #region ChangeAt(History, Commit, Minutes, Changes)
 
         /// <summary>
