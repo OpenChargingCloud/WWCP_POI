@@ -693,8 +693,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             // 2. Sequence & Previous
             if (json["sequence"] is not JValue { Type: JTokenType.Integer } seqVal ||
-                seqVal.AsDecimal() < 0 ||
-                seqVal.AsDecimal() > MaxSequence)
+                !seqVal.TryAsDecimal(out var sequenceNumber) ||
+                sequenceNumber < 0 ||
+                sequenceNumber > MaxSequence)
             {
                 ErrorResponse = "Invalid trust list sequence!";
                 return false;

@@ -125,7 +125,9 @@ A version of a roaming network is identified by its **content**: its JSON repres
     alpha-3 code (`DEU`); URLs with their scheme (`https://` unless given); e-mail addresses as `a@example.com` or
     `Name <a@example.com>`; image types as registered (`image/png`); the shares of an energy mix as `42.5 %`, its
     environmental impacts as `350 g/kWh`; regular opening hours as `HH:mm`.
-  - **Timestamps:** UTC to the millisecond, `yyyy-MM-ddTHH:mm:ss.fffZ`.
+  - **Timestamps:** UTC to the millisecond, `yyyy-MM-ddTHH:mm:ss.fffZ`, the hour `00` to `23`: midnight is `00:00` of
+    the day it begins, never `24:00` of the day before. The `startTime` and `endTime` of a restriction (`HH:mm`) are
+    written alike.
   - **Numbers:** physical quantities as decimals in base units (V, A, W, Hz, VA, Wh, s), prices as decimals, each with
     the decimal places given, but zero as `0`; durations in seconds without trailing zeros (`60`, `60.5`); geographic
     coordinates as `lat`, `lng` and `alt`, without trailing zeros; numbers and booleans as JSON numbers and booleans,
@@ -3378,7 +3380,8 @@ across implementations:
     (`dimension` compared ordinally).
 - **Arithmetic, price limits and rounding:**
   - All arithmetic uses `System.Decimal` (`96`-bit mantissa, scale `0..28`, half-to-even intermediate division,
-    matching `NetDecimal` of WWCP_POI.TS).
+    matching `NetDecimal` of WWCP_POI.TS). A number given, or calculated on the way, which it does not hold MUST be
+    refused.
   - For each non-`FLAT` bucket with `rawQuantity > 0`, `billedQuantity = ceil(rawQuantity / stepSize) * stepSize`.
     With `unitDivisor = 1000` (`ENERGY`), `3600` (`TIME`, `PARKING_TIME`) or `1` (`FLAT`, `MAX_CURRENT`,
     `MIN_CURRENT`), bucket net cost is `net_b = unitPrice * billedQuantity / unitDivisor`, and when `vat` is

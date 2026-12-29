@@ -110,13 +110,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (JSON[PropertyKeys.Epoch]?.Type != JTokenType.Integer || JSON[PropertyKeys.Epoch]!.Value<Int64>() is < 1 or > UInt32.MaxValue)
+            if (JSON[PropertyKeys.Epoch]?.Type != JTokenType.Integer || !JSON[PropertyKeys.Epoch]!.TryAsDecimal(out var epoch) || epoch < 1 || epoch > UInt32.MaxValue)
             {
                 ErrorResponse = "A journal entry of a witness needs its epoch!";
                 return false;
             }
 
-            if (JSON[PropertyKeys.Sequence]?.Type != JTokenType.Integer || JSON[PropertyKeys.Sequence]!.AsDecimal() < 0)
+            if (JSON[PropertyKeys.Sequence]?.Type != JTokenType.Integer || !JSON[PropertyKeys.Sequence]!.TryAsDecimal(out var sequence) || sequence < 0 || sequence > UInt64.MaxValue)
             {
                 ErrorResponse = "A journal entry of a witness needs its sequence!";
                 return false;
@@ -136,7 +136,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
 
             if (JSON[PropertyKeys.SignedAt]?.Type != JTokenType.String ||
-                !DateTimeOffset.TryParse(JSON[PropertyKeys.SignedAt]!.Value<String>(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var signedAt))
+                !POIJSON.TryParseTimestamp(JSON[PropertyKeys.SignedAt]!.Value<String>(), out var signedAt, DateTimeStyles.RoundtripKind))
             {
                 ErrorResponse = "A journal entry of a witness needs when it was signed!";
                 return false;

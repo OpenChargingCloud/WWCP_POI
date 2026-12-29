@@ -849,7 +849,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     {
 
                         if (sinceJSON.Type != JTokenType.String ||
-                            !DateTimeOffset.TryParse(sinceJSON.Value<String>(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var sinceValue))
+                            !POIJSON.TryParseTimestamp(sinceJSON.Value<String>(), out var sinceValue))
                         {
                             ErrorResponse = "Invalid pending change set entry: its 'since' is no timestamp!";
                             return false;
@@ -916,7 +916,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     {
 
                         if (keyStatementSinceJSON.Type != JTokenType.String ||
-                            !DateTimeOffset.TryParse(keyStatementSinceJSON.Value<String>(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var keyStatementSinceValue))
+                            !POIJSON.TryParseTimestamp(keyStatementSinceJSON.Value<String>(), out var keyStatementSinceValue))
                         {
                             ErrorResponse = "Invalid pending key statement entry: its 'since' is no timestamp!";
                             return false;

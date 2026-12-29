@@ -430,7 +430,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             Timestamp = default;
 
             if (JSON[Name]?.Type != JTokenType.String ||
-                !DateTimeOffset.TryParse(JSON[Name]!.Value<String>(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out Timestamp))
+                !POIJSON.TryParseTimestamp(JSON[Name]!.Value<String>(), out Timestamp, System.Globalization.DateTimeStyles.RoundtripKind))
             {
                 ErrorResponse = $"The '{Name}' must be an ISO 8601 timestamp!";
                 return false;

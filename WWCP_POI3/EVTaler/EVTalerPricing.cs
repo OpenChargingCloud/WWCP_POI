@@ -279,20 +279,42 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                var price = priceJSON.AsDecimal();
-                var vat   = component["vat"] is JValue { Type: JTokenType.Integer or JTokenType.Float } vatJSON
-                                ? vatJSON.AsDecimal()
-                                : 0m;
-                var step  = component["stepSize"] is JValue { Type: JTokenType.Integer or JTokenType.Float } stepJSON
-                                ? stepJSON.AsDecimal()
-                                : (Decimal?) null;
-                var gross = price * (100m + vat) / 100m;
+                var      vat    = 0m;
+                Decimal? step   = null;
+
+                if (!priceJSON.TryAsDecimal(out var price) ||
+                    (component["vat"]      is JValue { Type: JTokenType.Integer or JTokenType.Float } vatJSON  && !vatJSON.TryAsDecimal(out vat)))
+                {
+                    Reason = "a price component is beyond the range of a decimal";
+                    return false;
+                }
+
+                if (component["stepSize"] is JValue { Type: JTokenType.Integer or JTokenType.Float } stepJSON)
+                {
+
+                    if (!stepJSON.TryAsDecimal(out var stepSize))
+                    {
+                        Reason = "a price component is beyond the range of a decimal";
+                        return false;
+                    }
+
+                    step = stepSize;
+
+                }
 
                 if (price < 0 || vat < 0 || vat > 100)
                 {
                     Reason = "a price component has a negative price or a VAT outside 0..100";
                     return false;
                 }
+
+                if (price > Decimal.MaxValue / 200m)
+                {
+                    Reason = "a price component is beyond the range of a decimal";
+                    return false;
+                }
+
+                var gross = price * (100m + vat) / 100m;
 
                 switch (component["type"]?.Type == JTokenType.String ? component["type"]!.Value<String>() : null)
                 {

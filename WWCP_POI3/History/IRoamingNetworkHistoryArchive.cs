@@ -205,7 +205,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     JSON[PropertyKeys.FromRevision] is not JValue { Type: JTokenType.Integer } fromRevision ||
                     JSON[PropertyKeys.ToRevision]   is not JValue { Type: JTokenType.Integer } toRevision   ||
                     JSON[PropertyKeys.CommitIds]    is not JArray commitIdsJSON ||
-                    !DateTimeOffset.TryParse(JSON[PropertyKeys.ArchivedAt]?.Value<String>(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var archivedAt))
+                    !POIJSON.TryParseTimestamp(JSON[PropertyKeys.ArchivedAt]?.Value<String>(), out var archivedAt))
                 {
                     ErrorResponse = "Invalid information of an archive segment!";
                     return false;

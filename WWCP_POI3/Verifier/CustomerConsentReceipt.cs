@@ -611,7 +611,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                               "yyyy-MM-ddTHH:mm:ss.fffZ",
                                               CultureInfo.InvariantCulture,
                                               DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                                              out Timestamp))
+                                              out Timestamp) ||
+                Timestamp.ToISO8601() != text)
             {
                 ErrorResponse = $"'{text}' is no UTC millisecond timestamp ('yyyy-MM-ddTHH:mm:ss.fffZ')!";
                 return false;

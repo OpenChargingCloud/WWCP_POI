@@ -520,7 +520,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                        };
 
             if (text is null ||
-                !Parser(text, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var value))
+                !Parser(text, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var value) ||
+                String.Format(CultureInfo.InvariantCulture, $"{{0:{Format}}}", value) != text)   // .NET 11 reads 24:00 as 00:00.
             {
                 ErrorResponse = $"Invalid {PropertyName} '{token}', expected {Format}!";
                 return false;

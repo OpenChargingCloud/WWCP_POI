@@ -21,6 +21,7 @@ using System.Collections;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Numerics;
 
 using Newtonsoft.Json.Linq;
 
@@ -101,9 +102,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (JSON[PropertyKeys.Mode] is JToken modeToken)
             {
                 if (modeToken.Type != JTokenType.String ||
-                    !Enum.TryParse<ChargingSessionPeriodMode>(modeToken.Value<String>(), ignoreCase: false, out mode) ||
-                    !Enum.IsDefined(mode) ||
-                    Char.IsDigit(modeToken.Value<String>()![0]))
+                    !POIJSON.TryParseName(modeToken.Value<String>()!, out mode))
                 {
                     ErrorResponse = $"Invalid charging session period mode '{modeToken}'!";
                     return false;
@@ -374,6 +373,30 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                            IEnumerable<ChargingTariffElement>?  PriceStatementElements   = null,
                                            ChargingTariffOffer?                 Offer                    = null,
                                            String?                              TimeZone                 = null)
+        {
+
+            try
+            {
+                return TryCalculateInRange(Periods, out Cost, out ErrorResponse, Tariff, PriceStatementElements, Offer, TimeZone);
+            }
+
+            // Each number is in range, but not what is calculated of them, e.g. the Wh of its kWh, or the day after the last one.
+            catch (Exception e) when (e is OverflowException or ArgumentOutOfRangeException)
+            {
+                Cost           = null;
+                ErrorResponse  = "The cost of the charging session exceeds the range it can be calculated in!";
+                return false;
+            }
+
+        }
+
+        private static Boolean TryCalculateInRange(IEnumerable<ChargingSessionPeriod>             Periods,
+                                                   [NotNullWhen(true)]  out ChargingSessionCost?  Cost,
+                                                   [NotNullWhen(false)] out String?               ErrorResponse,
+                                                   ChargingTariff?                                Tariff,
+                                                   IEnumerable<ChargingTariffElement>?            PriceStatementElements,
+                                                   ChargingTariffOffer?                           Offer,
+                                                   String?                                        TimeZone)
         {
 
             Cost          = null;
@@ -1433,15 +1456,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!Seconds.HasValue)
                 return true;
 
-            var scaled = Seconds.Value * TicksPerSecond;
-
-            if (Decimal.Truncate(scaled) != scaled || scaled > Int64.MaxValue / 2)
+            // Compared before it is multiplied: a decimal holds seconds whose ticks it does not.
+            if (Decimal.Abs(Seconds.Value) > (Decimal) (Int64.MaxValue / 2) / TicksPerSecond ||
+                Seconds.Value * TicksPerSecond is var scaled && Decimal.Truncate(scaled) != scaled)
             {
                 ErrorResponse = $"Duration restriction '{POIJSON.NumberText(Seconds.Value)}' has sub-100ns precision or exceeds supported range!";
                 return false;
             }
 
-            Ticks = (Int64) scaled;
+            Ticks = (Int64) (Seconds.Value * TicksPerSecond);
             return true;
 
         }
@@ -1462,7 +1485,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                               "yyyy-MM-ddTHH:mm:ss.fffZ",
                                               CultureInfo.InvariantCulture,
                                               DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                                              out Timestamp))
+                                              out Timestamp) ||
+                Timestamp.ToISO8601() != text)   // .NET 11 reads 24:00:00 as midnight of the next day.
             {
                 ErrorResponse = $"The '{PropertyName}' must be a UTC millisecond timestamp ('yyyy-MM-ddTHH:mm:ss.fffZ')!";
                 return false;
@@ -1487,17 +1511,18 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            try
-            {
-                Value         = jValue.AsDecimal();
-                ErrorResponse = null;
-                return true;
-            }
-            catch (OverflowException)
+            // A whole number beyond Int64 is read as a BigInteger, and a decimal holds it up to 96 bits.
+            if (jValue.Value is BigInteger whole && BigInteger.Abs(whole) <= new BigInteger(Decimal.MaxValue))
+                Value = (Decimal) whole;
+
+            else if (!jValue.TryAsDecimal(out Value))
             {
                 ErrorResponse = $"The '{PropertyName}' exceeds Decimal range!";
                 return false;
             }
+
+            ErrorResponse = null;
+            return true;
 
         }
 

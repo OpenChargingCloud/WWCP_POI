@@ -518,7 +518,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (JSON is not JObject json ||
                 json[PropertyKeys.Epoch] is not JValue { Type: JTokenType.Integer } number ||
-                number.AsDecimal() < 1 || number.AsDecimal() > UInt32.MaxValue)
+                !number.TryAsDecimal(out var epochNumber) || epochNumber < 1 || epochNumber > UInt32.MaxValue)
             {
                 ErrorResponse = "An epoch must be { epoch, profiles }, its number from 1 on!";
                 return false;

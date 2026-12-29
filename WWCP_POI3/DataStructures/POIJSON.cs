@@ -22,6 +22,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
+using System.Text.RegularExpressions;
 
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -58,7 +59,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
     /// with the TryParse(Text, …) of what it reads, which read with them; read so, the JSON is hashed again as it was
     /// written, with CanonicalJSON. The helpers of the entities are internal.
     /// </remarks>
-    public static class POIJSON
+    public static partial class POIJSON
     {
 
         #region (static) class PropertyKeys
@@ -1667,6 +1668,58 @@ namespace cloud.charging.open.protocols.WWCP.POI
             => Enum.TryParse(Text, ignoreCase: false, out Value) &&
                Enum.IsDefined(Value) &&
                Value.ToString() == Text;
+
+        #endregion
+
+        #region TryParseTimestamp(Text, out Timestamp, Styles = AssumeUniversal)
+
+        /// <summary>
+        /// A point in time as DateTimeOffset.TryParse(...) reads it, but none at 24 o'clock: .NET 11 takes "24:00:00" as
+        /// midnight of the next day, so that one moment would have two spellings.
+        /// </summary>
+        internal static Boolean TryParseTimestamp(String?             Text,
+                                                  out DateTimeOffset  Timestamp,
+                                                  DateTimeStyles      Styles   = DateTimeStyles.AssumeUniversal)
+        {
+
+            Timestamp = default;
+
+            return Text is not null &&
+                   !Hour24().IsMatch(Text) &&
+                   DateTimeOffset.TryParse(Text, CultureInfo.InvariantCulture, Styles, out Timestamp);
+
+        }
+
+        /// <summary>
+        /// The hour 24 in front of its minutes, but neither the minute nor the second 24.
+        /// </summary>
+        [GeneratedRegex("(?<![0-9:])24:")]
+        private static partial Regex Hour24();
+
+        #endregion
+
+        #region TryAsDecimal(this Token, out Value)
+
+        /// <summary>
+        /// The decimal the given JSON number is written as; none, where it is beyond the range of Decimal, which is
+        /// AsDecimal() throwing, also of a whole number Newtonsoft read as a BigInteger.
+        /// </summary>
+        internal static Boolean TryAsDecimal(this JToken  Token,
+                                             out Decimal  Value)
+        {
+
+            try
+            {
+                Value = Token.AsDecimal();
+                return true;
+            }
+            catch (Exception e) when (e is OverflowException or InvalidCastException)
+            {
+                Value = 0m;
+                return false;
+            }
+
+        }
 
         #endregion
 

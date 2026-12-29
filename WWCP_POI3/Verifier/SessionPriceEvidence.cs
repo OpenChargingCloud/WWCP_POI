@@ -882,7 +882,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
 
                 if (component["price"] is not JValue { Type: JTokenType.Integer or JTokenType.Float } price ||
-                    price.AsDecimal() < 0)
+                    !price.TryAsDecimal(out var number) || number < 0)
                 {
                     return null;
                 }

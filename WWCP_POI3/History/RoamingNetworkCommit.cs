@@ -646,7 +646,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 {
 
                     if (epochJSON is not JValue { Type: JTokenType.Integer } epochValue ||
-                        epochValue.AsDecimal() < 2 || epochValue.AsDecimal() > UInt32.MaxValue)
+                        !epochValue.TryAsDecimal(out var epochNumber) || epochNumber < 2 || epochNumber > UInt32.MaxValue)
                     {
                         ErrorResponse = "Invalid epoch: a commit names it from the second one on!";
                         return false;

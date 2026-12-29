@@ -1324,8 +1324,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
             Value = 0;
 
             if (JSON[PropertyName] is not JValue { Type: JTokenType.Integer } value ||
-                value.AsDecimal() < 0 ||
-                value.AsDecimal() > UInt64.MaxValue)
+                !value.TryAsDecimal(out var number) ||
+                number < 0 ||
+                number > UInt64.MaxValue)
             {
                 ErrorResponse = $"Missing or invalid '{PropertyName}'!";
                 return false;

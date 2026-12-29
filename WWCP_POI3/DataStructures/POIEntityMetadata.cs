@@ -237,10 +237,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                 };
                     break;
 
-                case JTokenType.String when DateTimeOffset.TryParse(JSON.Value<String>(),
-                                                                    CultureInfo.InvariantCulture,
-                                                                    DateTimeStyles.AssumeUniversal,
-                                                                    out var parsed):
+                case JTokenType.String when POIJSON.TryParseTimestamp(JSON.Value<String>(), out var parsed):
                     timestamp = parsed;
                     break;
 

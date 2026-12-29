@@ -204,13 +204,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return !Mandatory;
             }
 
-            if (token.Type is not (JTokenType.Integer or JTokenType.Float) || token.AsDecimal() < 0)
+            if (token.Type is not (JTokenType.Integer or JTokenType.Float) || !token.TryAsDecimal(out var number) || number < 0)
             {
                 ErrorResponse = $"The '{PropertyName}' of an energy status must be a number, not negative!";
                 return false;
             }
 
-            Value          = token.AsDecimal();
+            Value          = number;
             ErrorResponse  = null;
             return true;
 

@@ -1649,7 +1649,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                          if (!applicableAt.HasValue)
                                              return EntityErrorResponse(request, HTTPStatusCode.BadRequest, "A time 'at' is only given together with applicable=true!");
 
-                                         if (!DateTimeOffset.TryParse(atText, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at))
+                                         if (!POIJSON.TryParseTimestamp(atText, out var at))
                                              return EntityErrorResponse(request, HTTPStatusCode.BadRequest, $"Invalid time '{atText}'!");
 
                                          applicableAt = at;

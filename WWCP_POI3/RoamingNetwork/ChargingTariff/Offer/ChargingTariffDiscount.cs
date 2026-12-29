@@ -181,13 +181,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            Decimal percent;
-
-            try
-            {
-                percent = percentJSON.AsDecimal();
-            }
-            catch (OverflowException)
+            if (!percentJSON.TryAsDecimal(out var percent))
             {
                 ErrorResponse = "The percentage of a discount must be above 0 and at most 100!";
                 return false;
