@@ -353,7 +353,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// The price of what a step covers, rounded up to the minor unit of the currency: its kWh at the price of energy, its
-        /// minutes at the price of time.
+        /// minutes at the price of time. The numbers may each be in the range of a decimal, but not what is calculated of
+        /// them: such a price is refused.
         /// </summary>
         public Boolean TryGetStepPrice(EVTalerCovers                     Covers,
                                        out Decimal                       Price,
@@ -364,49 +365,89 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             var quantity = Covers.To - Covers.From;
 
-            // Multiplied before divided: a decimal holds no rate of a minute such as 0.40 / 60 exactly, and rounding up
-            // would take its last digit for a cent.
-            var price    = Covers.Unit switch {
-                               EVTalerCovers.KWh      => quantity * EnergyPerKWh,
-                               EVTalerCovers.Minutes  => quantity * TimePerHour / 60m,
-                               _                      => null
-                           };
-
-            if (price is null)
+            try
             {
-                ErrorResponse = $"The charging tariff does not price what a step covers, '{Covers.Unit}'!";
+
+                // Multiplied before divided: a decimal holds no rate of a minute such as 0.40 / 60 exactly, and rounding up
+                // would take its last digit for a cent.
+                var price = Covers.Unit switch {
+                                EVTalerCovers.KWh      => quantity * EnergyPerKWh,
+                                EVTalerCovers.Minutes  => quantity * TimePerHour / 60m,
+                                _                      => null
+                            };
+
+                if (price is null)
+                {
+                    ErrorResponse = $"The charging tariff does not price what a step covers, '{Covers.Unit}'!";
+                    return false;
+                }
+
+                Price          = EVTalerAmounts.RoundUp(price.Value, Currency);
+                ErrorResponse  = null;
+                return true;
+
+            }
+            catch (OverflowException)
+            {
+                ErrorResponse = StepPriceOutOfRange(Covers);
                 return false;
             }
-
-            Price          = EVTalerAmounts.RoundUp(price.Value, Currency);
-            ErrorResponse  = null;
-            return true;
 
         }
 
         #endregion
 
-        #region SessionPrice(Energy, Duration)
+        #region (internal static) StepPriceOutOfRange(Covers)
+
+        /// <summary>
+        /// Why the amount of a step is refused that a decimal does not hold.
+        /// </summary>
+        internal static String StepPriceOutOfRange(EVTalerCovers Covers)
+
+            => $"The price of what a step covers, {Covers}, exceeds the range it can be calculated in!";
+
+        #endregion
+
+        #region TryGetSessionPrice(Energy, Duration, out Price, out ErrorResponse)
 
         /// <summary>
         /// The price of a session of the given energy and duration: the flat fee, the energy and the time each billed in
-        /// its increments, rounded to the nearest minor unit of the currency.
+        /// its increments, rounded to the nearest minor unit of the currency. The numbers may each be in the range of a
+        /// decimal, but not what is calculated of them, e.g. the Wh of the kWh: such a price is refused.
         /// </summary>
         /// <param name="Energy">The energy, in kWh: the end value less the start value.</param>
         /// <param name="Duration">The time from the start value to the end value.</param>
-        public Decimal SessionPrice(Decimal   Energy,
-                                    TimeSpan  Duration)
+        /// <param name="Price">The price.</param>
+        /// <param name="ErrorResponse">Why it is not calculated.</param>
+        public Boolean TryGetSessionPrice(Decimal                           Energy,
+                                          TimeSpan                          Duration,
+                                          out Decimal                       Price,
+                                          [NotNullWhen(false)] out String?  ErrorResponse)
         {
 
-            var price = FlatFee ?? 0m;
+            Price = 0;
 
-            if (EnergyPerKWh.HasValue)
-                price += EnergyPerKWh.Value * Billed(Energy * 1000m, EnergyStepWh!.Value) / 1000m;
+            try
+            {
 
-            if (TimePerHour.HasValue)
-                price += TimePerHour.Value * Billed(Duration.TotalSeconds.AsDecimal(), TimeStepSeconds!.Value) / 3600m;
+                var price = FlatFee ?? 0m;
 
-            return EVTalerAmounts.Round(price, Currency);
+                if (EnergyPerKWh.HasValue)
+                    price += EnergyPerKWh.Value * Billed(Energy * 1000m, EnergyStepWh!.Value) / 1000m;
+
+                if (TimePerHour.HasValue)
+                    price += TimePerHour.Value * Billed(Duration.TotalSeconds.AsDecimal(), TimeStepSeconds!.Value) / 3600m;
+
+                Price          = EVTalerAmounts.Round(price, Currency);
+                ErrorResponse  = null;
+                return true;
+
+            }
+            catch (OverflowException)
+            {
+                ErrorResponse = "The price of the session exceeds the range it can be calculated in!";
+                return false;
+            }
 
         }
 

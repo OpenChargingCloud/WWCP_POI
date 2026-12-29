@@ -149,7 +149,9 @@ public static class ExampleA16
 
         var key        = Helpers.ReadKey(PaymentsKey);
         var energy     = 1242.781m - 1234.567m;
-        var price      = rates.SessionPrice(energy, endAt - startAt);
+
+        if (!rates.TryGetSessionPrice(energy, endAt - startAt, out var price, out error))
+            throw new Exception(error);
 
         var settlement = EVTalerSettlement.Create(key,
                                                   POIPublicKey.From(key).Id.ToString(),

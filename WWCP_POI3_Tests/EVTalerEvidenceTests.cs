@@ -98,13 +98,13 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
         #endregion
 
 
-        #region (static) NewNetwork()
+        #region (static) NewNetwork(PerKWh = 0.65)
 
         /// <summary>
         /// DE*GEF accepting EV Taler at Jena Paradies: its merchant, an ad hoc tariff of a flat fee of 0.50 € and 0.65 €/kWh,
-        /// and the energy meter of DE*GEF*E1*1 with its measurement key.
+        /// unless given another price, and the energy meter of DE*GEF*E1*1 with its measurement key.
         /// </summary>
-        private static RoamingNetwork NewNetwork()
+        private static RoamingNetwork NewNetwork(Decimal PerKWh = 0.65m)
 
             => new RoamingNetwork(RN,
                     Created:                   Created,
@@ -117,7 +117,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                                                                              ChargingTariffs:  [ new ChargingTariff(AdHoc,
                                                                                                                     Currency.EUR,
                                                                                                                     [ new ChargingTariffElement([ new ChargingPriceComponent(ChargingDimensionTypes.FLAT,   0.50m),
-                                                                                                                                                  new ChargingPriceComponent(ChargingDimensionTypes.ENERGY, 0.65m, StepSize: 1) ]) ],
+                                                                                                                                                  new ChargingPriceComponent(ChargingDimensionTypes.ENERGY, PerKWh, StepSize: 1) ]) ],
                                                                                                                     TariffType:  ChargingTariffType.AD_HOC_PAYMENT,
                                                                                                                     Created:     Created) ],
                                                                              ChargingPools:    [ new ChargingPool(P1,
@@ -136,15 +136,16 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
-        #region (static) NewSession(Now)
+        #region (static) NewSession(Now, PerKWh = 0.65)
 
         /// <summary>
         /// The history of the network, its operator stating its keys and attesting its head now, and the verified station.
         /// </summary>
-        private static Session NewSession(DateTimeOffset Now)
+        private static Session NewSession(DateTimeOffset  Now,
+                                          Decimal         PerKWh = 0.65m)
         {
 
-            var history   = RoamingNetworkHistory.Start(NewNetwork());
+            var history   = RoamingNetworkHistory.Start(NewNetwork(PerKWh));
             var network   = history.Head.RoamingNetwork;
             var signing   = TestParties.Key(TestParties.Party(network), POIKeyKind.Signing);
             var identity  = TestParties.Key(TestParties.Party(network), POIKeyKind.Identity);
@@ -447,6 +448,63 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region A_price_a_decimal_does_not_hold_is_not_calculated()
+
+        /// <summary>
+        /// Every number is in the range of a decimal, but not what is calculated of them: the kWh times their price, the Wh
+        /// of the kWh, the increments of a very small step size. Refused, not thrown; the largest still calculated ones are
+        /// (found by the TS port).
+        /// </summary>
+        [Test]
+        public void A_price_a_decimal_does_not_hold_is_not_calculated()
+        {
+
+            const Decimal Max = Decimal.MaxValue;
+
+            static String StepPrice(EVTalerRates Rates, Decimal To, String Unit)
+                => Rates.TryGetStepPrice(new EVTalerCovers(0, To, Unit), out var price, out var error)
+                       ? EVTalerAmounts.WriteDecimal(price)
+                       : error;
+
+            static String SessionPrice(EVTalerRates Rates, Decimal Energy, TimeSpan Duration)
+                => Rates.TryGetSessionPrice(Energy, Duration, out var price, out var error)
+                       ? EVTalerAmounts.WriteDecimal(price)
+                       : error;
+
+            const String Largest     = "79228162514264337593543950335";
+            const String NoSession   = "The price of the session exceeds the range it can be calculated in!";
+
+            static String NoStep(String Unit)
+                => $"The price of what a step covers, 0 to {Largest} {Unit}, exceeds the range it can be calculated in!";
+
+            var energy   = new EVTalerRates("EUR", 1m,    1m, null, null, null);
+            var dear     = new EVTalerRates("EUR", 1.01m, 1m, null, null, null);
+            var time     = new EVTalerRates("EUR", null, null, 1.01m, 1m, null);
+            var hour     = TimeSpan.FromHours(1);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(StepPrice(energy, Max, EVTalerCovers.KWh),                 Is.EqualTo(Largest));
+                Assert.That(StepPrice(dear,   Max, EVTalerCovers.KWh),                 Is.EqualTo(NoStep("kWh")));
+                Assert.That(StepPrice(time,   Max, EVTalerCovers.Minutes),             Is.EqualTo(NoStep("min")), "divided by 60 it would be in the range");
+                Assert.That(StepPrice(energy, Max, EVTalerCovers.Minutes),             Is.EqualTo("The charging tariff does not price what a step covers, 'min'!"));
+
+                Assert.That(SessionPrice(energy, 79228162514264337593543950m, hour),   Is.EqualTo("79228162514264337593543950"));
+                Assert.That(SessionPrice(energy, 79228162514264337593543951m, hour),   Is.EqualTo(NoSession), "the Wh of the kWh");
+                Assert.That(SessionPrice(dear,   79228162514264337593543950m, hour),   Is.EqualTo(NoSession), "their price");
+                Assert.That(SessionPrice(energy with { EnergyStepWh = 0.0000000000000000000000001m }, 10m, hour),
+                                                                                       Is.EqualTo(NoSession), "the increments of 10 kWh");
+                Assert.That(SessionPrice(time with { TimeStepSeconds = 0.00000000000000000000000001m }, 10m, hour),
+                                                                                       Is.EqualTo(NoSession), "the increments of an hour");
+                Assert.That(SessionPrice(energy with { FlatFee = Max }, 10m, hour),    Is.EqualTo(NoSession), "with the flat fee");
+
+            }
+
+        }
+
+        #endregion
+
         #region A_pay_URI_names_the_merchant_of_the_operator()
 
         [Test]
@@ -699,6 +757,66 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                 Assert.That(Refused(Settle(session, steps, start, end, startAt, endAt, 7.412m, 5.33m)),                             Is.True,  "another price than by the tariff");
                 Assert.That(Refused(good, [ step1! ]),                                                                              Is.True,  "orders of other steps");
                 Assert.That(Refused(Settle(session, steps, start, end, startAt, endAt, 7.412m, 5.32m, (paymentsOnly.Private, paymentsOnly.Public.Id))),  Is.True,  "a key the proof does not give");
+
+            }
+
+        }
+
+        #endregion
+
+        #region Steps_and_settlements_a_decimal_does_not_hold_are_refused()
+
+        /// <summary>
+        /// Contract terms and settlement statements whose amounts can not be calculated are refused with a reason: what they
+        /// say comes from outside, and must not throw.
+        /// </summary>
+        [Test]
+        public void Steps_and_settlements_a_decimal_does_not_hold_are_refused()
+        {
+
+            const Decimal Max     = Decimal.MaxValue;
+
+            var now               = Now();
+            var startAt           = now.AddMinutes(-39);
+            var endAt             = now.AddMinutes(-5);
+
+            String? StepRefused(Decimal PerKWh)
+            {
+                var taken = Terms(Step(1, 0, Max), "O1", "EUR:4.75", now.AddMinutes(-40)).
+                                TryVerify(NewSession(now, PerKWh).Station, [], null, null, out _, out var refusal);
+                return taken ? null : refusal;
+            }
+
+            var session           = NewSession(now);
+
+            Assert.That(Terms(Step(1, 0, 5), "O1", "EUR:4.75", now.AddMinutes(-40)).TryVerify(session.Station, [], null, null, out var step1, out var error),  Is.True, error);
+
+            String? SettlementRefused(Decimal StartEnergy, Decimal EndEnergy, Decimal Energy)
+            {
+                var statement = Settle(session, [ step1! ], MeterValue(Meter, StartEnergy, startAt), MeterValue(Meter, EndEnergy, endAt), startAt, endAt, Energy, 3.75m);
+                Assert.That(EVTalerSettlement.TryParse(POIJSON.Read(statement.JSON.ToString()), out var read, out var readError),  Is.True, readError);
+                return read!.TryVerify(session.Station, [ step1! ], VerifyMeterValue, out _, out var refusal) ? null : refusal;
+            }
+
+            var twiceTheLargest   = (JObject) Settle(session, [ step1! ], MeterValue(Meter, 0, startAt), MeterValue(Meter, 5, endAt), startAt, endAt, 5, 3.75m).JSON.DeepClone();
+            twiceTheLargest["orders"] = new JArray(new[] { "O1", "O2" }.Select(orderId => new JObject(new JProperty("orderId", orderId),
+                                                                                                      new JProperty("amount",  Max.ToString(CultureInfo.InvariantCulture)))));
+
+            const String NoStep   = "The price of what a step covers, 0 to 79228162514264337593543950335 kWh, exceeds the range it can be calculated in!";
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(StepRefused(1.01m),                      Is.EqualTo(NoStep), "the price of the kWh");
+                Assert.That(StepRefused(1m),                         Is.EqualTo(NoStep), "with the flat fee");
+                Assert.That(StepRefused(0.65m),                      Does.StartWith("The amount 4.75 EUR of step 1 is not what it covers"));
+
+                Assert.That(SettlementRefused(0,    5,   5),         Is.Null);
+                Assert.That(SettlementRefused(0,    Max, Max),       Is.EqualTo("The price of the session exceeds the range it can be calculated in!"));
+                Assert.That(SettlementRefused(-1,   Max, Max),       Is.EqualTo("The start, the end and the energy of the settlement statement are not those of its signed meter values!"));
+
+                Assert.That(EVTalerSettlement.TryParse(twiceTheLargest, out _, out error),  Is.False);
+                Assert.That(error,                                   Does.StartWith("What a settlement statement says was paid is the sum of its orders"));
 
             }
 

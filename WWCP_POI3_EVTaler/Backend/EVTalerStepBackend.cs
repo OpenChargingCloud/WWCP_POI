@@ -504,9 +504,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             var flatFee   = number == 1 ? Session.Rates.FlatFee ?? 0m : 0m;
             var reserve   = number == 1 ? Reserve                     : 0m;
-            var amount    = stepPrice + flatFee + reserve;
+            Decimal amount, offeredTotal;
 
-            if (request.Cap.HasValue && Session.OfferedAmount + amount > request.Cap.Value)
+            try
+            {
+                amount        = stepPrice + flatFee + reserve;
+                offeredTotal  = Session.OfferedAmount + amount;
+            }
+            catch (OverflowException)
+            {
+                return EVTalerStartResult.NotAccepted($"The amount of step {number}, {covers}, exceeds the range it can be calculated in!");
+            }
+
+            if (request.Cap.HasValue && offeredTotal > request.Cap.Value)
             {
 
                 if (number == 1)
@@ -830,12 +840,22 @@ namespace cloud.charging.open.protocols.WWCP.POI
             else if (end.Reading.Energy < start.Reading.Energy || end.Reading.Timestamp < start.Reading.Timestamp || end.SignedBy != start.SignedBy)
                 noPrice = "the signed meter values at the start and the end are not of one meter, one after the other";
 
+            // Readings below zero may be further apart than a decimal holds.
+            else if (start.Reading.Energy < 0 && end.Reading.Energy > Decimal.MaxValue + start.Reading.Energy)
+                noPrice = "the energy between the signed meter values exceeds the range of a decimal";
+
+            else if (!Session.Rates.TryGetSessionPrice(end.Reading.Energy    - start.Reading.Energy,
+                                                       end.Reading.Timestamp - start.Reading.Timestamp,
+                                                       out var sessionPrice,
+                                                       out var priceError))
+                noPrice = $"its price is not calculated: {priceError}";
+
             else
             {
 
                 var energy = end.Reading.Energy - start.Reading.Energy;
 
-                price      = Session.Rates.SessionPrice(energy, end.Reading.Timestamp - start.Reading.Timestamp);
+                price      = sessionPrice;
 
                 try
                 {

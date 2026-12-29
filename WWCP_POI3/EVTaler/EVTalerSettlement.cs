@@ -452,7 +452,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             }
 
-            if (paid != orders.Sum(order => order.Item2) || refunded != Math.Max(0m, paid - price))
+            // A sum a decimal does not hold is not what is written as paid.
+            Decimal? sum;
+
+            try
+            {
+                sum = orders.Sum(order => order.Item2);
+            }
+            catch (OverflowException)
+            {
+                sum = null;
+            }
+
+            if (paid != sum || refunded != Math.Max(0m, paid - price))
             {
                 ErrorResponse = "What a settlement statement says was paid is the sum of its orders, and what was refunded the paid amount less the price!";
                 return false;
@@ -623,9 +635,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            var energy = end.Reading.Energy - start.Reading.Energy;
+            // Readings below zero may be further apart than a decimal holds: then no statement writes their energy.
+            var energy = start.Reading.Energy >= 0 || end.Reading.Energy <= Decimal.MaxValue + start.Reading.Energy
+                             ? end.Reading.Energy - start.Reading.Energy
+                             : (Decimal?) null;
 
-            if (Start != start.Reading.Timestamp || End != end.Reading.Timestamp || Energy != energy)
+            if (energy is null || Start != start.Reading.Timestamp || End != end.Reading.Timestamp || Energy != energy)
             {
                 ErrorResponse = "The start, the end and the energy of the settlement statement are not those of its signed meter values!";
                 return false;
@@ -650,11 +665,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
             else
             {
 
-                computed = first.Rates.SessionPrice(energy, End - Start);
+                if (!first.Rates.TryGetSessionPrice(energy.Value, End - Start, out var price, out ErrorResponse))
+                    return false;
 
-                if (Price != computed)
+                computed = price;
+
+                if (Price != price)
                 {
-                    ErrorResponse = $"The price of the session is {EVTalerAmounts.Write(computed.Value, Currency)} {Currency} by its prices, not {EVTalerAmounts.Write(Price, Currency)} {Currency}!";
+                    ErrorResponse = $"The price of the session is {EVTalerAmounts.Write(price, Currency)} {Currency} by its prices, not {EVTalerAmounts.Write(Price, Currency)} {Currency}!";
                     return false;
                 }
 
@@ -667,7 +685,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             #endregion
 
-            Verification   = new EVTalerSettlementVerification(this, start, end, energy, computed, priceCheck, [.. diagnostics]);
+            Verification   = new EVTalerSettlementVerification(this, start, end, energy.Value, computed, priceCheck, [.. diagnostics]);
             ErrorResponse  = null;
             return true;
 

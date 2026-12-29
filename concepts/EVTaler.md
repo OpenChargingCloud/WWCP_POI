@@ -574,6 +574,9 @@ POST ~/RNs/{RN_Id}/evTaler/sessions/{sessionId}/stop
 - **The price of the session**, where the prices are of that kind: the flat fee, the energy from the start value to
   the end value and the time between them, each billed in its step size, rounded to the nearest minor unit, half away
   from zero. A settlement statement of another price is refused.
+- **Numbers out of range.** All of it is calculated in `System.Decimal`, as the cost of a session (SPECIFICATION.md,
+  14.8). A session with a price component beyond it is not recalculated, as one of other prices. Where the components are
+  within it, but not what is calculated of them, e.g. the Wh of the kWh, the step or the settlement statement is refused.
 
 **Afterwards, kept in one file**, as in example A10: the station proof, the price statement and later its proof in a
 checkpoint (12.3), the contract terms of every step with the merchant's signature, the wallet's record of each

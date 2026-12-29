@@ -979,6 +979,55 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
         #endregion
 
 
+        #region A_price_a_decimal_does_not_hold_is_refunded_in_full_and_no_amount_offered()
+
+        /// <summary>
+        /// A step whose amount, here for its reserve, can not be calculated is not offered; a session whose signed meter
+        /// values give a price that can not be calculated, or an energy, is refunded in full as one without a price, and its
+        /// EVSE takes the next one.
+        /// </summary>
+        [TestCase("0",   "its price is not calculated: The price of the session exceeds the range it can be calculated in!")]
+        [TestCase("-1",  "the energy between the signed meter values exceeds the range of a decimal")]
+        public async Task A_price_a_decimal_does_not_hold_is_refunded_in_full_and_no_amount_offered(String StartEnergy, String Reason)
+        {
+
+            await using var hub = await Hub.Start();
+
+            var reserve           = hub.Backend.Reserve;
+            hub.Backend.Reserve   = Decimal.MaxValue;
+            var (status, refused) = await hub.Ask(E1);
+            hub.Backend.Reserve   = reserve;
+
+            Assert.That(status,                                            Is.EqualTo(HttpStatusCode.UnprocessableEntity), refused.ToString());
+            Assert.That(refused["description"]!.Value<String>(),           Is.EqualTo("The amount of step 1, 0 to 5 kWh, exceeds the range it can be calculated in!"));
+
+            var (_, started)      = await hub.Ask(E1);
+            var sessionId         = started["sessionId"]!.Value<String>()!;
+            var secret            = started["secret"]!.Value<String>()!;
+            var orderId           = started["offer"]!["orderId"]!.Value<String>()!;
+
+            hub.Merchant.Pay(orderId);
+            var seen              = await hub.Until(sessionId, secret, "paid", []);
+
+            await WaitFor(() => hub.Control.Events.ContainsKey(sessionId));
+
+            await hub.Control.Events[sessionId].Started(sessionId, MeterValue(Decimal.Parse(StartEnergy, CultureInfo.InvariantCulture), DateTimeOffset.UtcNow.AddMinutes(-5)));
+            await hub.Control.Events[sessionId].Ended  (sessionId, MeterValue(Decimal.MaxValue, DateTimeOffset.UtcNow), EVTalerStopReasons.Limit);
+
+            await hub.Until(sessionId, secret, "settlement", seen);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(seen[^1]["statement"],                         Is.Null);
+                Assert.That(hub.Merchant.Orders[orderId].Refunded,         Is.EqualTo(3.75m));
+                Assert.That(hub.Errors,                                    Has.Some.Contains(Reason));
+                Assert.That((await hub.Ask(E1)).Status,                    Is.EqualTo(HttpStatusCode.Created));
+            }
+
+        }
+
+        #endregion
+
         #region A_later_offer_failing_a_check_is_not_relayed_and_ends_the_session(What)
 
         /// <summary>

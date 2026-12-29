@@ -583,7 +583,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                     ? rates.TimePerHour.HasValue
                                     : rates.EnergyPerKWh.HasValue;
 
-                var base_     = covered + (Step.Step == 1 ? rates.FlatFee ?? 0m : 0m);
+                Decimal base_;
+
+                try
+                {
+                    base_ = covered + (Step.Step == 1 ? rates.FlatFee ?? 0m : 0m);
+                }
+                catch (OverflowException)
+                {
+                    ErrorResponse = EVTalerRates.StepPriceOutOfRange(Step.Covers);
+                    return false;
+                }
 
                 if (Amount < base_ || (Step.Step > 1 && !estimate && Amount != base_))
                 {
