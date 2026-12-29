@@ -95,7 +95,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"
         ];
 
-        private static readonly Regex KeyIdPattern = new ("^[0-9a-f]{64}$", RegexOptions.CultureInvariant);
+        private static readonly Regex KeyIdPattern = new (@"^[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
 
         #region IsValid
 

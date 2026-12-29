@@ -52,10 +52,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public const String JSONLDContext = "https://open.charging.cloud/contexts/wwcp/trustListCuratorAnchor/v1";
 
-        [GeneratedRegex("^[0-9a-f]{64}$")]
+        [GeneratedRegex(@"^[0-9a-f]{64}\z")]
         internal static partial Regex LowerHex64();
 
-        [GeneratedRegex("^[A-Z]{3}$")]
+        [GeneratedRegex(@"^[A-Z]{3}\z")]
         internal static partial Regex ISOAlpha3();
 
         [GeneratedRegex(@"^\d+(\.\d+){3}\z")]
@@ -382,7 +382,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return null;
             }
 
-            var host = uri.IdnHost.ToLowerInvariant().Trim('[', ']');
+            // "127.0.0.1." and "localhost." are the hosts without their dot at the end.
+            var host = uri.IdnHost.ToLowerInvariant().Trim('[', ']').TrimEnd('.');
             if (host == "localhost"             ||
                 host.EndsWith(".localhost", StringComparison.Ordinal) ||
                 host.EndsWith(".local",     StringComparison.Ordinal) ||

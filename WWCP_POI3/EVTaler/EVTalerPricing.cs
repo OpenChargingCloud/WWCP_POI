@@ -57,10 +57,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         private const Decimal MaxTalerValue = 4503599627370496m;
 
-        [GeneratedRegex("^([A-Za-z]{1,11}):((?:0|[1-9][0-9]*)(?:\\.[0-9]{1,8})?)$")]
+        [GeneratedRegex("^([A-Za-z]{1,11}):((?:0|[1-9][0-9]*)(?:\\.[0-9]{1,8})?)\\z")]
         private static partial Regex TalerAmount();
 
-        [GeneratedRegex("^(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$")]
+        [GeneratedRegex("^(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?\\z")]
         private static partial Regex DecimalText();
 
         #endregion

@@ -3166,8 +3166,9 @@ fetch prices from public HTTPS endpoints and sign **price publication receipts**
   character below `U+0020`.
 - **Public source URL:** an absolute `https` URL of at most `2,048` characters, without credentials
   (`userinfo`) or a `#` fragment, whose lowercase host contains a `.` and is neither `localhost`,
-  `*.localhost`, `*.local`, `::1`, an IPv6 literal (`:`) nor an IPv4 literal. Syntax checks do not replace
-  network-layer SSRF filtering when fetching.
+  `*.localhost`, `*.local`, `::1`, an IPv6 literal (`:`) nor an IPv4 literal; dots at the end of the host are
+  left out of this check, so that `127.0.0.1.` and `localhost.` are refused as well. Syntax checks do not
+  replace network-layer SSRF filtering when fetching.
 
 **Witness publication policy** (supplied exclusively by local verifier configuration; parsing a candidate
 grants no trust):

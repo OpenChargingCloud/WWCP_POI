@@ -71,7 +71,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private static readonly String[] Properties = [ "@context", "sequence", "previous", "fromPolicyId", "fromStatementDigest", "toAnchor", "toOperator",
                                                         "signedAt", "validUntil", "checkpoints", "epochChange", "signatures" ];
 
-        [GeneratedRegex("^[0-9a-f]{64}$")]
+        [GeneratedRegex(@"^[0-9a-f]{64}\z")]
         private static partial Regex SHA256Hex();
 
         #endregion

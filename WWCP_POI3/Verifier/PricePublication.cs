@@ -325,7 +325,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            var host = uri.Host.ToLowerInvariant().Trim('[', ']');
+            // "127.0.0.1." and "localhost." are the hosts without their dot at the end.
+            var host = uri.Host.ToLowerInvariant().Trim('[', ']').TrimEnd('.');
 
             if (host == "localhost" || host.EndsWith(".localhost", StringComparison.Ordinal) || host.EndsWith(".local", StringComparison.Ordinal) ||
                 host == "::1" || host.Contains(':') || IPv4().IsMatch(host) || IPAddress.TryParse(host, out _) || !host.Contains('.'))

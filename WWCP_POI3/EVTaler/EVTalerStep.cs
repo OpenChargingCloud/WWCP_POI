@@ -188,10 +188,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         public const String JSONLDContext = "https://open.charging.cloud/contexts/wwcp/roamingNetwork/evTalerStep/v1";
 
-        [GeneratedRegex("^[A-Za-z0-9_-]{22}$")]
+        [GeneratedRegex(@"^[A-Za-z0-9_-]{22}\z")]
         private static partial Regex SessionIdText();
 
-        [GeneratedRegex("^[0-9a-f]{64}$")]
+        [GeneratedRegex(@"^[0-9a-f]{64}\z")]
         private static partial Regex DigestText();
 
         #endregion

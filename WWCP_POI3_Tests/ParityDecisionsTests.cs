@@ -396,6 +396,126 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region D51: a text ends where its pattern ends, not before a line feed
+
+        /// <summary>
+        /// In .NET a "$" also matches before a line feed at the end: the patterns of WWCP_POI3 end with "\z".
+        /// </summary>
+        [Test]
+        public void No_pattern_ends_before_a_line_feed()
+        {
+
+            const System.Reflection.BindingFlags Declared = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+
+            var types      = typeof(TrustList).Assembly.GetTypes().Where(type => !type.ContainsGenericParameters).ToArray();
+            var patterns   = types.SelectMany(type => type.GetMethods(Declared).
+                                                           Where (method => method.ReturnType == typeof(System.Text.RegularExpressions.Regex) && method.GetParameters().Length == 0 && !method.IsSpecialName).
+                                                           Select(method => (Name: $"{type.Name}.{method.Name}", Regex: (System.Text.RegularExpressions.Regex?) method.Invoke(null, null))).
+                                                    Concat(type.GetFields(Declared).
+                                                           Where (field  => field.FieldType == typeof(System.Text.RegularExpressions.Regex)).
+                                                           Select(field  => (Name: $"{type.Name}.{field.Name}",   Regex: (System.Text.RegularExpressions.Regex?) field.GetValue(null))))).
+                                   Where(pattern => pattern.Regex is not null).
+                                   ToArray();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(patterns.Length,  Is.GreaterThanOrEqualTo(12), "The patterns are found.");
+                Assert.That(patterns.Where(pattern => pattern.Regex!.ToString().EndsWith('$')).Select(pattern => pattern.Name),  Is.Empty);
+            }
+
+        }
+
+        [Test]
+        public void A_text_with_a_line_feed_at_its_end_is_refused()
+        {
+
+            var keyId = new String('a', 64);
+
+            Boolean CuratorIsTaken(String KeyId)
+                => TrustListCuratorAnchor.TryParse(new JObject(
+                                                       new JProperty("@context",      TrustListCuratorAnchor.JSONLDContext),
+                                                       new JProperty("issuerId",      "DE-NAP"),
+                                                       new JProperty("minConsensus",  1),
+                                                       new JProperty("holders",       new JArray(KeyId))
+                                                   ), out _, out _);
+
+            String? TransitionErrorOf(String Previous)
+            {
+                TrustTransition.TryParse(new JObject(
+                                             new JProperty("@context",  TrustTransition.JSONLDContext),
+                                             new JProperty("sequence",  1),
+                                             new JProperty("previous",  Previous)
+                                         ), out _, out var error);
+                return error;
+            }
+
+            Boolean PolicyIsValid(String KeyId)
+                => new EvidenceChainPolicy("1",
+                                           new Dictionary<String, AlgorithmLifetime>          { ["sha256"]  = new (T0, T0.AddYears(1), T0.AddYears(2)) },
+                                           new Dictionary<String, SignatureAlgorithmLifetime> { ["Ed25519"] = new (T0, T0.AddYears(1), T0.AddYears(2), 32) },
+                                           [ "Ed25519" ],
+                                           Revocations: [ new KeyRevocation(KeyId, T0) ]).IsValid;
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(CuratorIsTaken(keyId),                                                Is.True);
+                Assert.That(CuratorIsTaken(keyId + "\n"),                                         Is.False);
+                Assert.That(() => new TrustListCuratorAnchor("DE-NAP", [ [ keyId + "\n" ] ]),     Throws.ArgumentException);
+
+                Assert.That(TransitionErrorOf(keyId),                                             Is.Not.EqualTo("Invalid predecessor of a trust transition!"));
+                Assert.That(TransitionErrorOf(keyId + "\n"),                                      Is.EqualTo("Invalid predecessor of a trust transition!"));
+
+                Assert.That(PolicyIsValid(keyId),                                                 Is.True);
+                Assert.That(PolicyIsValid(keyId + "\n"),                                          Is.False);
+
+                Assert.That(EVTalerStep.IsSessionId(new String('A', 22)),                         Is.True);
+                Assert.That(EVTalerStep.IsSessionId(new String('A', 22) + "\n"),                  Is.False);
+
+                Assert.That(EVTalerAmounts.TryParseTaler("EUR:3.25",   out _, out _, out _),      Is.True);
+                Assert.That(EVTalerAmounts.TryParseTaler("EUR:3.25\n", out _, out _, out _),      Is.False);
+
+            }
+
+        }
+
+        #endregion
+
+        #region D53: a host with a dot at its end is the host without it
+
+        [TestCase("https://nap.example.de/poi",     true)]
+        [TestCase("https://nap.example.de./poi",    true)]
+        [TestCase("https://127.0.0.1/poi",          false)]
+        [TestCase("https://127.0.0.1./poi",         false)]
+        [TestCase("https://127.1./poi",             false)]
+        [TestCase("https://localhost./poi",         false)]
+        [TestCase("https://poi.localhost./poi",     false)]
+        [TestCase("https://poi.local./poi",         false)]
+        [TestCase("https://example./poi",           false)]
+        public void A_local_host_with_a_dot_at_its_end_is_not_public(String URL, Boolean Expected)
+        {
+
+            var ofPublication  = WitnessPublicationPolicy.TryGetPublicURL(URL, out _, out var error);
+            var ofTrustList    = TrustListCuratorAnchor.  TryParse(new JObject(
+                                                                       new JProperty("@context",      TrustListCuratorAnchor.JSONLDContext),
+                                                                       new JProperty("issuerId",      "DE-NAP"),
+                                                                       new JProperty("minConsensus",  1),
+                                                                       new JProperty("holders",       new JArray(new String('a', 64))),
+                                                                       new JProperty("urls",          new JArray(URL))
+                                                                   ), out _, out var trustListError);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ofPublication,   Is.EqualTo(Expected), error);
+                Assert.That(ofTrustList,     Is.EqualTo(Expected), trustListError);
+                Assert.That(error,           Is.EqualTo(Expected ? null : "Publication sources require a public DNS hostname!"));
+                Assert.That(trustListError,  Is.EqualTo(Expected ? null : "Invalid curator URLs!"));
+            }
+
+        }
+
+        #endregion
+
     }
 
 }
