@@ -1365,10 +1365,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         }
 
                         var idx = 0;
-                        if (idx < seq.Count && seq[idx] is DerBoolean caBool)
+                        if (idx < seq.Count && seq[idx] is DerBoolean)
                         {
-                            IsCA = caBool.IsTrue;
+
+                            // SEQUENCE, length, BOOLEAN, length, value: DER writes TRUE as 0xFF, and a default (FALSE) not at all.
+                            if (octets[4] != 0xFF)
+                            {
+                                ErrorResponse = $"{Label} has an invalid basicConstraints extension!";
+                                return false;
+                            }
+
+                            IsCA = true;
                             idx++;
+
                         }
 
                         Int32? pathLen = null;

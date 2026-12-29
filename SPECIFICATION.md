@@ -2960,8 +2960,9 @@ meter sources or party keys, or trying keys until a signature verifies:
   - mark no extension critical but `basicConstraints`, `keyUsage`, `extendedKeyUsage`, `subjectAltName`,
     `subjectKeyIdentifier` and `authorityKeyIdentifier`: a verifier evaluates no other extension, so a critical
     `nameConstraints`, `policyConstraints`, `inhibitAnyPolicy`, `certificatePolicies` or any other is refused;
-  - have a valid DER `basicConstraints` extension when present (`pathLenConstraint` absent when `cA == false`, and a
-    non-negative integer ≤ `2^31 − 1` when present), and as a CA certificate `certificateChain[j]` (`j ≥ 1`) of
+  - have a valid DER `basicConstraints` extension when present (`cA` absent when it is `FALSE`, its default, and `0xFF`
+    when it is `TRUE`; `pathLenConstraint` absent when `cA == false`, and a non-negative integer ≤ `2^31 − 1` when
+    present), and as a CA certificate `certificateChain[j]` (`j ≥ 1`) of
     `pathLenConstraint` `p`, have at most `p` certificates among `certificateChain[1..j-1]` that are not self-issued
     (issuer equal to subject; RFC 5280 6.1.4);
   - as `certificateChain[0]`, not be a CA (`basicConstraints.cA == true` is refused), and hold `anyExtendedKeyUsage`
@@ -3325,8 +3326,12 @@ across implementations:
   `notBefore == null || sStart >= notBefore`, `notAfter == null || sStart < notAfter` and
   `IsOpenAt(sStart, timeZone)` (9.4); on a zero-duration period (`pStart == pEnd`), when
   `offer.AppliesAt(pStart, timeZone)` holds. On any slice where `offer` does not apply (or carries `discount`),
-  `tariff` MUST be present and the slice MUST lie within `[tariff.validFrom, tariff.validUntil)` (`validFrom`
-  inclusive, `validUntil` exclusive; `pStart < validUntil` for zero-duration periods).
+  `tariff` MUST be present, and the session MUST begin within its validity: `tariff.validFrom` ≤
+  `periods[0].startTimestamp` < `tariff.validUntil`, each when given. The beginning of a `"reservation"` period counts
+  too, so this is not `sessionStart`, and no start of a later slice does: a session begun within the validity is priced
+  by the tariff however long it lasts and however it is cut. A session begun before `tariff.validFrom` is refused also
+  when `offer` applies at its beginning and `tariff` only later. Where `offer.chargingTariff` applies on every slice,
+  the validity of `tariff` is not evaluated.
 - **Deterministic slicing and metrological separability:**
   - Each positive-duration period `[pStart, pEnd)` is partitioned into `K` ≥ `1` contiguous time slices at
     every UTC instant strictly inside `(pStart, pEnd)` from: `offer.notBefore`, `offer.notAfter`,
@@ -3334,7 +3339,8 @@ across implementations:
     transitions), `sessionStart + minDuration` and `sessionStart + maxDuration` (exact to `100 ns` ticks;
     `minDuration`/`maxDuration` with more than `7` fractional decimal places are refused), and local `00:00`
     plus restriction `startTime`/`endTime` transitions in `timeZone` (including both UTC occurrences of an
-    ambiguous DST fall-back minute and the spring-forward jump of a skipped DST minute).
+    ambiguous DST fall-back minute and the spring-forward jump of a skipped DST minute). `0001-01-01` and `9999-12-31`
+    are days as any other, also where the local date in `timeZone` is the day before or after them.
   - Each period with `dE = energyKWh * 1000 > 0` (in Wh, starting from cumulative session energy `E_0` Wh) is
     partitioned into `M` ≥ `1` contiguous energy bands `[e_m, e_{m+1})` at every `minEnergy` and `maxEnergy`
     threshold strictly inside `(E_0, E_0 + dE)`.

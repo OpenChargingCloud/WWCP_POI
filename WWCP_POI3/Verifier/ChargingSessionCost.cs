@@ -380,7 +380,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return TryCalculateInRange(Periods, out Cost, out ErrorResponse, Tariff, PriceStatementElements, Offer, TimeZone);
             }
 
-            // Each number is in range, but not what is calculated of them, e.g. the Wh of its kWh, or the day after the last one.
+            // Each number is in range, but not what is calculated of them, e.g. the Wh of its kWh.
             catch (Exception e) when (e is OverflowException or ArgumentOutOfRangeException)
             {
                 Cost           = null;
@@ -761,17 +761,18 @@ namespace cloud.charging.open.protocols.WWCP.POI
                             return false;
                         }
 
-                        var startInstant = new DateTimeOffset(sStartTicks, TimeSpan.Zero);
+                        // The beginning of the session counts, also of its reservation, not that of each slice.
+                        var startInstant = periods[0].StartTimestamp;
 
                         if (Tariff.ValidFrom.HasValue && startInstant < Tariff.ValidFrom.Value)
                         {
-                            ErrorResponse = $"Period {pIndex}: slice at '{startInstant:yyyy-MM-ddTHH:mm:ss.fffZ}' is before the tariff's validFrom '{Tariff.ValidFrom.Value:yyyy-MM-ddTHH:mm:ss.fffZ}'!";
+                            ErrorResponse = $"Period 0: slice at '{startInstant:yyyy-MM-ddTHH:mm:ss.fffZ}' is before the tariff's validFrom '{Tariff.ValidFrom.Value:yyyy-MM-ddTHH:mm:ss.fffZ}'!";
                             return false;
                         }
 
                         if (Tariff.ValidUntil.HasValue && startInstant >= Tariff.ValidUntil.Value)
                         {
-                            ErrorResponse = $"Period {pIndex}: slice at '{startInstant:yyyy-MM-ddTHH:mm:ss.fffZ}' is not before the tariff's validUntil '{Tariff.ValidUntil.Value:yyyy-MM-ddTHH:mm:ss.fffZ}'!";
+                            ErrorResponse = $"Period 0: slice at '{startInstant:yyyy-MM-ddTHH:mm:ss.fffZ}' is not before the tariff's validUntil '{Tariff.ValidUntil.Value:yyyy-MM-ddTHH:mm:ss.fffZ}'!";
                             return false;
                         }
                     }
@@ -1139,12 +1140,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             Selection     = default;
             ErrorResponse = null;
 
-            var startInstant   = new DateTimeOffset(SliceStartTicks, TimeSpan.Zero);
-            var localInstant   = TimeZoneInfo.ConvertTime(startInstant, TimeZone);
-            var localDate      = DateOnly.FromDateTime(localInstant.DateTime);
-            var localTime      = new TimeOnly(localInstant.Hour, localInstant.Minute);
-            var localDayOfWeek = localInstant.DayOfWeek;
-            var prevDayOfWeek  = localInstant.DateTime.Date.AddDays(-1).DayOfWeek;
+            var local          = LocalTicks.At(SliceStartTicks, TimeZone);
+            var localDay       = LocalTicks.DayOf(local);
+            var localTime      = new TimeOnly((local - localDay * TimeSpan.TicksPerDay) / TimeSpan.TicksPerMinute * TimeSpan.TicksPerMinute);
+            var localDayOfWeek = LocalTicks.DayOfWeek(localDay);
+            var prevDayOfWeek  = LocalTicks.DayOfWeek(localDay - 1);
             var elapsedSeconds = (Decimal) (SliceStartTicks - SessionStartTicks) / TicksPerSecond;
 
             SelectedComponent? flat = null, energy = null, time = null, parking = null, maxCurrent = null, minCurrent = null;
@@ -1155,7 +1155,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 if (!RestrictionsHold(elem.Restrictions,
                                       Period.Mode,
-                                      localDate,
+                                      localDay,
                                       localTime,
                                       localDayOfWeek,
                                       prevDayOfWeek,
@@ -1218,7 +1218,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         private static Boolean RestrictionsHold(ChargingTariffRestrictions?  R,
                                                 ChargingSessionPeriodMode    Mode,
-                                                DateOnly                     LocalDate,
+                                                Int64                        LocalDay,
                                                 TimeOnly                     LocalTime,
                                                 DayOfWeek                    LocalDayOfWeek,
                                                 DayOfWeek                    PrevDayOfWeek,
@@ -1236,10 +1236,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (R is null)
                 return true;
 
-            if (R.StartDate.HasValue && LocalDate < R.StartDate.Value)
+            if (R.StartDate.HasValue && LocalDay < R.StartDate.Value.DayNumber)
                 return false;
 
-            if (R.EndDate.HasValue && LocalDate >= R.EndDate.Value)
+            if (R.EndDate.HasValue && LocalDay >= R.EndDate.Value.DayNumber)
                 return false;
 
             if (R.StartTime.HasValue && R.EndTime.HasValue && R.EndTime.Value < R.StartTime.Value)
@@ -1329,12 +1329,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                      BitArray       Week,
                                                      Action<Int64>  AddCut)
         {
-            var day     = TimeZoneInfo.ConvertTime(new DateTimeOffset(StartTicks, TimeSpan.Zero), TimeZone).Date.AddDays(-1);
-            var lastDay = TimeZoneInfo.ConvertTime(new DateTimeOffset(EndTicks,   TimeSpan.Zero), TimeZone).Date.AddDays(1);
+            var day     = LocalTicks.DayOf(LocalTicks.At(StartTicks, TimeZone)) - 1;
+            var lastDay = LocalTicks.DayOf(LocalTicks.At(EndTicks,   TimeZone)) + 1;
 
-            for (; day <= lastDay; day = day.AddDays(1))
+            for (; day <= lastDay; day++)
             {
-                var offset = ((Int32) day.DayOfWeek + 6) % 7 * 1440;
+                var offset = ((Int32) LocalTicks.DayOfWeek(day) + 6) % 7 * 1440;
                 for (var minute = 0; minute < 1440; minute++)
                 {
                     if (!Week[offset + minute])
@@ -1344,8 +1344,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     while (minute < 1440 && Week[offset + minute])
                         minute++;
 
-                    AddLocalDateTimeCuts(day.AddMinutes(first),  TimeZone, AddCut);
-                    AddLocalDateTimeCuts(day.AddMinutes(minute), TimeZone, AddCut);
+                    AddLocalDateTimeCuts(LocalTicks.Of(day, first),  TimeZone, AddCut);
+                    AddLocalDateTimeCuts(LocalTicks.Of(day, minute), TimeZone, AddCut);
                 }
             }
         }
@@ -1356,13 +1356,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                               IEnumerable<Int32> MinutesOfDay,
                                               Action<Int64>     AddCut)
         {
-            var day     = TimeZoneInfo.ConvertTime(new DateTimeOffset(StartTicks, TimeSpan.Zero), TimeZone).Date.AddDays(-1);
-            var lastDay = TimeZoneInfo.ConvertTime(new DateTimeOffset(EndTicks,   TimeSpan.Zero), TimeZone).Date.AddDays(1);
+            var day     = LocalTicks.DayOf(LocalTicks.At(StartTicks, TimeZone)) - 1;
+            var lastDay = LocalTicks.DayOf(LocalTicks.At(EndTicks,   TimeZone)) + 1;
             var minutes = MinutesOfDay.ToArray();
 
-            for (; day <= lastDay; day = day.AddDays(1))
+            for (; day <= lastDay; day++)
                 foreach (var minute in minutes)
-                    AddLocalDateTimeCuts(day.AddMinutes(minute), TimeZone, AddCut);
+                    AddLocalDateTimeCuts(LocalTicks.Of(day, minute), TimeZone, AddCut);
 
             AddOffsetTransitionCuts(StartTicks, EndTicks, TimeZone, AddCut);
         }
@@ -1380,14 +1380,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
             const Int64 stepSec = 900;
 
             var prevSec    = startSec;
-            var prevOffset = TimeZone.GetUtcOffset(new DateTimeOffset(prevSec * TicksPerSecond, TimeSpan.Zero));
+            var prevOffset = LocalTicks.OffsetAt(prevSec * TicksPerSecond, TimeZone);
 
             for (var curSec = prevSec + stepSec; ; curSec += stepSec)
             {
                 if (curSec > endSec)
                     curSec = endSec;
 
-                var curOffset = TimeZone.GetUtcOffset(new DateTimeOffset(curSec * TicksPerSecond, TimeSpan.Zero));
+                var curOffset = LocalTicks.OffsetAt(curSec * TicksPerSecond, TimeZone);
 
                 if (curOffset != prevOffset)
                 {
@@ -1396,7 +1396,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     while (hi - lo > 1)
                     {
                         var mid = lo + (hi - lo) / 2;
-                        if (TimeZone.GetUtcOffset(new DateTimeOffset(mid * TicksPerSecond, TimeSpan.Zero)) == prevOffset)
+                        if (LocalTicks.OffsetAt(mid * TicksPerSecond, TimeZone) == prevOffset)
                             lo = mid;
                         else
                             hi = mid;
@@ -1412,37 +1412,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
         }
 
-        private static void AddLocalDateTimeCuts(DateTime      Local,
+        private static void AddLocalDateTimeCuts(Int64         Local,
                                                  TimeZoneInfo  TimeZone,
                                                  Action<Int64> AddCut)
         {
-
-            Local = DateTime.SpecifyKind(Local, DateTimeKind.Unspecified);
-
-            if (TimeZone == TimeZoneInfo.Utc)
-            {
-                AddCut(new DateTimeOffset(Local, TimeSpan.Zero).UtcTicks);
-                return;
-            }
-
-            if (TimeZone.IsInvalidTime(Local))
-            {
-                var jumped = Local;
-                while (TimeZone.IsInvalidTime(jumped))
-                    jumped = jumped.AddMinutes(1);
-                AddCut(new DateTimeOffset(jumped, TimeZone.GetUtcOffset(jumped)).UtcTicks);
-                return;
-            }
-
-            if (TimeZone.IsAmbiguousTime(Local))
-            {
-                foreach (var offset in TimeZone.GetAmbiguousTimeOffsets(Local))
-                    AddCut(new DateTimeOffset(Local, offset).UtcTicks);
-                return;
-            }
-
-            AddCut(new DateTimeOffset(Local, TimeZone.GetUtcOffset(Local)).UtcTicks);
-
+            foreach (var instant in LocalTicks.InstantsOf(Local, TimeZone))
+                AddCut(instant);
         }
 
         internal static Boolean TrySecondsToTicks(Decimal?                          Seconds,

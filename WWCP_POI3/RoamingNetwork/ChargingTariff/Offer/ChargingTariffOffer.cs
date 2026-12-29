@@ -480,9 +480,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (openness != Openness.Regularly)
                 return openness == Openness.Open;
 
-            var local = TimeZoneInfo.ConvertTime(Timestamp, TimeZone ?? TimeZoneInfo.Utc);
+            var local = LocalTicks.At(Timestamp.UtcTicks, TimeZone ?? TimeZoneInfo.Utc);
+            var day   = LocalTicks.DayOf(local);
 
-            return RegularWeekOf(OpeningTimes!)[((Int32) local.DayOfWeek + 6) % 7 * 1440 + local.Hour * 60 + local.Minute];
+            return RegularWeekOf(OpeningTimes!)[((Int32) LocalTicks.DayOfWeek(day) + 6) % 7 * 1440 +
+                                                (Int32) ((local - day * TimeSpan.TicksPerDay) / TimeSpan.TicksPerMinute)];
 
         }
 
@@ -779,13 +781,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
         {
 
             var periods  = new List<(DateTimeOffset Begin, DateTimeOffset End)>();
-            var day      = TimeZoneInfo.ConvertTime(From, TimeZone).Date.AddDays(-1);
-            var lastDay  = TimeZoneInfo.ConvertTime(To,   TimeZone).Date.AddDays(1);
+            var day      = LocalTicks.DayOf(LocalTicks.At(From.UtcTicks, TimeZone)) - 1;
+            var lastDay  = LocalTicks.DayOf(LocalTicks.At(To.  UtcTicks, TimeZone)) + 1;
 
-            for (; day <= lastDay; day = day.AddDays(1))
+            for (; day <= lastDay; day++)
             {
 
-                var offset = ((Int32) day.DayOfWeek + 6) % 7 * 1440;
+                var offset = ((Int32) LocalTicks.DayOfWeek(day) + 6) % 7 * 1440;
 
                 for (var minute = 0; minute < 1440; minute++)
                 {
@@ -798,30 +800,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     while (minute < 1440 && Week[offset + minute])
                         minute++;
 
-                    var begin  = AtLocal(day.AddMinutes(first),  TimeZone);
-                    var end    = AtLocal(day.AddMinutes(minute), TimeZone);
+                    // Of a local time given twice the one of its standard time, the later one.
+                    var begin  = LocalTicks.InstantsOf(LocalTicks.Of(day, first),  TimeZone).Max();
+                    var end    = LocalTicks.InstantsOf(LocalTicks.Of(day, minute), TimeZone).Max();
 
-                    if (begin < To && From < end)
-                        periods.Add((begin < From ? From : begin, end > To ? To : end));
+                    if (begin < To.UtcTicks && From.UtcTicks < end)
+                        periods.Add((begin < From.UtcTicks ? From : new DateTimeOffset(begin, TimeSpan.Zero),
+                                     end   > To.  UtcTicks ? To   : new DateTimeOffset(end,   TimeSpan.Zero)));
 
                 }
 
             }
 
             return periods;
-
-        }
-
-        private static DateTimeOffset AtLocal(DateTime      Local,
-                                              TimeZoneInfo  TimeZone)
-        {
-
-            Local = DateTime.SpecifyKind(Local, DateTimeKind.Unspecified);
-
-            while (TimeZone.IsInvalidTime(Local))
-                Local = Local.AddMinutes(1);
-
-            return new DateTimeOffset(Local, TimeZone.GetUtcOffset(Local));
 
         }
 

@@ -585,6 +585,28 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                     MeasurementKeyProblem.InvalidKey,
                     "The certificate 1 of the measurement public key has an invalid basicConstraints extension!");
 
+            // 1d. DER writes no default: a cA FALSE is left out. And TRUE is 0xFF, no other value.
+            Byte[] WithBasicConstraints(Byte[] Value, String Name, ECDsa Key, X509KeyUsageFlags Usage, Byte Serial)
+            {
+                var request = Request(Name, Key, SHA256, null);
+                request.CertificateExtensions.Add(new X509Extension("2.5.29.19", Value, true));
+                request.CertificateExtensions.Add(new X509KeyUsageExtension(Usage, true));
+                return Issue(request, RootName, SignerOf(rootKey), Serial);
+            }
+
+            Byte[] LeafWith(params Byte[] Value) => WithBasicConstraints(Value, LeafName, leafKey, X509KeyUsageFlags.DigitalSignature, 2);
+            Byte[] RootWith(params Byte[] Value) => WithBasicConstraints(Value, RootName, rootKey, X509KeyUsageFlags.KeyCertSign,      1);
+
+            Accepted(KeyJSON(leafKey, LeafWith(0x30, 0x00), RootWith(0x30, 0x03, 0x01, 0x01, 0xFF)));
+
+            Refused(KeyJSON(leafKey, LeafWith(0x30, 0x03, 0x01, 0x01, 0x00), Root(rootKey)),
+                    MeasurementKeyProblem.InvalidKey,
+                    "The certificate 1 of the measurement public key has an invalid basicConstraints extension!");
+
+            Refused(KeyJSON(leafKey, LeafWith(0x30, 0x00), RootWith(0x30, 0x03, 0x01, 0x01, 0x01)),
+                    MeasurementKeyProblem.InvalidKey,
+                    "The certificate 2 of the measurement public key has an invalid basicConstraints extension!");
+
         }
 
         #endregion

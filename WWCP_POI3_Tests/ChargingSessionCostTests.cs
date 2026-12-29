@@ -85,6 +85,128 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         }
 
+        #region The validity of a tariff is asked of the beginning of the session (D62)
+
+        private static JObject Period(String Start, String End, String Mode = "charging")
+
+            => new (
+                   new JProperty("startTimestamp",  $"2026-10-17T{Start}:00.000Z"),
+                   new JProperty("endTimestamp",    $"2026-10-17T{End}:00.000Z"),
+                   new JProperty("energyKWh",       Mode == "charging" ? 5m : 0m),
+                   new JProperty("mode",            Mode)
+               );
+
+        private static JObject SessionOf(String ValidFrom, String ValidUntil, params JObject[] Periods)
+        {
+
+            var request  = Request(("\"validFrom\":\"2026-10-17T00:00",   $"\"validFrom\":\"{ValidFrom}"),
+                                   ("\"validUntil\":\"2026-10-18T00:00",  $"\"validUntil\":\"{ValidUntil}"));
+
+            request["periods"] = new JArray(Periods);
+
+            return request;
+
+        }
+
+        private static void IsPriced(JObject Request, Decimal Total)
+        {
+            Assert.That(ChargingSessionCost.TryCalculate(Request, out var cost, out var error),  Is.True, error);
+            Assert.That(cost!.TotalExcludingVAT,  Is.EqualTo(Total));
+        }
+
+        [Test]
+        public void A_session_begun_within_the_validity_is_priced_whole()
+        {
+
+            // Two periods, the second one beginning after it: 10 kWh * 0.40 EUR/kWh + 20 min * 6.00 EUR/h.
+            IsPriced(SessionOf("2026-10-17T10:00", "2026-10-17T10:15", Period("10:00", "10:20"), Period("10:20", "10:30")),  6.00m);
+
+            // Cut at the 10 minutes of its minDuration, after a validity of 5 minutes.
+            IsPriced(SessionOf("2026-10-17T10:00", "2026-10-17T10:05", Period("10:00", "10:30")),                            4.00m);
+
+            // Begun by its reservation, over when the charging begins.
+            IsPriced(SessionOf("2026-10-17T09:45", "2026-10-17T10:00", Period("09:45", "10:00", "reservation"), Period("10:00", "10:30")),  4.00m);
+
+            // Past the midnight the tariff ends at.
+            IsPriced(Request(("\"startTimestamp\":\"2026-10-17T10:00", "\"startTimestamp\":\"2026-10-17T23:50"),
+                             ("\"endTimestamp\":\"2026-10-17T10:30",   "\"endTimestamp\":\"2026-10-18T00:10")),              5.00m);
+
+        }
+
+        [Test]
+        public void A_session_begun_outside_the_validity_is_refused()
+        {
+
+            // At its end, which is exclusive.
+            IsRefused(SessionOf("2026-10-17T00:00", "2026-10-17T10:00", Period("10:00", "10:30")),
+                      "Period 0: slice at '2026-10-17T10:00:00.000Z' is not before the tariff's validUntil '2026-10-17T10:00:00.000Z'!");
+
+            // Begun by a reservation before it, the charging within it.
+            IsRefused(SessionOf("2026-10-17T10:00", "2026-10-18T00:00", Period("09:45", "10:00", "reservation"), Period("10:00", "10:30")),
+                      "Period 0: slice at '2026-10-17T09:45:00.000Z' is before the tariff's validFrom '2026-10-17T10:00:00.000Z'!");
+
+        }
+
+        /// <summary>
+        /// An offer with a price of its own prices the beginning of the session, the tariff the rest of it, valid by then only.
+        /// </summary>
+        [Test]
+        public void A_tariff_becoming_valid_during_an_offer_does_not_price_the_rest_of_the_session()
+        {
+
+            ChargingTariffOffer Until(String NotAfter)
+
+                => new (Id:                          ChargingTariffOffer_Id.Parse("gef-morning"),
+                        Name:                        I18NString.Create("Morning"),
+                        ChargingTariff:              new ChargingTariffOfferPrice(
+                                                         Currency.EUR,
+                                                         [ new ChargingTariffElement([ new ChargingPriceComponent(ChargingDimensionTypes.ENERGY, 0.20m, 19m, 1m) ]) ]
+                                                     ),
+                        ChargingStationOperatorIds:  [ ChargingStationOperator_Id.Parse("DE*GEF") ],
+                        NotAfter:                    DateTimeOffset.Parse($"2026-10-17T{NotAfter}:00.000Z"),
+                        Created:                     DateTimeOffset.Parse("2026-01-01T00:00:00.000Z"),
+                        LastChange:                  DateTimeOffset.Parse("2026-01-01T00:00:00.000Z"));
+
+            Boolean Calculate(String ValidFrom, String NotAfter, out ChargingSessionCost? Cost, out String? Error)
+            {
+
+                var tariff = SessionOf($"2026-10-17T{ValidFrom}", "2026-10-18T00:00")["tariff"]!;
+
+                Assert.That(ChargingTariff.TryParse((JObject) tariff, out var parsed, out var error),  Is.True, error);
+
+                return ChargingSessionCost.TryCalculate(
+                           [
+                               new ChargingSessionPeriod(DateTimeOffset.Parse("2026-10-17T10:00:00.000Z"), DateTimeOffset.Parse("2026-10-17T10:20:00.000Z"), 5m),
+                               new ChargingSessionPeriod(DateTimeOffset.Parse("2026-10-17T10:20:00.000Z"), DateTimeOffset.Parse("2026-10-17T10:30:00.000Z"), 5m)
+                           ],
+                           out Cost,
+                           out Error,
+                           Tariff:  parsed,
+                           Offer:   Until(NotAfter)
+                       );
+
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(Calculate("10:10", "10:20", out _, out var refused),  Is.False);
+                Assert.That(refused,  Is.EqualTo("Period 0: slice at '2026-10-17T10:00:00.000Z' is before the tariff's validFrom '2026-10-17T10:10:00.000Z'!"));
+
+                // Valid from the beginning on: 5 kWh * 0.20 EUR/kWh + 5 kWh * 0.40 EUR/kWh + 10 min * 6.00 EUR/h.
+                Assert.That(Calculate("10:00", "10:20", out var cost, out var error),  Is.True, error);
+                Assert.That(cost?.TotalExcludingVAT,  Is.EqualTo(4.00m));
+
+                // The offer prices all of it, the validity of the tariff is not asked: 10 kWh * 0.20 EUR/kWh.
+                Assert.That(Calculate("10:10", "11:00", out cost, out error),  Is.True, error);
+                Assert.That(cost?.TotalExcludingVAT,  Is.EqualTo(2.00m));
+
+            }
+
+        }
+
+        #endregion
+
         #region D57, D58, D59: what a request may not say
 
         /// <summary>
@@ -201,16 +323,53 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         }
 
-        [TestCase("9999-12-31T10",  "9999-12-31T10")]
-        [TestCase("0001-01-01T10",  "0001-01-01T10")]
-        public void The_first_and_the_last_day_do_not_throw(String Start, String End)
+        private const String NoValidity = ",\"validFrom\":\"2026-10-17T00:00:00.000Z\",\"validUntil\":\"2026-10-18T00:00:00.000Z\"";
 
-            => Assert.That(() => ChargingSessionCost.TryCalculate(Request(("\"startTimestamp\":\"2026-10-17T10", $"\"startTimestamp\":\"{Start}"),
-                                                                          ("\"endTimestamp\":\"2026-10-17T10",   $"\"endTimestamp\":\"{End}"),
-                                                                          (",\"validFrom\":\"2026-10-17T00:00:00.000Z\",\"validUntil\":\"2026-10-18T00:00:00.000Z\"", "")),
-                                                                  out _,
-                                                                  out _),
-                           Throws.Nothing);
+        // The days before and after them are none a DateTime holds. 10 kWh * 0.40 EUR/kWh + 20 min * 6.00 EUR/h.
+        [TestCase("9999-12-31")]
+        [TestCase("0001-01-01")]
+        public void The_first_and_the_last_day_are_calculated_as_any_other(String Day)
+        {
+
+            Assert.That(ChargingSessionCost.TryCalculate(Request(("\"startTimestamp\":\"2026-10-17", $"\"startTimestamp\":\"{Day}"),
+                                                                 ("\"endTimestamp\":\"2026-10-17",   $"\"endTimestamp\":\"{Day}"),
+                                                                 (NoValidity, "")),
+                                                         out var cost,
+                                                         out var error),
+                        Is.True,
+                        error);
+
+            Assert.That(cost!.TotalExcludingVAT,  Is.EqualTo(6.00m));
+
+        }
+
+        // The time zone tells a local time no DateTime holds: from 23:00 UTC of 9999-12-31, a Friday, it is Saturday, 10000-01-01,
+        // in Berlin, 30 min * 6.00 EUR/h. In New York it is still Sunday at the beginning of 0001-01-01, 10 min * 6.00 EUR/h.
+        [TestCase("Europe/Berlin",     "9999-12-31T22:30", "9999-12-31T23:30",         "\"daysOfWeek\":[\"SATURDAY\"]",    7.00)]
+        [TestCase("Europe/Berlin",     "9999-12-31T22:30", "9999-12-31T23:30",         "\"daysOfWeek\":[\"FRIDAY\"]",      4.00)]
+        [TestCase("Europe/Berlin",     "9999-12-31T22:30", "9999-12-31T23:30",         "\"startDate\":\"9999-12-31\"",      7.00)]
+        [TestCase("Europe/Berlin",     "9999-12-31T22:30", "9999-12-31T23:30",         "\"endDate\":\"9999-12-31\"",        4.00)]
+        [TestCase("Europe/Berlin",     "9999-12-31T22:30", "9999-12-31T23:59:59.999Z", "\"startDate\":\"9999-12-31\"",     null)]
+        [TestCase("America/New_York",  "0001-01-01T00:00", "0001-01-01T00:20",         "\"daysOfWeek\":[\"SUNDAY\"]",      5.00)]
+        [TestCase("America/New_York",  "0001-01-01T00:00", "0001-01-01T00:20",         "\"daysOfWeek\":[\"MONDAY\"]",      4.00)]
+        [TestCase("America/New_York",  "0001-01-01T00:00", "0001-01-01T00:20",         "\"startDate\":\"0001-01-01\"",      4.00)]
+        [TestCase("America/New_York",  "0001-01-01T00:00", "0001-01-01T00:20",         "\"endDate\":\"0001-01-01\"",        5.00)]
+        public void Local_times_beyond_the_first_and_the_last_day_are_calculated(String TimeZone, String Start, String End, String Restriction, Double? Total)
+        {
+
+            var request = Request(("\"startTimestamp\":\"2026-10-17T10:00:00.000Z\"", $"\"startTimestamp\":\"{Start}:00.000Z\""),
+                                  ("\"endTimestamp\":\"2026-10-17T10:30:00.000Z\"",   $"\"endTimestamp\":\"{(End.EndsWith('Z') ? End : End + ":00.000Z")}\""),
+                                  ("\"endTime\":\"23:00\"",                           $"\"endTime\":\"23:00\",{Restriction}"),
+                                  (NoValidity,                                        ""));
+
+            request.Add("timeZone", TimeZone);
+
+            Assert.That(ChargingSessionCost.TryCalculate(request, out var cost, out var error),  Is.True, error);
+
+            // 59 min and 59.999 s, billed as begun seconds.
+            Assert.That(cost!.TotalExcludingVAT,  Is.EqualTo(Total.HasValue ? (Decimal) Total.Value : 10.00m));
+
+        }
 
         #endregion
 

@@ -495,6 +495,37 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region Offers_overlap_on_the_last_day_a_timestamp_gives()
+
+        /// <summary>
+        /// 9999-12-31 is a Friday. From 23:00 UTC on it is Saturday in Berlin, a day no DateTime holds.
+        /// </summary>
+        [Test]
+        public void Offers_overlap_on_the_last_day_a_timestamp_gives()
+        {
+
+            var berlin      = TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin");
+            var lastTime    = DateTimeOffset.Parse("9999-12-31T23:59:59.999Z");
+            var lastDays    = GEFOffer("last-days",  NotBefore: lastTime.AddDays(-2), NotAfter: lastTime);
+            var fridays     = GEFOffer("fridays",    OpeningTimes: Weekly(DayOfWeek.Friday,   8, 9));
+            var saturdays   = GEFOffer("saturdays",  OpeningTimes: Weekly(DayOfWeek.Saturday, 0, 1));
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(ChargingTariffOffer.TimesOverlap(lastDays,  fridays),            Is.True);
+                Assert.That(ChargingTariffOffer.TimesOverlap(lastDays,  saturdays),          Is.False);
+                Assert.That(ChargingTariffOffer.TimesOverlap(lastDays,  saturdays, berlin),  Is.True);
+
+                Assert.That(saturdays.IsOpenAt(lastTime),                                    Is.False);
+                Assert.That(saturdays.IsOpenAt(lastTime, berlin),                            Is.True);
+
+            }
+
+        }
+
+        #endregion
+
         #region Offers_of_an_operator_overlap_in_the_time_zone_of_the_EVSE()
 
         /// <summary>
