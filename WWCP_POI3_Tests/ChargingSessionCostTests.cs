@@ -207,6 +207,39 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region Equal limits: power and current hold at that value (O11), duration and energy never (O12)
+
+        /// <summary>
+        /// A third element of 1 EUR flat under the given restrictions, beside 20 min * 6.00 EUR/h, or nothing where the period
+        /// has no duration: whether it applies to a period without energy, of the given power and current.
+        /// </summary>
+        [TestCase("\"minPower\":11000,\"maxPower\":11000",     11000,  16,  true)]
+        [TestCase("\"minPower\":11000,\"maxPower\":11000",     10999,  16,  false)]
+        [TestCase("\"minPower\":11000,\"maxPower\":11000",     11001,  16,  false)]
+        [TestCase("\"minPower\":10000,\"maxPower\":11000",     10000,  16,  true)]
+        [TestCase("\"minPower\":10000,\"maxPower\":11000",     11000,  16,  false)]
+        [TestCase("\"minPower\":0,\"maxPower\":0",             0,      16,  true)]
+        [TestCase("\"minCurrent\":16,\"maxCurrent\":16",       11000,  16,  true)]
+        [TestCase("\"minCurrent\":16,\"maxCurrent\":16",       11000,  15,  false)]
+        [TestCase("\"minCurrent\":10,\"maxCurrent\":16",       11000,  16,  false)]
+        [TestCase("\"minCurrent\":0,\"maxCurrent\":0",         11000,  0,   true)]
+        [TestCase("\"minEnergy\":0,\"maxEnergy\":0",           11000,  16,  false)]
+        [TestCase("\"minEnergy\":0,\"maxEnergy\":1",           11000,  16,  true)]
+        [TestCase("\"minDuration\":0,\"maxDuration\":0",       11000,  16,  false)]
+        [TestCase("\"minDuration\":0,\"maxDuration\":1",       11000,  16,  true)]
+        public void Equal_limits_hold_for_power_and_current_and_never_for_duration_and_energy(String Restrictions, Int32 PowerW, Int32 CurrentA, Boolean Applies)
+        {
+
+            foreach (var (end, others) in new[] { ("10:30", 2.00m), ("10:00", 0m) })
+                IsPriced(Request(("\"endTimestamp\":\"2026-10-17T10:30",  $"\"endTimestamp\":\"2026-10-17T{end}"),
+                                 ("\"energyKWh\":10.000",                 $"\"energyKWh\":0,\"powerW\":{PowerW},\"currentA\":{CurrentA}"),
+                                 ("\"endTime\":\"23:00\"}}]",              $"\"endTime\":\"23:00\"}}}},{{\"priceComponents\":[{{\"price\":1.00,\"type\":\"FLAT\"}}],\"restrictions\":{{{Restrictions}}}}}]")),
+                         others + (Applies ? 1.00m : 0m));
+
+        }
+
+        #endregion
+
         #region D57, D58, D59: what a request may not say
 
         /// <summary>

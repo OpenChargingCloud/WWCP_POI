@@ -812,7 +812,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     for (var m = 0; m < bandCount; m++)
                     {
                         var sampleEnergyWh = energyPoints[m];
-                        if (!TrySelectComponents(sourceOf, activeElements, sStartTicks, positiveDur, sessionStartTicks, sampleEnergyWh, periodWh > 0m, period, timeZoneInfo, pIndex, out var cell, out ErrorResponse))
+                        if (!TrySelectComponents(sourceOf, activeElements, sStartTicks, sessionStartTicks, sampleEnergyWh, period, timeZoneInfo, pIndex, out var cell, out ErrorResponse))
                             return false;
                         grid[k, m] = cell;
                     }
@@ -1126,10 +1126,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private static Boolean TrySelectComponents(Func<ChargingDimensionTypes, String>    SourceOf,
                                                    ImmutableArray<ChargingTariffElement>   Elements,
                                                    Int64                                   SliceStartTicks,
-                                                   Boolean                                 PositiveDuration,
                                                    Int64                                   SessionStartTicks,
                                                    Decimal                                 SampleEnergyWh,
-                                                   Boolean                                 PositiveEnergy,
                                                    ChargingSessionPeriod                   Period,
                                                    TimeZoneInfo                            TimeZone,
                                                    Int32                                   PeriodIndex,
@@ -1160,9 +1158,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                       localDayOfWeek,
                                       prevDayOfWeek,
                                       elapsedSeconds,
-                                      PositiveDuration,
                                       SampleEnergyWh,
-                                      PositiveEnergy,
                                       Period.PowerW,
                                       Period.CurrentA))
                 {
@@ -1223,9 +1219,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                 DayOfWeek                    LocalDayOfWeek,
                                                 DayOfWeek                    PrevDayOfWeek,
                                                 Decimal                      ElapsedSeconds,
-                                                Boolean                      PositiveDuration,
                                                 Decimal                      SampleEnergyWh,
-                                                Boolean                      PositiveEnergy,
                                                 Decimal?                     PowerW,
                                                 Decimal?                     CurrentA)
         {
@@ -1265,23 +1259,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (R.MinDuration.HasValue && ElapsedSeconds < R.MinDuration.Value)
                 return false;
 
-            if (R.MaxDuration.HasValue &&
-                !(ElapsedSeconds < R.MaxDuration.Value ||
-                  (!PositiveDuration && R.MinDuration == 0m && R.MaxDuration.Value == 0m && ElapsedSeconds == 0m)))
-            {
+            if (R.MaxDuration.HasValue && ElapsedSeconds >= R.MaxDuration.Value)
                 return false;
-            }
 
             if (R.MinEnergy.HasValue && SampleEnergyWh < R.MinEnergy.Value)
                 return false;
 
-            if (R.MaxEnergy.HasValue &&
-                !(SampleEnergyWh < R.MaxEnergy.Value ||
-                  (!PositiveEnergy && R.MinEnergy == 0m && R.MaxEnergy.Value == 0m && SampleEnergyWh == 0m)))
-            {
+            if (R.MaxEnergy.HasValue && SampleEnergyWh >= R.MaxEnergy.Value)
                 return false;
-            }
 
+            // Equal limits of power or current hold at that value, unlike those of duration or energy (14.8).
             if (R.MinPower.HasValue && PowerW!.Value < R.MinPower.Value)
                 return false;
 
