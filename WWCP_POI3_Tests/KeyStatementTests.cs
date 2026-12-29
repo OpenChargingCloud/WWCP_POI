@@ -494,6 +494,80 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
 
         #endregion
 
+        #region A_trust_anchor_names_its_hosts_in_ASCII(Host, Taken)
+
+        /// <summary>
+        /// The host of a URL of a trust anchor is written in ASCII, an internationalized one in Punycode (SPECIFICATION.md,
+        /// section 8.6), in each of its forms: also the Kelvin sign, which is a "k" where the case is ignored, is refused.
+        /// Beside the host a URL may hold other characters.
+        /// </summary>
+        [TestCase("hub.example",                  true)]
+        [TestCase("xn--bcher-kva.example",        true)]
+        [TestCase("XN--Bcher-KVA.example:8443",   true)]
+        [TestCase("127.0.0.1",                    true)]
+        [TestCase("[2001:db8::1]:8443",           true)]
+        [TestCase("hub.example/bücher",           true)]
+        [TestCase("bücher.example",               false)]
+        [TestCase("BÜCHER.example:8443",          false)]
+        [TestCase("straße.example",               false)]
+        [TestCase("b%C3%BCcher.example",          false)]
+        [TestCase("%68ub.example",                false)]
+        [TestCase("\u212Aub.example",             false)]
+        [TestCase("user@\u212Aub.example",        false)]
+        [TestCase("hub\u3002example",             false)]
+        public void A_trust_anchor_names_its_hosts_in_ASCII(String Host, Boolean Taken)
+        {
+
+            var id        = new String('a', 64);
+            var url       = $"https://{Host}/RNs/rn1";
+            var good      = new RoamingNetworkTrustAnchor(RoamingNetwork_Id.Parse("rn1"), [ URL.Parse("https://mirror.example/RNs/rn1") ], [ id ]);
+
+            var json      = good.ToJSON();
+            ((JArray) json["urls"]!).Add(url);
+
+            var cbor      = new CBORMap();
+            foreach (var (key, value) in good.ToCBOR().AsMap())
+                cbor.Add(key, key.TryGetText(out var name) && name == "urls"
+                                  ? CBORValue.FromArray([ .. value.AsArray(), CBORValue.FromText(url) ])
+                                  : value);
+
+            CBORValue map = cbor;
+            var qrCode    = RoamingNetworkTrustAnchor.QRCodePrefix + map.ToByteArray(CBORWriterOptions.Canonical).ToBase45();
+
+            var refusal   = $"The host of the URL '{url}' of a trust anchor must be written in ASCII, an internationalized one in Punycode, 'xn--…'!";
+
+            void Check(Boolean Parsed, RoamingNetworkTrustAnchor? TrustAnchor, String? Error, String Form)
+            {
+                Assert.That(Parsed,  Is.EqualTo(Taken), $"{Form}: {Error}");
+                Assert.That(Error,   Is.EqualTo(Taken ? null : refusal), Form);
+                if (Taken)
+                    Assert.That(TrustAnchor!.URLs.Select(also => also.ToString()),  Does.Contain(url), Form);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Check(RoamingNetworkTrustAnchor.TryParse(json,                                                      out var anchor, out var error),  anchor, error, "JSON");
+                Check(RoamingNetworkTrustAnchor.TryParse(map,                                                       out anchor,     out error),      anchor, error, "CBOR");
+                Check(RoamingNetworkTrustAnchor.TryParse(qrCode,                                                    out anchor,     out error),      anchor, error, "QR code");
+                Check(RoamingNetworkTrustAnchor.TryParse($"{good.ToURL()}&alsoAt={Uri.EscapeDataString(url)}",      out anchor,     out error),      anchor, error, "alsoAt");
+
+                // As the preferred URL the text names the keys as well.
+                Assert.That(RoamingNetworkTrustAnchor.TryParse($"{url}?keys={id}",                                  out anchor,     out error),      Is.EqualTo(Taken), error);
+                if (!Taken)
+                    Assert.That(error,  Is.EqualTo(refusal.Replace(url, $"{url}?keys={id}")));
+
+                // What the URL type of Hermod takes.
+                if (URL.TryParse(url, out var parsed))
+                    Assert.That(() => new RoamingNetworkTrustAnchor(good.Id, [ parsed ], [ id ]),
+                                Taken ? Throws.Nothing : Throws.ArgumentException.With.Message.EqualTo(refusal));
+
+            }
+
+        }
+
+        #endregion
+
         #region A_trust_anchor_names_several_URLs()
 
         /// <summary>

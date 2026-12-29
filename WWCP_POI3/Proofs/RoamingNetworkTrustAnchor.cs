@@ -426,6 +426,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
             foreach (var further in alsoAt.Select(parameter => parameter[1]))
             {
 
+                if (!IsPlainHost(Uri.UnescapeDataString(further), out ErrorResponse))
+                    return false;
+
                 if (!URL.TryParse(Uri.UnescapeDataString(further), out var furtherURL))
                 {
                     ErrorResponse = $"A further URL of a trust anchor, '{Uri.UnescapeDataString(further)}', is no URL!";
@@ -473,11 +476,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                if ((text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                     text.StartsWith("http://",  StringComparison.OrdinalIgnoreCase)) &&
-                    URL.TryParse(text, out var url))
+                if (text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                    text.StartsWith("http://",  StringComparison.OrdinalIgnoreCase))
                 {
-                    return TryParse(url, out TrustAnchor, out ErrorResponse);
+
+                    if (!IsPlainHost(text, out ErrorResponse))
+                        return false;
+
+                    if (URL.TryParse(text, out var url))
+                        return TryParse(url, out TrustAnchor, out ErrorResponse);
+
                 }
 
                 ErrorResponse = $"A trust anchor is the text of its QR code, '{QRCodePrefix}' and the Base45 of its CBOR, or its URL!";
@@ -547,6 +555,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 foreach (var urlJSON in urlsJSON)
                 {
+
+                    if (urlJSON.Type == JTokenType.String && !IsPlainHost(urlJSON.Value<String>()!, out ErrorResponse))
+                        return false;
 
                     if (urlJSON.Type != JTokenType.String || !URL.TryParse(urlJSON.Value<String>()!, out var url))
                     {
@@ -681,6 +692,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             foreach (var urlCBOR in urlsCBOR.AsArray())
             {
+
+                if (urlCBOR.TryGetText(out var writtenURL) && !IsPlainHost(writtenURL, out ErrorResponse))
+                    return false;
 
                 if (!urlCBOR.TryGetText(out var urlText) || !URL.TryParse(urlText, out var url))
                 {
@@ -850,6 +864,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
+                if (!IsPlainHost(url.ToString(), out ErrorResponse))
+                    return false;
+
                 var segments = url.Path.ToString().TrimEnd('/').Split('/');
 
                 if (url.QueryString is not null || url.Fragment is not null ||
@@ -888,6 +905,40 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             ErrorResponse = null;
             return true;
+
+        }
+
+        #endregion
+
+        #region (private static) IsPlainHost(URL, out ErrorResponse)
+
+        /// <summary>
+        /// Whether the host of the given URL is written in ASCII and not percent-encoded, an internationalized one in
+        /// Punycode, "xn--…" (SPECIFICATION.md, section 8.6): every verifier then asks the same host, without a mapping of
+        /// its own from the texts that look like it. A text without a host is left to who reads the URL.
+        /// </summary>
+        private static Boolean IsPlainHost(String                            URL,
+                                           [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            var hostAt     = URL.IndexOf("://", StringComparison.Ordinal);
+            var authority  = hostAt < 0 ? "" : URL[(hostAt + 3)..];
+            var end        = authority.AsSpan().IndexOfAny('/', '?', '#');
+
+            if (end >= 0)
+                authority  = authority[..end];
+
+            var host       = authority[(authority.LastIndexOf('@') + 1)..];
+
+            // An IPv6 address in brackets may have a zone, "%25…".
+            if (host.All(Char.IsAscii) && (host.StartsWith('[') || !host.Contains('%')))
+            {
+                ErrorResponse = null;
+                return true;
+            }
+
+            ErrorResponse  = $"The host of the URL '{URL}' of a trust anchor must be written in ASCII, an internationalized one in Punycode, 'xn--…'!";
+            return false;
 
         }
 

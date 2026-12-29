@@ -1600,7 +1600,9 @@ Section 6 has an example.
 
   the roaming network and its `urls`, below each of which its proofs are served (`…/CSs/{CS_Id}/proof`), at least one,
   each once, all of the same roaming network, the preferred one first: a verifier tries the next when one does not
-  answer, e.g. a server down or under attack; the proofs are signed, so none of the servers is trusted; as `keys` the `@id`s
+  answer, e.g. a server down or under attack; the proofs are signed, so none of the servers is trusted. The host of each
+  MUST be written in ASCII and not percent-encoded, an internationalized one in Punycode, e.g. `xn--bcher-kva.example`
+  for `bücher.example`: a trust anchor naming another MUST be refused, so that every verifier asks the same host. Then as `keys` the `@id`s
   of the identity keys of its operator, 64 lowercase hexadecimal digits each, one entry per holder: the `@id` of its
   key, or, where it holds several, e.g. an old and a new one, the array of their `@id`s in their order; each `@id`
   once, the holders in the order of their first `@id`s. A verifier takes each entry as a holder of its own, so the
