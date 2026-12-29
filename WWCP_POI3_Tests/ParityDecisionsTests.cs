@@ -492,6 +492,12 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
         [TestCase("https://poi.localhost./poi",     false)]
         [TestCase("https://poi.local./poi",         false)]
         [TestCase("https://example./poi",           false)]
+        [TestCase("https://[::1]/poi",              false)]
+        [TestCase("https://0x7f.1/poi",             false)]
+        [TestCase("https://１２７.0.0.1/poi",         false)]
+        [TestCase("https://1.2.3.4.5/poi",          false)]
+        [TestCase("https://a.1/poi",                false)]
+        [TestCase("https://a.0x1/poi",              false)]
         public void A_local_host_with_a_dot_at_its_end_is_not_public(String URL, Boolean Expected)
         {
 
@@ -511,6 +517,128 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                 Assert.That(error,           Is.EqualTo(Expected ? null : "Publication sources require a public DNS hostname!"));
                 Assert.That(trustListError,  Is.EqualTo(Expected ? null : "Invalid curator URLs!"));
             }
+
+        }
+
+        #endregion
+
+        [TestCase("https:\\\\nap.example.de/poi")]
+        [TestCase("https:/\\nap.example.de/poi")]
+        [TestCase("https://nap.example.de/poi\\x")]
+        [TestCase("https://nap.example.de/poi#")]
+        [TestCase("https://user@nap.example.de/poi")]
+        [TestCase("https://nap..example.de/poi")]
+        [TestCase("https://%6eap.example.de/poi")]
+        [TestCase("http://nap.example.de/poi")]
+        public void What_is_no_public_URL_as_written_is_refused(String URL)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(WitnessPublicationPolicy.TryGetPublicURL(URL, out _, out var error),  Is.False);
+                Assert.That(error,  Is.EqualTo("Publication sources require public HTTPS without credentials or fragments!"));
+                Assert.That(() => new TrustListCuratorAnchor("DE-NAP", [ [ new String('a', 64) ] ], URLs: [ URL ]),  Throws.ArgumentException);
+            }
+        }
+
+        #region D56: a URL is normalized as the WHATWG URL standard serializes it
+
+        // The normalized URLs are those of URL.href, Node.js 26; "refused" where it refuses the URL.
+        [TestCase("HTTPS://METROLOGY.example.eu:443/Poi//",       "https://metrology.example.eu/Poi//")]
+        [TestCase("https://a.example",                            "https://a.example/")]
+        [TestCase("http://a.example:80?q",                        "http://a.example/?q")]
+        [TestCase("https://a.example:80/?",                       "https://a.example:80/?")]
+        [TestCase("https://a.example:08443/x#",                   "https://a.example:8443/x#")]
+        [TestCase("https://a.example/a/../b/%2e%2E/./poi",        "https://a.example/poi")]
+        [TestCase("https://a.example/a/b/.%2e",                   "https://a.example/a/")]
+        [TestCase("https://a.example/%7Epoi/%41/~/%zz/%",         "https://a.example/%7Epoi/%41/~/%zz/%")]
+        [TestCase("https://a.example/pr%c3%bcfung/prüfung",       "https://a.example/pr%c3%bcfung/pr%C3%BCfung")]
+        [TestCase("https://a.example/a b|c^d{e}`\"<'",            "https://a.example/a%20b|c%5Ed%7Be%7D%60%22%3C'")]
+        [TestCase("https://a.example/?a b|c^d{e}`\"<'",           "https://a.example/?a%20b|c^d{e}`%22%3C%27")]
+        [TestCase("https://a.example/😀",                          "https://a.example/%F0%9F%98%80")]
+        [TestCase("https://a.example/a\tb\n",                     "https://a.example/ab")]
+        [TestCase("https://u|v:p@w@a.example/",                   "https://u%7Cv:p%40w@a.example/")]
+        [TestCase("https://@a.example/",                          "https://a.example/")]
+        [TestCase("https://BÜCHER.example.eu/",                   "https://xn--bcher-kva.example.eu/")]
+        [TestCase("https://straße.example.eu/",                   "https://xn--strae-oqa.example.eu/")]
+        [TestCase("https://ｅｘａｍｐｌｅ。com/",                       "https://example.com/")]
+        [TestCase("https://a_b.example./",                        "https://a_b.example./")]
+        [TestCase("https://127.1/",                               "https://127.0.0.1/")]
+        [TestCase("https://0x7F.0.1./",                           "https://127.0.0.1/")]
+        [TestCase("https://0177.1/",                              "https://127.0.0.1/")]
+        [TestCase("https://１２７.0.0.1/",                          "https://127.0.0.1/")]
+        [TestCase("https://[2001:DB8:0:0:1:0:0:1]/",              "https://[2001:db8::1:0:0:1]/")]
+        [TestCase("https://[::ffff:1.2.3.4]:443/",                "https://[::ffff:102:304]/")]
+        [TestCase("https://1.2.3.4.5/",                           "refused")]
+        [TestCase("https://256.1.1.1/",                           "refused")]
+        [TestCase("https://a.1/",                                 "refused")]
+        [TestCase("https://a.0x1/",                               "refused")]
+        [TestCase("https://a.09./",                               "refused")]
+        [TestCase("https://a.example:65536/",                     "refused")]
+        [TestCase("https://a.example:8a/",                        "refused")]
+        [TestCase("https://℀.example/",                           "refused")]
+        [TestCase("https:///a.example/",                          "refused here")]
+        [TestCase("https:a.example/",                             "refused here")]
+        [TestCase("https:\\\\a.example/",                         "refused here")]
+        [TestCase("https:/\\a.example/",                          "refused here")]
+        [TestCase("https://a.example\\x",                         "refused here")]
+        [TestCase("https://%61.example/",                         "refused here")]
+        [TestCase("ftp://a.example/",                             "refused here")]
+        public void A_URL_is_normalized_as_WHATWG_serializes_it(String Text, String Expected)
+        {
+
+            var normalized  = WHATWGURL.TryNormalize(Text, out var url, out _);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(url ?? "refused",  Is.EqualTo(Expected.StartsWith("refused") ? "refused" : Expected));
+                Assert.That(normalized,        Is.EqualTo(url is not null));
+                if (url is not null)
+                    Assert.That(WHATWGURL.TryNormalize(url, out var again, out _) ? again : null,  Is.EqualTo(url), "normalized again");
+            }
+
+        }
+
+        // The curator anchors and their fingerprints of the vectors trustlist-accept-curator-urls-* of WWCPPOIConformanceTests.
+        [TestCase("b167dd9b5d0e0996ba4e641484e98d7d13a3a6132d795b63f818929a132462be",  "HTTPS://METROLOGY.example.eu:443/Poi//")]
+        [TestCase("77649e0ce95e461ee6ccbda4e3f4bf58d28917c7a0f5ab6cd1f6d900cfc9e348",  "https://metrology.example.eu:8443/poi")]
+        [TestCase("2aef16b40f6ebcc9dd933437819bdf4e8d1b49b6c51cc7b6ae68c16d9413be7b",  "https://metrology.example.eu")]
+        [TestCase("00f64c9a356068158b1d100aa1232f17683216014dc7d343f241b6d82874ac02",  "https://metrology.example.eu/a/../b/%2e%2e/./poi")]
+        [TestCase("d4a9189f9ef71d7b0e39706d05c5c8326aa59da27f4a39148a82af2249b39d62",  "https://metrology.example.eu/prüfung")]
+        [TestCase("fcecf25b13d9c3af19ede7f24aaf19fda4f406350982b7429923fc668ca0ec54",  "https://metrology.example.eu/%7Epoi/%41")]
+        [TestCase("70588eb9ffd27558820ed982065f5569c14a9490bce3cef83758cda38c8d1ea8",  "https://metrology.example.eu/pr%c3%bcfung")]
+        [TestCase("ea2fdb1770452879204a0f9726c91b8b1e941a243560ef0bbf15985914d59a2b",  "https://metrology.example.eu/poi|eu")]
+        [TestCase("7416b0699af99f20be2893855a9098cac487d8faf145e301a298106366c84a4e",  "https://metrology.example.eu/l'eu?of='eu")]
+        [TestCase("c4efc699cd19e382e1e9ad70f59996d813559b77e29f1bbee8c747eda2b6c29b",  "https://bücher.example.eu/poi")]
+        [TestCase("12992390c02001ef949b929d89964259e8adfc5dd86ebab987d28cd56b16c726",  "https://straße.example.eu/poi")]
+        [TestCase("6eb914c78032338a66f507098d220a9627a52462081e4a6664c0be164ed9752a",  "https://Z.example.eu/poi",  "https://a.example.eu/poi")]
+        [TestCase("4e477702db87302cdddf96f959659ac6d871b27c6ba7a6ed1b0de5d8308dec9f",  "https://metrology.example.eu/~poi",  "https://metrology.example.eu/%7Epoi")]
+        public void The_fingerprint_of_a_curator_is_of_its_normalized_URLs(String Fingerprint, params String[] URLs)
+        {
+
+            var curator = new TrustListCuratorAnchor("EU-METROLOGY",
+                                                     [ [ "499e373805fa3ff25a2f45aa0ad1161b19d3a29e73fd013c9ddb2923201e69f4" ] ],
+                                                     URLs: URLs);
+
+            Assert.That(curator.Fingerprint,  Is.EqualTo(Fingerprint));
+
+        }
+
+        [Test]
+        public void One_curator_URL_in_Punycode_and_not_is_named_twice()
+
+            => Assert.That(() => new TrustListCuratorAnchor("EU-METROLOGY", [ [ new String('a', 64) ] ], URLs: [ "https://bücher.example.eu/poi", "https://xn--bcher-kva.example.eu/poi" ]),
+                           Throws.ArgumentException);
+
+        // The network of the vector trustlist-accept-network-urls-escaped of WWCPPOIConformanceTests.
+        [Test]
+        public void The_policy_of_a_trust_anchor_names_its_URLs_as_they_are_percent_encoded()
+        {
+
+            var json = JObject.Parse("{\"@id\":\"rn-de\",\"keys\":[\"b57f66eea8cd841c85aec80c1d21ec0eeb2ea4644d96a06ffc75d269c9a44b8f\",\"e8c2d5c40490e129daeca2a3375d4076e022deeb53ef5a3dc7288450cd7d726b\"],\"minConsensus\":2,\"name\":{\"en\":\"Germany Charging Hub\"},\"urls\":[\"https://hub.example.de/%7Epoi/RNs/rn-de\"],\"@context\":\"CTX\"}");
+            json["@context"] = RoamingNetworkTrustAnchor.JSONLDContext;
+
+            Assert.That(RoamingNetworkTrustAnchor.TryParse(json, out var anchor, out var error),  Is.True, error);
+            Assert.That(TrustTransition.PolicyIdOf(anchor!),  Is.EqualTo("f772ff542b9e6c763246c7721c39137e668236b516cffe43b5bb53f97088ab0e"));
 
         }
 

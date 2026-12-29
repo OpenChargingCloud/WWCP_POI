@@ -19,7 +19,6 @@
 
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
-using System.Net;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 
@@ -73,6 +72,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         [GeneratedRegex(@"^\d+(\.\d+){3}\z")]
         private static partial Regex IPv4();
+
+        /// <summary>
+        /// A public HTTPS URL as it is written: a host of nonempty labels, or an IPv6 address, which is refused as one, a
+        /// port, a path and a query, without credentials, fragment or backslash.
+        /// </summary>
+        [GeneratedRegex(@"^https://@?(?:[a-z0-9_\u0080-\uffff-]+(?:\.[a-z0-9_\u0080-\uffff-]+)*\.?|\[[0-9a-f:.]*\])(?::[0-9]*)?(?:[/?][^#\\]*)?\z",
+                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+        private static partial Regex PublicHTTPSURL();
 
         #endregion
 
@@ -301,11 +308,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// Whether the given text is a public HTTPS URL of a publication (WWCP_POI.TS publicPublicationURL): no credentials,
-        /// no fragment, at most 2048 characters, a public DNS host name, no IP address, no localhost and no .local. Syntax
-        /// only: a caller applies its own transport policy before fetching.
+        /// no fragment, no backslash, at most 2048 characters, a public DNS host name, no IP address in any spelling, no
+        /// localhost and no .local. Syntax only: a caller applies its own transport policy before fetching.
         /// </summary>
         /// <param name="Text">The URL.</param>
-        /// <param name="URL">The URL, normalized.</param>
+        /// <param name="URL">The URL, normalized as the WHATWG URL standard serializes it (WHATWGURL).</param>
         /// <param name="ErrorResponse">An optional error response.</param>
         public static Boolean TryGetPublicURL(String                            Text,
                                               [NotNullWhen(true)]  out String?  URL,
@@ -314,28 +321,27 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             URL = null;
 
-            if (!Uri.TryCreate(Text, UriKind.Absolute, out var uri) ||
-                uri.Scheme   != Uri.UriSchemeHttps ||
-                uri.UserInfo != ""                 ||
-                uri.Fragment != ""                 ||
-                Text.Contains('#')                 ||
-                Text.Length  >  2048)
+            if (Text.Length > 2048 || !PublicHTTPSURL().IsMatch(Text))
             {
                 ErrorResponse = "Publication sources require public HTTPS without credentials or fragments!";
                 return false;
             }
 
             // "127.0.0.1." and "localhost." are the hosts without their dot at the end.
-            var host = uri.Host.ToLowerInvariant().Trim('[', ']').TrimEnd('.');
-
-            if (host == "localhost" || host.EndsWith(".localhost", StringComparison.Ordinal) || host.EndsWith(".local", StringComparison.Ordinal) ||
-                host == "::1" || host.Contains(':') || IPv4().IsMatch(host) || IPAddress.TryParse(host, out _) || !host.Contains('.'))
+            if (!WHATWGURL.TryNormalize(Text, out var url, out var normalizedHost) ||
+                normalizedHost.TrimEnd('.') is not String host                      ||
+                host == "localhost"                                                 ||
+                host.EndsWith(".localhost", StringComparison.Ordinal)               ||
+                host.EndsWith(".local",     StringComparison.Ordinal)               ||
+                host.StartsWith('[')                                                ||
+                IPv4().IsMatch(host)                                                ||
+                !host.Contains('.'))
             {
                 ErrorResponse = "Publication sources require a public DNS hostname!";
                 return false;
             }
 
-            URL            = uri.AbsoluteUri;
+            URL            = url;
             ErrorResponse  = null;
             return true;
 

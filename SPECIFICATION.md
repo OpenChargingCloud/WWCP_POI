@@ -2656,9 +2656,14 @@ or linear key-statement succession (8.6).
 { "holders": [ [ "<@id>", "…" ], … ], "minConsensus": 2, "network": "rn1", "urls": [ "https://…" ] }
 ```
 
-`holders` as arrays of key `@id`s in the order of the trust anchor, `urls` normalized as standard absolute
-URIs (lowercase scheme and host, no default port) without trailing `/` and sorted in ordinal order, so that
-equivalent endpoint spellings identify one policy.
+`holders` as arrays of key `@id`s in the order of the trust anchor, `urls` normalized without trailing `/`
+and sorted in ordinal order, so that equivalent endpoint spellings identify one policy.
+
+**Normalized URL:** a URL is normalized as the [WHATWG URL standard](https://url.spec.whatwg.org/) serializes it: scheme
+and host in lowercase, an internationalized host in Punycode (UTS #46, nontransitional), no default port, the path
+segments `.` and `..` resolved, an empty path as `/`. What is percent-encoded stays as it is written, so that `/%7Epoi`
+and `/~poi`, or `%c3` and `%C3`, are different URLs; only the characters the standard names for a path or a query are
+encoded, in UTF-8 and uppercase digits. An implementation MUST NOT use a URI library that decodes or rewrites them.
 
 **Representation:**
 
@@ -2743,10 +2748,10 @@ and selectively import** into local trust.
 - `issuerId` is a non-empty publication identifier (`1..512` trimmed printable characters without control characters);
   `holders` holds `1..32` holder entries of `1..8` distinct 64-digit lowercase hexadecimal identity-key `@id`s (no `@id`
   twice across holders); `minConsensus` (`1` when omitted) is in `1..holders.length`; `urls` (optional) holds `1..8`
-  distinct public HTTPS URLs (14.6).
+  public HTTPS URLs (14.6), distinct once normalized (13.3).
 - **Curator fingerprint** (`curatorFingerprint`): the SHA-256, as 64 lowercase hexadecimal digits, of the canonical JSON
-  of `{ "holders": [ … ], "issuerId": "…", "minConsensus": …, "urls": [ … ] }` (`urls` normalized without trailing `/`
-  and sorted in ordinal order, `[]` when absent).
+  of `{ "holders": [ … ], "issuerId": "…", "minConsensus": …, "urls": [ … ] }` (`urls` normalized as in 13.3,
+  without trailing `/` and sorted in ordinal order, `[]` when absent).
 
 **Representation:**
 
@@ -3164,11 +3169,12 @@ fetch prices from public HTTPS endpoints and sign **price publication receipts**
 
 - **Publication identifier:** a string of `1` to `512` characters, trimmed (`trim(s) == s`) and containing no
   character below `U+0020`.
-- **Public source URL:** an absolute `https` URL of at most `2,048` characters, without credentials
-  (`userinfo`) or a `#` fragment, whose lowercase host contains a `.` and is neither `localhost`,
-  `*.localhost`, `*.local`, `::1`, an IPv6 literal (`:`) nor an IPv4 literal; dots at the end of the host are
-  left out of this check, so that `127.0.0.1.` and `localhost.` are refused as well. Syntax checks do not
-  replace network-layer SSRF filtering when fetching.
+- **Public source URL:** an absolute `https` URL of at most `2,048` characters, written with `https://`,
+  without credentials (`userinfo`), a `#` fragment, a percent-encoded host or a `\`, whose normalized host
+  (13.3) contains a `.` and is neither `localhost`, `*.localhost`, `*.local`, an IPv6 literal nor an IPv4
+  address in any spelling. A host whose last label is a number, decimal or hexadecimal after `0x`, is an IPv4
+  address or none, and refused. A dot at the end of the host is left out of these checks, so that `127.0.0.1.`
+  and `localhost.` are refused as well. Syntax checks do not replace network-layer SSRF filtering when fetching.
 
 **Witness publication policy** (supplied exclusively by local verifier configuration; parsing a candidate
 grants no trust):

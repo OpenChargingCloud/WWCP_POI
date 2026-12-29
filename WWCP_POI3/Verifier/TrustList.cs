@@ -20,7 +20,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -58,9 +57,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
         [GeneratedRegex(@"^[A-Z]{3}\z")]
         internal static partial Regex ISOAlpha3();
 
-        [GeneratedRegex(@"^\d+(\.\d+){3}\z")]
-        private static partial Regex IPv4Literal();
-
         private String? fingerprint;
 
         #endregion
@@ -93,7 +89,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         public JObject?                                Name            { get; }
 
         /// <summary>
-        /// Canonical SHA-256 fingerprint of {holders, issuerId, minConsensus, urls} (SPECIFICATION.md, section 13.4).
+        /// Canonical SHA-256 fingerprint of {holders, issuerId, minConsensus, urls}, its URLs normalized as the WHATWG URL
+        /// standard serializes them (SPECIFICATION.md, section 13.4).
         /// </summary>
         public String Fingerprint
             => fingerprint ??= ComputeFingerprint();
@@ -326,7 +323,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         private String ComputeFingerprint()
         {
-            var normalizedUrls = URLs.Select(url => new Uri(url).AbsoluteUri.TrimEnd('/')).
+            var normalizedUrls = URLs.Select(WHATWGURL.ForHashing).
                                       Order(StringComparer.Ordinal);
 
             var json = new JObject(
@@ -371,32 +368,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         internal static String? NormalizePublicHTTPSURL(String? Text)
         {
-            if (Text is null || Text.Length is 0 or > 2048 || Text.Trim() != Text)
+            if (Text is null || Text.Trim() != Text)
                 return null;
 
-            if (!Uri.TryCreate(Text, UriKind.Absolute, out var uri) ||
-                uri.Scheme != Uri.UriSchemeHttps ||
-                !String.IsNullOrEmpty(uri.UserInfo) ||
-                !String.IsNullOrEmpty(uri.Fragment))
-            {
-                return null;
-            }
-
-            // "127.0.0.1." and "localhost." are the hosts without their dot at the end.
-            var host = uri.IdnHost.ToLowerInvariant().Trim('[', ']').TrimEnd('.');
-            if (host == "localhost"             ||
-                host.EndsWith(".localhost", StringComparison.Ordinal) ||
-                host.EndsWith(".local",     StringComparison.Ordinal) ||
-                host == "::1"                   ||
-                host.Contains(':')              ||
-                IPv4Literal().IsMatch(host)     ||
-                !host.Contains('.')             ||
-                IPAddress.TryParse(host, out _))
-            {
-                return null;
-            }
-
-            return uri.AbsoluteUri;
+            return WitnessPublicationPolicy.TryGetPublicURL(Text, out var url, out _)
+                       ? url
+                       : null;
         }
 
         #endregion

@@ -157,9 +157,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// The identity of the complete policy of a trust anchor (WWCP_POI.TS trustPolicyId): the SHA-256 of the canonical
-        /// JSON of {network, holders, minConsensus, urls}, its holders in their order, its URLs as absolute URIs (scheme and
-        /// host in lower case, no default port) without trailing slashes, in their ordinal order; as lowercase hex, so that
-        /// one endpoint spelled otherwise is one policy.
+        /// JSON of {network, holders, minConsensus, urls}, its holders in their order, its URLs as the WHATWG URL standard
+        /// serializes them (scheme and host in lower case, no default port, what is percent-encoded as it is written) without
+        /// trailing slashes, in their ordinal order; as lowercase hex, so that one endpoint spelled otherwise is one policy.
         /// </summary>
         /// <param name="TrustAnchor">The trust anchor.</param>
         public static String PolicyIdOf(RoamingNetworkTrustAnchor TrustAnchor)
@@ -168,7 +168,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var json = new JObject(new JProperty("network",       TrustAnchor.Id.ToString()),
                                    new JProperty("holders",       new JArray(TrustAnchor.Holders.Select(holder => new JArray(holder)))),
                                    new JProperty("minConsensus",  TrustAnchor.MinConsensus),
-                                   new JProperty("urls",          new JArray(TrustAnchor.URLs.Select(url => new Uri(url.ToString()).AbsoluteUri.TrimEnd('/')).
+                                   new JProperty("urls",          new JArray(TrustAnchor.URLs.Select(url => WHATWGURL.ForHashing(url.ToString())).
                                                                                               Order(StringComparer.Ordinal))));
 
             return Convert.ToHexStringLower(SHA256.HashData(CanonicalJSON.ToUTF8Bytes(json)));
