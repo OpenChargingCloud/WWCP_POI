@@ -46,6 +46,16 @@ jobs:
             leg: debian-13-container
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
+
+    # COSE.NET carries MetrologicalCBOR.NET as a submodule of its own, Styx and
+    # DCC.NET take the one checked out beside them. Two of them end in one
+    # output directory, and once their versions differ, the examples do not
+    # start: the one COSE was built with is not there. So COSE.NET takes the one
+    # beside it as well. The path is relative to the project files reading it,
+    # COSE.NET/COSE/COSE.csproj and Styx/Styx/Styx.csproj.
+    env:
+      MetrologicalCBORProject: ../../MetrologicalCBOR.NET/MetrologicalCBOR/MetrologicalCBOR.csproj
+
     steps:
 
       - name: Allow long paths (Windows)
@@ -103,13 +113,12 @@ jobs:
           repository: OpenChargingCloud/WWCP_Core
           path: WWCP_Core
 
-      # WWCP_CoreData references ..\..\COSE.NET\COSE\COSE.csproj, and COSE.NET
-      # carries MetrologicalCBOR.NET as a submodule of its own.
+      # WWCP_CoreData references ..\..\COSE.NET\COSE\COSE.csproj. Its submodule
+      # MetrologicalCBOR.NET is left out, see MetrologicalCBORProject above.
       - uses: actions/checkout@v7
         with:
           repository: Vanaheimr/COSE.NET
           path: COSE.NET
-          submodules: true
 
       # WWCP_POI3 reads the calibration certificate of the PTB in its XML with
       # DCC.NET: ..\..\DCC.NET\DCC\DCC.csproj, which references
