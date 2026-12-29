@@ -594,6 +594,23 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            return TryGetOperatorOf(StatusStatement, RoamingNetwork, out var chargingStationOperator, out ErrorResponse) &&
+                   StatusStatement.TryVerify(chargingStationOperator.SigningKeys, out ErrorResponse);
+
+        }
+
+        /// <summary>
+        /// The charging station operator of the given status statement in the given version, when it has the entity, spelled
+        /// as there.
+        /// </summary>
+        private static Boolean TryGetOperatorOf(RoamingNetworkStatusStatement                      StatusStatement,
+                                                RoamingNetwork                                     RoamingNetwork,
+                                                [NotNullWhen(true)]  out ChargingStationOperator?  ChargingStationOperator,
+                                                [NotNullWhen(false)] out String?                   ErrorResponse)
+        {
+
+            ChargingStationOperator = null;
+
             if (!RoamingNetwork.TryGetChargingStationOperatorById(StatusStatement.Signer, out var chargingStationOperator))
             {
                 ErrorResponse = $"The charging station operator '{StatusStatement.Signer}' of the status statement is unknown!";
@@ -618,9 +635,21 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            return StatusStatement.TryVerify(chargingStationOperator.SigningKeys, out ErrorResponse);
+            ChargingStationOperator  = chargingStationOperator;
+            ErrorResponse            = null;
+            return true;
 
         }
+
+        /// <summary>
+        /// Whether the given version has the entity and the signing key of the given status statement, whose signature was
+        /// verified when it was taken.
+        /// </summary>
+        private static Boolean IsOf(RoamingNetworkStatusStatement  StatusStatement,
+                                    RoamingNetwork                 RoamingNetwork)
+
+            => TryGetOperatorOf(StatusStatement, RoamingNetwork, out var chargingStationOperator, out _) &&
+               StatusStatement.TryGetSigningKey(chargingStationOperator.SigningKeys, out _, out _);
 
         private POIStatusStatementResult TakeStatusStatement(RoamingNetworkStatusStatement  StatusStatement,
                                                              out String?                    ErrorResponse)

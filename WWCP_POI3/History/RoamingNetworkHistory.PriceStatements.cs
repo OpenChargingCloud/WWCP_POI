@@ -632,6 +632,27 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            return TryGetOperatorOf(PriceStatement, RoamingNetwork, out var chargingStationOperator, out ErrorResponse) &&
+                   PriceStatement.TryVerify(chargingStationOperator.SigningKeys, out ErrorResponse);
+
+        }
+
+        #endregion
+
+        #region (private static) TryGetOperatorOf(PriceStatement, RoamingNetwork, out ChargingStationOperator, out ErrorResponse)
+
+        /// <summary>
+        /// The charging station operator of the given price statement in the given version, when it has the entity, spelled as
+        /// there, and every charging tariff the statement names.
+        /// </summary>
+        private static Boolean TryGetOperatorOf(RoamingNetworkPriceStatement                       PriceStatement,
+                                                RoamingNetwork                                     RoamingNetwork,
+                                                [NotNullWhen(true)]  out ChargingStationOperator?  ChargingStationOperator,
+                                                [NotNullWhen(false)] out String?                   ErrorResponse)
+        {
+
+            ChargingStationOperator = null;
+
             if (!RoamingNetwork.TryGetChargingStationOperatorById(PriceStatement.Signer, out var chargingStationOperator))
             {
                 ErrorResponse = $"The charging station operator '{PriceStatement.Signer}' of the price statement is unknown!";
@@ -665,9 +686,25 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-            return PriceStatement.TryVerify(chargingStationOperator.SigningKeys, out ErrorResponse);
+            ChargingStationOperator  = chargingStationOperator;
+            ErrorResponse            = null;
+            return true;
 
         }
+
+        #endregion
+
+        #region (private static) IsOf(PriceStatement, RoamingNetwork)
+
+        /// <summary>
+        /// Whether the given version has the entity, the charging tariffs and the signing key of the given price statement,
+        /// whose signature was verified when it was taken.
+        /// </summary>
+        private static Boolean IsOf(RoamingNetworkPriceStatement  PriceStatement,
+                                    RoamingNetwork                RoamingNetwork)
+
+            => TryGetOperatorOf(PriceStatement, RoamingNetwork, out var chargingStationOperator, out _) &&
+               PriceStatement.TryGetSigningKey(chargingStationOperator.SigningKeys, out _, out _);
 
         #endregion
 

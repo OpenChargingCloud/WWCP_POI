@@ -505,6 +505,40 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                  DateTimeOffset?                   At   = null)
         {
 
+            if (!TryGetSigningKey(SigningKeys, out var signingKey, out ErrorResponse, At))
+                return false;
+
+            if (!VerifySignature(signingKey.Key.ToPublicKey(), signingKey.Id, out var signatureError))
+            {
+                ErrorResponse = $"The signature of the price statement is invalid: {signatureError}";
+                return false;
+            }
+
+            ErrorResponse = null;
+            return true;
+
+        }
+
+        #endregion
+
+        #region (internal) TryGetSigningKey(SigningKeys, out SigningKey, out ErrorResponse, At = null)
+
+        /// <summary>
+        /// The one of the given signing keys of its operator this price statement names, when it may have signed it, as
+        /// TryVerify(SigningKeys, …) checks it; the signature is not verified.
+        /// </summary>
+        /// <param name="SigningKeys">The signing keys of the charging station operator of the entity.</param>
+        /// <param name="SigningKey">The signing key.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        /// <param name="At">When the key must be valid as well, if anything.</param>
+        internal Boolean TryGetSigningKey(IEnumerable<POIPublicKey>               SigningKeys,
+                                          [NotNullWhen(true)]  out POIPublicKey?  SigningKey,
+                                          [NotNullWhen(false)] out String?        ErrorResponse,
+                                          DateTimeOffset?                         At   = null)
+        {
+
+            SigningKey = null;
+
             if (SigningKeys.FirstOrDefault(signingKey => signingKey.Id == KeyId) is not POIPublicKey signingKey)
             {
                 ErrorResponse = $"The key '{KeyId}' of the price statement is no signing key of the charging station operator '{Signer}'!";
@@ -529,12 +563,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (!VerifySignature(signingKey.Key.ToPublicKey(), signingKey.Id, out var signatureError))
-            {
-                ErrorResponse = $"The signature of the price statement is invalid: {signatureError}";
-                return false;
-            }
-
+            SigningKey    = signingKey;
             ErrorResponse = null;
             return true;
 

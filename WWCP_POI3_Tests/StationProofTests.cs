@@ -198,7 +198,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
                     [ OpenSourceLicense.AGPL3 ],
                     SourceCodeRepository: URL.Parse("https://github.com/OpenChargingCloud/ChargyDesktopApp"));
 
-        private static ChargingTariff NewTariff(ChargingTariff_Id Id, Decimal Price)
+        internal static ChargingTariff NewTariff(ChargingTariff_Id Id, Decimal Price)
 
             => new (Id,
                     Currency.EUR,

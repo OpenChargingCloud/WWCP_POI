@@ -2254,7 +2254,8 @@ commit and no checkpoint after it.
 A server MUST NOT refuse a final checkpoint because its commit is not the head there: the server may hold
 commits the RNO did not have when it closed the epoch. Such commits stay behind in the ending epoch, where
 they can still be read, and the next epoch starts without them (11.4), also without the key statements they
-made (8.6) and the runtime status of entities only they have: their change sets name a version of the ending
+made (8.6), the runtime status of entities only they have, and the price and status statements (12) of an
+entity, a charging tariff or a signing key only they have: their change sets name a version of the ending
 epoch, so their owners make and sign them anew for the next one.
 
 ### 11.3 The start of the next one
@@ -2289,9 +2290,10 @@ commit names only the number of its epoch, not the profiles.
 
 A server applies nothing: it starts the next epoch from the version it has and checks the new genesis
 against the final checkpoint. Every server doing so makes the same genesis, and takes the commits of
-the epoch from there. The runtime status is taken along, and of the current price statements those
-signed with an algorithm of the next epoch: one of another algorithm, which the next epoch refuses
-(11.1), is not, and its entity has no current statement there. Its chain goes on all the same (12.1):
+the epoch from there. The runtime status is taken along, and of the current price and status statements
+those signed with an algorithm of the next epoch whose entity, charging tariffs and signing key, valid at
+`signedAt`, are ones of the genesis (12.2, 12.6): any other one, which the next epoch would refuse, is not,
+and its entity has no current statement there. Its chain goes on all the same (12.1):
 the next statement of the entity, signed with an algorithm of the next epoch, has the next `sequence`
 and names the last statement of the epoch before as `previous`, which no server checks across the
 epochs, as none holds it as the current one there (12.2).

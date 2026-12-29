@@ -1018,6 +1018,117 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
 
         #endregion
 
+        #region The_price_and_status_statements_needing_a_late_commit_stay_behind()
+
+        /// <summary>
+        /// A commit staying behind in the ending epoch may have added an EVSE, a charging tariff or a signing key: the price
+        /// and status statements needing one of them are not current in the next epoch, those of the other EVSEs are
+        /// (SPECIFICATION.md, sections 11.2 and 11.4). Their chains go on, and a statement beginning one anew is taken, as by
+        /// a server that never had the late commit; also after a restart.
+        /// </summary>
+        [Test]
+        public void The_price_and_status_statements_needing_a_late_commit_stay_behind()
+        {
+
+            const String  E11      = "DE*GEF*E1*1";
+            const String  E12      = "DE*GEF*E1*2";
+            const String  E21      = "DE*GEF*E2*1";
+            const String  E19      = "DE*GEF*E1*9";
+            const String  T1       = "DE*GEF*T1";
+            const String  T9       = "DE*GEF*T9";
+
+            var gefId              = ChargingStationOperator_Id.Parse("DE*GEF");
+            var lateKey            = new POIPublicKey(COSEKey.From(GEFEd25519.GeneratePublicKey()));
+            var known              = Proofs.PriceStatementTests.Signer(gefId);
+            var late               = new RoamingNetworkCommitSigner(GEFEd25519, lateKey.Id, COSEAlgorithm.Ed25519, RoamingNetworkCommitSignatureRoles.ChargingStationOperator, gefId.ToString());
+
+            static ChargingPrices Prices(Decimal Price, String TariffId)
+                => new ([ new ChargingTariffPrices(ChargingTariff_Id.Parse(TariffId),
+                                                   [ new ChargingTariffElement([ new ChargingPriceComponent(ChargingDimensionTypes.ENERGY, Price, StepSize: 1) ]) ]) ]);
+
+            var (history, _)       = Close();
+            var other              = RoamingNetworkHistory.Start(Proofs.StationProofTests.NewNetwork());
+            var rn                 = other.RoamingNetworkId;
+
+            Assert.That(history.TryGetCommitsSince(other.Head.Commit.Id, out var commits, out var commitsError),  Is.True, commitsError);
+            Assert.That(other.TryAppend(commits!, out _, out var appendError),                                      Is.True, appendError);
+
+            // The late commit: an EVSE, a charging tariff and a signing key of DE*GEF.
+            var network            = other.Head.RoamingNetwork;
+            Assert.That(network.TryGetChargingStationOperatorById(gefId, out var gef),                              Is.True);
+
+            var signingKeys        = (JArray) gef!.ToEmbeddedJSON()[POIPartyKeys.SigningKeysProperty]!;
+            var lateCommit         = other.Commit(network.CreateSignedChangeSet(
+                                                      [ RoamingNetworkChange.UpdateProperty(gef, POIPartyKeys.SigningKeysProperty, signingKeys, new JArray(signingKeys.Concat([ lateKey.ToJSON() ]))),
+                                                        RoamingNetworkChange.Add(Proofs.StationProofTests.NewTariff(ChargingTariff_Id.Parse(T9), 0.99m)),
+                                                        RoamingNetworkChange.Add(new EVSE(EVSE_Id.Parse(E19), Created: T0), ChargingStation_Id.Parse("DE*GEF*S1")) ],
+                                                      CreatedAt: T0.AddMinutes(3).AddSeconds(30)));
+
+            Assert.That(lateCommit.IsCommitted,                                                                     Is.True, lateCommit.ErrorResponse);
+
+            var prices             = new Dictionary<String, RoamingNetworkPriceStatement>();
+            var statuses           = new Dictionary<String, RoamingNetworkStatusStatement>();
+
+            foreach (var (evseId, signer, tariffId) in new[] { (E11, known, T1), (E12, late, T1), (E21, known, T9), (E19, known, T1) })
+            {
+
+                prices[evseId]     = signer.StatePrices(rn, nameof(EVSE), evseId, Prices(0.29m, tariffId), 0, null);
+                Assert.That(other.TryAddPriceStatement(prices[evseId], out var priceError),                         Is.EqualTo(POIPriceStatementResult.Taken),  $"{evseId}: {priceError}");
+
+                statuses[evseId]   = signer.StateStatus(rn, nameof(EVSE), evseId, "available", 0, null);
+                Assert.That(other.TryAddStatusStatement(statuses[evseId], out var statusError),                     Is.EqualTo(POIStatusStatementResult.Taken), $"{evseId}: {statusError}");
+
+            }
+
+            foreach (var checkpoint in history.Checkpoints)
+                Assert.That(other.TryAddCheckpoint(checkpoint, out var addError, CheckpointTests.Verify),           Is.True, addError);
+
+            var store              = new RoamingNetworkHistoryMemoryStore();
+
+            Assert.That(other.TryStartNextEpoch(out var next, out var startError, Store: store),                    Is.True, startError);
+            Assert.That(RoamingNetworkHistory.TryLoad(store, out var loaded, out var loadError),                    Is.True, loadError);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                foreach (var (name, server) in new[] { ("started", next!), ("loaded", loaded!) })
+                {
+
+                    String? PriceOf (String EVSEId)  => server.TryGetPriceStatement (nameof(EVSE), EVSEId, out var statement) ? statement.Digest : null;
+                    String? StatusOf(String EVSEId)  => server.TryGetStatusStatement(nameof(EVSE), EVSEId, out var statement) ? statement.Digest : null;
+
+                    Assert.That(PriceOf (E11),  Is.EqualTo(prices  [E11].Digest),  $"{name}: a price of the version of the final checkpoint");
+                    Assert.That(PriceOf (E12),  Is.Null,                           $"{name}: a price signed with a late key");
+                    Assert.That(PriceOf (E21),  Is.Null,                           $"{name}: a price of a late charging tariff");
+                    Assert.That(PriceOf (E19),  Is.Null,                           $"{name}: a price of a late EVSE");
+
+                    Assert.That(StatusOf(E11),  Is.EqualTo(statuses[E11].Digest),  $"{name}: a status of the version of the final checkpoint");
+                    Assert.That(StatusOf(E12),  Is.Null,                           $"{name}: a status signed with a late key");
+                    Assert.That(StatusOf(E21),  Is.EqualTo(statuses[E21].Digest),  $"{name}: a status names no charging tariff");
+                    Assert.That(StatusOf(E19),  Is.Null,                           $"{name}: a status of a late EVSE");
+
+                }
+
+                // A server never having had the late commit knows nothing of the chains, and lets its operator begin them anew.
+                var priceAnew      = known.StatePrices(rn, nameof(EVSE), E12, Prices(0.35m, T1), 0, null);
+                var statusAnew     = known.StateStatus(rn, nameof(EVSE), E12, "charging",        0, null);
+
+                Assert.That(next!.TryAddPriceStatement (priceAnew,  out var priceAnewError),   Is.EqualTo(POIPriceStatementResult. Taken), priceAnewError);
+                Assert.That(next. TryAddStatusStatement(statusAnew, out var statusAnewError),  Is.EqualTo(POIStatusStatementResult.Taken), statusAnewError);
+
+                // A server signing for the operator goes on with them.
+                loaded!.PriceStatementSigners = [ known ];
+
+                Assert.That(loaded.TryStatePrices(nameof(EVSE), E12, out var following, out var followingError),  Is.True, followingError);
+                Assert.That(following?.Sequence,        Is.EqualTo(1));
+                Assert.That(following?.Previous,        Is.EqualTo(prices[E12].Digest));
+
+            }
+
+        }
+
+        #endregion
+
         #region Only_a_snapshot_of_the_genesis_of_an_epoch_may_leave_its_epoch_out()
 
         /// <summary>

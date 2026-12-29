@@ -201,9 +201,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// Start the next epoch from the final checkpoint of this one (SPECIFICATION.md, section 11): nothing is applied, its
         /// genesis has the version of the commit of the final checkpoint, identified with the profiles of the next epoch, and
-        /// leads to the ETags of the final checkpoint; the runtime status is taken along, the current price statements signed
-        /// with an algorithm of the next epoch, and the profiles of this epoch, for the signatures of its first checkpoint.
-        /// The chains of the other price statements go on: the next statement of their entity made there follows them. Every
+        /// leads to the ETags of the final checkpoint; the runtime status is taken along, the current price and status
+        /// statements signed with an algorithm of the next epoch and not needing a commit after the final checkpoint, and the
+        /// profiles of this epoch, for the signatures of its first checkpoint.
+        /// The chains of the other statements go on: the next statement of their entity made there follows them. Every
         /// server starting it from the same final checkpoint makes the same genesis. This history stays readable.
         /// </summary>
         /// <param name="Next">The history of the next epoch.</param>
@@ -288,18 +289,23 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 nextHistory.Retention  = Retention ?? RoamingNetworkHistoryRetention.KeepEverything;
                 nextHistory.Archive    = Archive;
 
-                // The current price statements of its algorithms are taken along; the chains of the others go on all the
-                // same: a statement made there follows the last one here, which nothing taken there is checked against.
+                // The current price and status statements of its algorithms are taken along, of an entity, tariffs and a key
+                // its genesis has: one that needs a commit staying behind would be refused there, and stays behind with it.
+                // The chains of the others go on all the same: a statement made there follows the last one here, which
+                // nothing taken there is checked against.
+                var genesisNetwork = nextHistory.Head.RoamingNetwork;
+
                 lock (priceStatementLock)
                 lock (nextHistory.priceStatementLock)
                 {
 
-                    foreach (var priceStatement in priceStatements.Values)
-                        if (nextEpoch.Profiles.AllowsSignatureAlgorithm(priceStatement.Algorithm))
-                            nextHistory.priceStatements[ChainOf(priceStatement)] = priceStatement;
+                    var takenAlong = priceStatements.Values.ToLookup(priceStatement => nextEpoch.Profiles.AllowsSignatureAlgorithm(priceStatement.Algorithm) &&
+                                                                                       IsOf(priceStatement, genesisNetwork));
 
-                    foreach (var priceStatement in priceStatements.Values.Where(priceStatement => !nextEpoch.Profiles.AllowsSignatureAlgorithm(priceStatement.Algorithm)).
-                                                                   Concat(previousEpochPriceStatements.Values))
+                    foreach (var priceStatement in takenAlong[true])
+                        nextHistory.priceStatements[ChainOf(priceStatement)] = priceStatement;
+
+                    foreach (var priceStatement in takenAlong[false].Concat(previousEpochPriceStatements.Values))
                         nextHistory.TakePreviousEpochPriceStatement(priceStatement);
 
                 }
@@ -308,12 +314,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 lock (nextHistory.statusStatementLock)
                 {
 
-                    foreach (var statusStatement in statusStatements.Values)
-                        if (nextEpoch.Profiles.AllowsSignatureAlgorithm(statusStatement.Algorithm))
-                            nextHistory.statusStatements[ChainOf(statusStatement)] = statusStatement;
+                    var takenAlong = statusStatements.Values.ToLookup(statusStatement => nextEpoch.Profiles.AllowsSignatureAlgorithm(statusStatement.Algorithm) &&
+                                                                                         IsOf(statusStatement, genesisNetwork));
 
-                    foreach (var statusStatement in statusStatements.Values.Where(statusStatement => !nextEpoch.Profiles.AllowsSignatureAlgorithm(statusStatement.Algorithm)).
-                                                                     Concat(previousEpochStatusStatements.Values))
+                    foreach (var statusStatement in takenAlong[true])
+                        nextHistory.statusStatements[ChainOf(statusStatement)] = statusStatement;
+
+                    foreach (var statusStatement in takenAlong[false].Concat(previousEpochStatusStatements.Values))
                         nextHistory.TakePreviousEpochStatusStatement(statusStatement);
 
                 }
