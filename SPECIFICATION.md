@@ -3370,9 +3370,8 @@ across implementations:
     - with `elapsedSeconds = (sliceStart − sessionStart)` in exact decimal seconds, `elapsedSeconds >=
       minDuration` and `elapsedSeconds < maxDuration`;
     - `cumulativeEnergyWh >= minEnergy` and `cumulativeEnergyWh < maxEnergy`;
-    - `period.powerW >= minPower` and `period.powerW < maxPower` (except `0 <= 0` when `minPower == maxPower == 0`
-      and `powerW == 0`), and `period.currentA >= minCurrent` and `period.currentA < maxCurrent` (likewise when
-      `minCurrent == maxCurrent == 0` and `currentA == 0`).
+    - `period.powerW >= minPower` and `period.powerW < maxPower`, or, when `minPower == maxPower`,
+      `period.powerW == maxPower`; `period.currentA` against `minCurrent` and `maxCurrent` alike.
   - For each applicable dimension independently (`FLAT`; `ENERGY` when `dE > 0`; `TIME` when `mode` is
     `"charging"` or `"reservation"` and slice duration > `0`; `PARKING_TIME` when `mode == "parking"` and slice
     duration > `0`; `MIN_CURRENT` and `MAX_CURRENT` when `mode == "charging"` and `period.currentA` > `0` or
