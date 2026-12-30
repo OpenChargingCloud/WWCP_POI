@@ -316,7 +316,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             => new (new JProperty("d_us", Duration.Ticks / TimeSpan.TicksPerMicrosecond));
 
         /// <summary>
-        /// Try to read a timestamp; "never" is none.
+        /// Try to read a timestamp; "never" is none, and one no DateTimeOffset holds, e.g. after the year 9999.
         /// </summary>
         public static Boolean TryParseTimestamp(JToken?             JSON,
                                                 out DateTimeOffset  At)
@@ -324,7 +324,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             At = default;
 
-            if (JSON is JObject { } timestamp && timestamp["t_s"] is JValue { Type: JTokenType.Integer } seconds)
+            if (JSON is JObject { } timestamp && timestamp["t_s"] is JValue { Type: JTokenType.Integer } seconds &&
+                seconds.Value is not System.Numerics.BigInteger &&
+                seconds.Value<Int64>() >= DateTimeOffset.MinValue.ToUnixTimeSeconds() &&
+                seconds.Value<Int64>() <= DateTimeOffset.MaxValue.ToUnixTimeSeconds())
             {
                 At = DateTimeOffset.FromUnixTimeSeconds(seconds.Value<Int64>());
                 return true;

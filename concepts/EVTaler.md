@@ -250,7 +250,8 @@ The operator's backend makes every step with `POST /private/orders` at its insta
 - `pay_deadline`: for step 1 short, e.g. 2 minutes, as the driver stands at the charger; for a later step when the
   credit runs out, plus a grace of e.g. 60 seconds.
 - `refund_delay`: never 0, so that the refund deadline is after the latest end of the session plus the time the
-  settlement takes; `auto_refund` as long, so that the wallet picks the refund up by itself.
+  settlement takes; `auto_refund` as long, so that the wallet picks the refund up by itself. Contract terms naming as
+  `timestamp`, `pay_deadline` or `refund_deadline` a `t_s` after the year 9999, above 253402300799, are refused.
 - `extra`: `{"wwcp": …}`, the step in WWCP terms, signed by the merchant with the rest of the contract:
 
 ```json

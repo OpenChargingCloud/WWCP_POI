@@ -319,6 +319,39 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region Contract_terms_name_times_that_can_be_read(Property, Value, Refusal)
+
+        /// <summary>
+        /// A time after the year 9999 no DateTimeOffset holds, and an auto refund longer than a TimeSpan: refused, not
+        /// thrown.
+        /// </summary>
+        [TestCase("timestamp",        "{\"t_s\":253402300799}",           null)]
+        [TestCase("timestamp",        "{\"t_s\":253402300800}",           "The 'timestamp' of contract terms is a time after the year 9999!")]
+        [TestCase("pay_deadline",     "{\"t_s\":9223372036854775807}",    "The 'pay_deadline' of contract terms is a time after the year 9999!")]
+        [TestCase("refund_deadline",  "{\"t_s\":18446744073709551615}",   "The 'refund_deadline' of contract terms is a time after the year 9999!")]
+        [TestCase("refund_deadline",  "{\"t_s\":-1}",                     "The 'refund_deadline' of contract terms is a time GNU Taler writes as { \"t_s\": … }, not never!")]
+        [TestCase("refund_deadline",  "{\"t_s\":-9223372036854775809}",   "The 'refund_deadline' of contract terms is a time GNU Taler writes as { \"t_s\": … }, not never!")]
+        [TestCase("refund_deadline",  "{\"t_s\":\"never\"}",              "The 'refund_deadline' of contract terms is a time GNU Taler writes as { \"t_s\": … }, not never!")]
+        [TestCase("auto_refund",      "{\"d_us\":922337203685477580}",    null)]
+        [TestCase("auto_refund",      "{\"d_us\":922337203685477581}",    "The auto refund of contract terms is longer than a time can be!")]
+        [TestCase("auto_refund",      "{\"d_us\":18446744073709551615}",  "The auto refund of contract terms is a relative time, { \"d_us\": … }!")]
+        [TestCase("auto_refund",      "{\"d_us\":\"forever\"}",           null)]
+        public void Contract_terms_name_times_that_can_be_read(String Property, String Value, String? Refusal)
+        {
+
+            var json       = (JObject) Terms(Step(1, 0, 5), "order-1", "EUR:3.35", DateTimeOffset.FromUnixTimeSeconds(1_800_000_000)).JSON.DeepClone();
+            json[Property] = JToken.Parse(Value);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(EVTalerContractTerms.TryParse(json, out _, out var error),  Is.EqualTo(Refusal is null), error);
+                Assert.That(error,  Is.EqualTo(Refusal));
+            }
+
+        }
+
+        #endregion
+
         #region (static) Step(Number, From, To, Previous = null, Start = null, PriceStatement = null)
 
         private static EVTalerStep Step(UInt32                    Number,

@@ -19,6 +19,7 @@
 
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 
 using Newtonsoft.Json.Linq;
 
@@ -290,10 +291,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 if (autoRefundJSON is not JObject { Count: 1 } relative ||
                     relative["d_us"] is not JToken microseconds ||
-                    !(microseconds.Type == JTokenType.Integer && microseconds.Value<Int64>() >= 0 ||
+                    !(microseconds.Type == JTokenType.Integer && microseconds is JValue { Value: not BigInteger } && microseconds.Value<Int64>() >= 0 ||
                       microseconds.Type == JTokenType.String  && microseconds.Value<String>() == "forever"))
                 {
                     ErrorResponse = "The auto refund of contract terms is a relative time, { \"d_us\": … }!";
+                    return false;
+                }
+
+                if (microseconds.Type == JTokenType.Integer && microseconds.Value<Int64>() > TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMicrosecond)
+                {
+                    ErrorResponse = "The auto refund of contract terms is longer than a time can be!";
                     return false;
                 }
 
@@ -757,11 +764,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             Time = default;
 
+            // A number beyond 64 bits is a BigInteger.
             if (JSON[Name] is not JObject { Count: 1 } timestamp ||
                 timestamp["t_s"] is not JValue { Type: JTokenType.Integer } seconds ||
-                seconds.Value<Int64>() < 0)
+                (seconds.Value is BigInteger { Sign: < 0 }) ||
+                (seconds.Value is not BigInteger && seconds.Value<Int64>() < 0))
             {
                 ErrorResponse = $"The '{Name}' of contract terms is a time GNU Taler writes as {{ \"t_s\": … }}, not never!";
+                return false;
+            }
+
+            if (seconds.Value is BigInteger || seconds.Value<Int64>() > DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+            {
+                ErrorResponse = $"The '{Name}' of contract terms is a time after the year 9999!";
                 return false;
             }
 
