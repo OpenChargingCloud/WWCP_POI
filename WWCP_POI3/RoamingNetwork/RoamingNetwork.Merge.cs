@@ -486,6 +486,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                                                                                  shape => shape.Value.Children.Select(child => (child.Key, child.Type)).ToArray());
 
         /// <summary>
+        /// The embedded children of the given entity type a change set addresses on their own: their JSON key and entity type.
+        /// </summary>
+        /// <param name="Type">An entity type.</param>
+        internal static IReadOnlyList<(String Key, String Type)> ChildrenOf(String Type)
+
+            => MergeChildren.TryGetValue(Type, out var children)
+                   ? children
+                   : [];
+
+        /// <summary>
         /// The properties of the roaming network itself a change set can update or remove.
         /// </summary>
         private static readonly ImmutableHashSet<String> ChangeableNetworkProperties = [

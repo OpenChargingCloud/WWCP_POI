@@ -366,6 +366,35 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+        #region (internal static) OperatorNamedBy(EntityType, EntityId)
+
+        /// <summary>
+        /// The charging station operator the identification of infrastructure of the given type names, or null where it names
+        /// none, or the type is no infrastructure of one.
+        /// </summary>
+        /// <param name="EntityType">An entity type.</param>
+        /// <param name="EntityId">The identification of an entity of it.</param>
+        internal static ChargingStationOperator_Id? OperatorNamedBy(String  EntityType,
+                                                                    String  EntityId)
+
+            => EntityType switch {
+                   nameof(ChargingPool)             => ChargingPool_Id.           TryParse(EntityId, out var chargingPoolId)            ? chargingPoolId.           OperatorId : null,
+                   nameof(ChargingStation)          => ChargingStation_Id.        TryParse(EntityId, out var chargingStationId)         ? chargingStationId.        OperatorId : null,
+                   nameof(EVSE)                     => EVSE_Id.                   TryParse(EntityId, out var evseId)                    ? evseId.                   OperatorId : null,
+                   nameof(ChargingTariff)           => ChargingTariff_Id.         TryParse(EntityId, out var chargingTariffId)          ? chargingTariffId.         OperatorId : null,
+                   nameof(EVSETemplate)             => EVSETemplate_Id.           TryParse(EntityId, out var evseTemplateId)            ? evseTemplateId.           OperatorId : null,
+                   nameof(ChargingStationTemplate)  => ChargingStationTemplate_Id.TryParse(EntityId, out var chargingStationTemplateId) ? chargingStationTemplateId.OperatorId : null,
+                   nameof(ChargingPoolTemplate)     => ChargingPoolTemplate_Id.   TryParse(EntityId, out var chargingPoolTemplateId)    ? chargingPoolTemplateId.   OperatorId : null,
+                   nameof(ChargingTariffTemplate)   => ChargingTariffTemplate_Id. TryParse(EntityId, out var chargingTariffTemplateId)  ? chargingTariffTemplateId. OperatorId : null,
+                   nameof(EVSEGroup)                => EVSEGroup_Id.              TryParse(EntityId, out var evseGroupId)               ? evseGroupId.              OperatorId : null,
+                   nameof(ChargingStationGroup)     => ChargingStationGroup_Id.   TryParse(EntityId, out var chargingStationGroupId)    ? chargingStationGroupId.   OperatorId : null,
+                   nameof(ChargingPoolGroup)        => ChargingPoolGroup_Id.      TryParse(EntityId, out var chargingPoolGroupId)       ? chargingPoolGroupId.      OperatorId : null,
+                   nameof(ChargingTariffGroup)      => ChargingTariffGroup_Id.    TryParse(EntityId, out var chargingTariffGroupId)     ? chargingTariffGroupId.    OperatorId : null,
+                   _                                => null
+               };
+
+        #endregion
+
         #region (private static) TryApplyInfrastructureChange(Change, Index, CreatedAt, AsHeld, Operators, out CurrentValue, out HeldValue, out ErrorResponse)
 
         /// <summary>
@@ -390,22 +419,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             #region The operator, named by the identification of the entity
 
-            ChargingStationOperator_Id? operatorId = Change.EntityType switch {
-
-                nameof(ChargingPool)     => ChargingPool_Id.   TryParse(entityId, out var chargingPoolId)    ? chargingPoolId.   OperatorId : null,
-                nameof(ChargingStation)  => ChargingStation_Id.TryParse(entityId, out var chargingStationId) ? chargingStationId.OperatorId : null,
-                nameof(ChargingTariff)   => ChargingTariff_Id. TryParse(entityId, out var chargingTariffId)  ? chargingTariffId. OperatorId : null,
-                nameof(EVSEGroup)            => EVSEGroup_Id.           TryParse(entityId, out var evseGroupId)            ? evseGroupId.           OperatorId : null,
-                nameof(ChargingStationGroup) => ChargingStationGroup_Id.TryParse(entityId, out var chargingStationGroupId) ? chargingStationGroupId.OperatorId : null,
-                nameof(ChargingPoolGroup)    => ChargingPoolGroup_Id.   TryParse(entityId, out var chargingPoolGroupId)    ? chargingPoolGroupId.   OperatorId : null,
-                nameof(ChargingTariffGroup)  => ChargingTariffGroup_Id. TryParse(entityId, out var chargingTariffGroupId)  ? chargingTariffGroupId. OperatorId : null,
-                nameof(EVSETemplate)            => EVSETemplate_Id.           TryParse(entityId, out var evseTemplateId)            ? evseTemplateId.           OperatorId : null,
-                nameof(ChargingStationTemplate) => ChargingStationTemplate_Id.TryParse(entityId, out var chargingStationTemplateId) ? chargingStationTemplateId.OperatorId : null,
-                nameof(ChargingPoolTemplate)    => ChargingPoolTemplate_Id.   TryParse(entityId, out var chargingPoolTemplateId)    ? chargingPoolTemplateId.   OperatorId : null,
-                nameof(ChargingTariffTemplate)  => ChargingTariffTemplate_Id. TryParse(entityId, out var chargingTariffTemplateId)  ? chargingTariffTemplateId. OperatorId : null,
-                _                        => EVSE_Id.           TryParse(entityId, out var evseId)            ? evseId.           OperatorId : null
-
-            };
+            var operatorId = OperatorNamedBy(Change.EntityType, entityId);
 
             if (!operatorId.HasValue)
             {

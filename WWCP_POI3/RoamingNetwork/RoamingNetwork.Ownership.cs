@@ -1367,20 +1367,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (IsInfrastructure(Change.EntityType))
             {
 
-                ChargingStationOperator_Id? operatorId = Change.EntityType switch {
-                    nameof(ChargingPool)          => ChargingPool_Id.        TryParse(Change.EntityId, out var id1) ? id1.OperatorId : null,
-                    nameof(ChargingStation)       => ChargingStation_Id.     TryParse(Change.EntityId, out var id2) ? id2.OperatorId : null,
-                    nameof(ChargingTariff)        => ChargingTariff_Id.      TryParse(Change.EntityId, out var id3) ? id3.OperatorId : null,
-                    nameof(EVSETemplate)             => EVSETemplate_Id.           TryParse(Change.EntityId, out var id4)  ? id4. OperatorId : null,
-                    nameof(ChargingStationTemplate)  => ChargingStationTemplate_Id.TryParse(Change.EntityId, out var id5)  ? id5. OperatorId : null,
-                    nameof(ChargingPoolTemplate)     => ChargingPoolTemplate_Id.   TryParse(Change.EntityId, out var id6)  ? id6. OperatorId : null,
-                    nameof(ChargingTariffTemplate)   => ChargingTariffTemplate_Id. TryParse(Change.EntityId, out var id7)  ? id7. OperatorId : null,
-                    nameof(EVSEGroup)                => EVSEGroup_Id.              TryParse(Change.EntityId, out var id8)  ? id8. OperatorId : null,
-                    nameof(ChargingStationGroup)     => ChargingStationGroup_Id.   TryParse(Change.EntityId, out var id9)  ? id9. OperatorId : null,
-                    nameof(ChargingPoolGroup)        => ChargingPoolGroup_Id.      TryParse(Change.EntityId, out var id10) ? id10.OperatorId : null,
-                    nameof(ChargingTariffGroup)      => ChargingTariffGroup_Id.    TryParse(Change.EntityId, out var id11) ? id11.OperatorId : null,
-                    _                                => EVSE_Id.                   TryParse(Change.EntityId, out var id12) ? id12.OperatorId : null
-                };
+                var operatorId = OperatorNamedBy(Change.EntityType, Change.EntityId);
 
                 if (!operatorId.HasValue)
                 {

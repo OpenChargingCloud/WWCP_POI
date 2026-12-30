@@ -98,8 +98,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// replaces <c>base.roamingNetwork</c> with <c>base.prunedRoamingNetwork</c> (preserving the exact
         /// <c>effectiveTree</c> ETag in <c>base.commit.eTags</c>) when any target appears in <c>base</c>, and replaces
         /// <c>changeSet</c>/<c>signatures</c> on commits touching a target with a <c>redacted</c> stub while preserving
-        /// <c>@id</c>, <c>revision</c>, <c>eTags</c> and <c>parentIds</c> for checkpoint Merkle verification (10.4).
+        /// <c>@id</c>, <c>revision</c>, <c>eTags</c> and <c>parentIds</c> for checkpoint Merkle verification (10.4), and
+        /// each archived price or status statement of a target with its <c>digest</c> and a <c>redacted</c> marker.
         /// </summary>
+        /// <remarks>
+        /// Erasing an entity erases all below it: a commit is redacted where it touches a target or what is below one, at any
+        /// depth, in the version before the commit or in the one after it, whether its change names the parent or not. The
+        /// marker names the target.
+        /// </remarks>
         public static Boolean TryRedact(JObject                              SegmentJSON,
                                         IReadOnlyList<ArchiveRedactionTarget> Targets,
                                         DateTimeOffset                       ErasedAt,
@@ -137,8 +143,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            var targetSet = Targets.Select(t => (t.EntityType, t.EntityId)).ToHashSet();
-            var targetIdOnly = Targets.Select(t => t.EntityId).ToHashSet(StringComparer.Ordinal);
+            var targetKeys = Targets.Select(t => RoamingNetwork.MergeKey.Of(t.EntityType, t.EntityId)).ToHashSet();
+            var targetIds  = Targets.Select(t => t.EntityId).ToHashSet(StringComparer.Ordinal);
+            var places     = new ArchivePlaces(baseObj["roamingNetwork"] as JObject ?? baseObj["prunedRoamingNetwork"] as JObject);
 
             // 1. Redact base.roamingNetwork -> base.prunedRoamingNetwork if base holds full roamingNetwork touching any target
             if (baseObj["roamingNetwork"] is JObject rnJson)
@@ -170,7 +177,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                var prunedRoot = PruneTargetsFromNode(effectiveJson, rootNode, POIEffectiveTree.RoamingNetworkKind, effTreeTag.HashAlgorithm, targetSet, out var removedInBase);
+                var prunedRoot = PruneTargetsFromNode(effectiveJson, rootNode, POIEffectiveTree.RoamingNetworkKind, nameof(RoamingNetwork), effTreeTag.HashAlgorithm, targetKeys, targetIds, out var removedInBase);
                 if (removedInBase)
                 {
                     baseObj.Remove("roamingNetwork");
@@ -179,7 +186,24 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
             }
 
-            // 2. Redact commits whose changeSet touches any target
+            // What the base remembers of the last changes of what is erased goes with it.
+            if (baseObj[RoamingNetworkHistory.PropertyKeys.EffectiveLastChanges] is JArray lastChanges)
+            {
+
+                foreach (var lastChange in lastChanges.OfType<JObject>().ToArray())
+                    if (TextOf(lastChange, "entityType") is String entityType &&
+                        TextOf(lastChange, "entityId")   is String entityId   &&
+                        Targets.Any(t => places.WasAtOrBelow(entityType, entityId, t.EntityType, t.EntityId)))
+                    {
+                        lastChange.Remove();
+                    }
+
+                if (lastChanges.Count == 0)
+                    baseObj.Remove(RoamingNetworkHistory.PropertyKeys.EffectiveLastChanges);
+
+            }
+
+            // 2. Redact commits whose changeSet touches any target, or what is below one
             if (clone["commits"] is not JArray commitsArr)
             {
                 ErrorResponse = "Archive segment commits must be a JSON array!";
@@ -199,51 +223,84 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (commitObj["changeSet"] is not JObject csObj || csObj["changes"] is not JArray changesArr)
                     continue;
 
-                var matchedTargets = new List<ArchiveRedactionTarget>();
+                var matchedTargets = new HashSet<ArchiveRedactionTarget>();
 
                 foreach (var ch in changesArr.OfType<JObject>())
                 {
-                    var eType = ch["entityType"]?.Value<String>();
-                    var eId   = ch["entityId"]?.  Value<String>();
 
-                    if (eType is not null && eId is not null && targetSet.Contains((eType, eId)))
-                    {
-                        matchedTargets.Add(new ArchiveRedactionTarget(eType, eId));
-                        continue;
-                    }
+                    var changedPlaces = places.Apply(ch);
+                    var eType         = TextOf(ch, "entityType");
+                    var eId           = TextOf(ch, "entityId");
 
                     // Also inspect embedded added/removed JSON payloads for any target @id!
-                    if (ContainsAnyEntityId(ch["newValue"], targetIdOnly) || ContainsAnyEntityId(ch["oldValue"], targetIdOnly))
-                    {
-                        foreach (var t in Targets)
-                            if (ContainsEntityId(ch["newValue"], t.EntityId) || ContainsEntityId(ch["oldValue"], t.EntityId))
-                                matchedTargets.Add(t);
-                    }
+                    foreach (var t in Targets)
+                        if ((eType == t.EntityType && eId == t.EntityId)                                       ||
+                             changedPlaces.Any(place => ArchivePlaces.IsAtOrBelow(place, t.EntityType, t.EntityId)) ||
+                             ContainsEntityId(ch["newValue"], t.EntityId)                                      ||
+                             ContainsEntityId(ch["oldValue"], t.EntityId))
+                        {
+                            matchedTargets.Add(t);
+                        }
+
                 }
 
                 if (matchedTargets.Count > 0)
                 {
-                    var distinctMatched = matchedTargets.Distinct().
-                                                         OrderBy(t => t.EntityType, StringComparer.Ordinal).
-                                                         ThenBy (t => t.EntityId,   StringComparer.Ordinal).
-                                                         ToArray();
-
                     commitObj.Remove("changeSet");
                     commitObj.Remove("signatures");
-
-                    var redactedMeta = new JObject(
-                        new JProperty("erasedAt", erasedIso),
-                        new JProperty("entities", new JArray(distinctMatched.Select(t => new JObject(
-                            new JProperty("entityType", t.EntityType),
-                            new JProperty("entityId",   t.EntityId)
-                        ))))
-                    );
-
-                    if (!String.IsNullOrWhiteSpace(Reason))
-                        redactedMeta["reason"] = Reason.Trim();
-
-                    commitObj["redacted"] = redactedMeta;
+                    commitObj["redacted"] = MarkerOf(matchedTargets, erasedIso, Reason);
                 }
+            }
+
+            // 3. Erase the archived statements of any target, and of what was below one in a version of the segment
+            foreach (var kind in ArchivedStatementKind.All)
+            {
+
+                if (clone[kind.Batches] is not JToken batchesToken)
+                    continue;
+
+                if (batchesToken is not JArray batchesArr)
+                {
+                    ErrorResponse = $"{kind.Batches} must be a non-empty array when present!";
+                    return false;
+                }
+
+                foreach (var batchToken in batchesArr)
+                {
+
+                    if (!TryReadBatch(batchToken, kind, out _, out var statements, out ErrorResponse))
+                        return false;
+
+                    var erasedAny = false;
+
+                    for (var i = 0; i < statements.Count; i++)
+                    {
+
+                        if (statements[i].IsErased)
+                            continue;
+
+                        var matchedTargets = Targets.Where(t => places.WasAtOrBelow(statements[i].EntityType!, statements[i].EntityId!, t.EntityType, t.EntityId)).ToHashSet();
+
+                        if (matchedTargets.Count > 0)
+                        {
+                            erasedAny     = true;
+                            statements[i] = new ArchivedStatement(
+                                                statements[i].Digest,
+                                                new JObject(
+                                                    new JProperty("digest",    statements[i].Digest),
+                                                    new JProperty("redacted",  MarkerOf(matchedTargets, erasedIso, Reason))
+                                                )
+                                            );
+                        }
+
+                    }
+
+                    // The order of an erased statement can no longer be calculated: the batch is given in the one of the tree.
+                    if (erasedAny)
+                        batchToken[kind.Statements] = new JArray(statements.Select(statement => statement.JSON));
+
+                }
+
             }
 
             RedactedSegment = clone;
@@ -341,16 +398,29 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
             else
             {
-                var algText = baseObj["hashAlgorithm"]?.Value<String>() ?? "sha256";
-                if (!ETagHashAlgorithmExtensions.TryParse(algText, out var hashAlg) ||
-                    baseObj["prunedRoamingNetwork"] is not JObject prunedObj ||
-                    !POIEffectiveTree.TryDigest((JObject) prunedObj.DeepClone(), POIEffectiveTree.RoamingNetworkKind, hashAlg, out var digest, out ErrorResponse))
+                // Left out, the one of the first effective tree of the commit (10.6); null is not left out.
+                ETagHashAlgorithm? hashAlg = baseObj.TryGetValue("hashAlgorithm", out var algToken)
+                                                 ? algToken.Type == JTokenType.String && ETagHashAlgorithmExtensions.TryParse(algToken.Value<String>()!, out var givenAlg)
+                                                       ? givenAlg
+                                                       : null
+                                                 : baseCommit.ETags.Where (e => e.Format == ETagFormat.EffectiveTree).
+                                                                    Select(e => (ETagHashAlgorithm?) e.HashAlgorithm).
+                                                                    FirstOrDefault();
+
+                if (hashAlg is null)
+                {
+                    ErrorResponse = "Redacted archive segment base requires a valid 'hashAlgorithm'!";
+                    return false;
+                }
+
+                if (baseObj["prunedRoamingNetwork"] is not JObject prunedObj ||
+                    !POIEffectiveTree.TryDigest((JObject) prunedObj.DeepClone(), POIEffectiveTree.RoamingNetworkKind, hashAlg.Value, out var digest, out ErrorResponse))
                 {
                     ErrorResponse ??= "Invalid prunedRoamingNetwork in archive segment base!";
                     return false;
                 }
 
-                var computedTag = new ETag(ETagFormat.EffectiveTree, hashAlg, digest);
+                var computedTag = new ETag(ETagFormat.EffectiveTree, hashAlg.Value, digest);
                 if (!baseCommit.ETags.Any(t => t.Equals(computedTag)))
                 {
                     ErrorResponse = "Redacted base prunedRoamingNetwork does not reconstruct base commit effectiveTree ETag!";
@@ -384,7 +454,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 var expectedId = info.CommitIds[i].ToString();
 
                 if (Authenticated &&
-                    (cObj["epoch"] is JValue { Type: JTokenType.Integer } epochValue ? epochValue.Value<Int64>() : 1) != baseCommit.Epoch)
+                    (cObj.TryGetValue("epoch", out var epochToken) ? IntegerOf(epochToken) : 1) != baseCommit.Epoch)
                 {
                     ErrorResponse = "Archive commits must belong to the same epoch!";
                     return false;
@@ -400,14 +470,21 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                     if (!HistoricalMeterEvidence.Only(cObj, "A redacted archive commit", out ErrorResponse,
                                                       "@context", "@id", "roamingNetworkId", "revision", "epoch", "eTags", "parentIds", "redacted") ||
-                        !ValidateRedactedMeta(redObj, out ErrorResponse))
+                        !ValidateRedactedMeta(redObj, "A commit redaction marker", out ErrorResponse))
                     {
                         return false;
                     }
 
-                    var cid = cObj["@id"]?.Value<String>();
+                    if (cObj["@context"] is JToken commitContext &&
+                       (commitContext.Type != JTokenType.String || commitContext.Value<String>() != RoamingNetworkCommit.JSONLDContext))
+                    {
+                        ErrorResponse = "Invalid @context on redacted archived commit!";
+                        return false;
+                    }
+
+                    var cid = TextOf(cObj, "@id");
                     if (cid != expectedId ||
-                        cObj["revision"] is not JValue { Type: JTokenType.Integer } revVal || revVal.Value<Int64>() < 1 ||
+                        IntegerOf(cObj["revision"]) is not Decimal revision || revision < 1 ||
                         cObj["eTags"] is not JArray etagsArr ||
                         !TryParseETagList(etagsArr, out var parsedETags, out ErrorResponse))
                     {
@@ -421,23 +498,29 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         return false;
                     }
 
-                    if ((UInt64) revVal.Value<Int64>() != prevRevision + 1)
+                    if (revision != (Decimal) prevRevision + 1)
                     {
                         ErrorResponse = $"Redacted commit '{cid}' revision mismatch!";
                         return false;
                     }
 
+                    if (cObj["parentIds"] is JArray givenParentIds && givenParentIds.Any(parentId => parentId.Type != JTokenType.String))
+                    {
+                        ErrorResponse = $"The parentIds of redacted commit '{cid}' must be texts!";
+                        return false;
+                    }
+
                     if (cObj["parentIds"] is not JArray parentIdsArr ||
-                        !parentIdsArr.Any(parentId => parentId.Type == JTokenType.String && parentId.Value<String>() == prevCommitId))
+                        !parentIdsArr.Any(parentId => parentId.Value<String>() == prevCommitId))
                     {
                         ErrorResponse = $"Redacted commit '{cid}' parentIds do not reference previous commit!";
                         return false;
                     }
 
                     redactedCommitIds.Add(cid);
-                    commitLeavesById[cid] = (cid, parsedETags, (UInt64) revVal.Value<Int64>());
+                    commitLeavesById[cid] = (cid, parsedETags, (UInt64) revision);
                     prevCommitId = cid;
-                    prevRevision = (UInt64) revVal.Value<Int64>();
+                    prevRevision = (UInt64) revision;
                 }
                 else
                 {
@@ -478,6 +561,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             // Redacted commits require checkpoint Merkle verification so their {commitId, eTags, revision} cannot be forged!
             var checkpointsList = Checkpoints ?? [];
+
+            // A checkpoint given twice is a mistake of whoever collected them: refused, as beside a trusted archive.
+            if (checkpointsList.GroupBy(c => c.Id).FirstOrDefault(given => given.Count() > 1) is IGrouping<RoamingNetworkCheckpoint_Id, RoamingNetworkCheckpoint> twice)
+            {
+                ErrorResponse = $"The checkpoint '{twice.Key}' is given more than once!";
+                return false;
+            }
+
             var verifiedCpIds   = ImmutableArray.CreateBuilder<String>();
             var provenCommits   = new HashSet<String>(StringComparer.Ordinal);
 
@@ -580,95 +671,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             var cpMap = checkpointsList.ToDictionary(c => c.Id.ToString(), StringComparer.Ordinal);
 
-            var missingPrice  = new List<String>();
-            var missingStatus = new List<String>();
-
-            // Verify optional checkpointPriceStatements
-            var priceCpCount = 0;
-            if (SegmentJSON["checkpointPriceStatements"] is JToken cpsToken)
+            // Verify optional checkpointPriceStatements and checkpointStatusStatements
+            if (!TryCheckBatches(SegmentJSON, ArchivedStatementKind.Price,  cpMap, out var priceCpCount,  out var missingPrice,  out ErrorResponse) ||
+                !TryCheckBatches(SegmentJSON, ArchivedStatementKind.Status, cpMap, out var statusCpCount, out var missingStatus, out ErrorResponse))
             {
-                if (cpsToken is not JArray cpsArr || cpsArr.Count == 0)
-                {
-                    ErrorResponse = "checkpointPriceStatements must be a non-empty array when present!";
-                    return false;
-                }
-
-                foreach (var entry in cpsArr.OfType<JObject>())
-                {
-                    var cpId = entry["checkpointId"]?.Value<String>() ?? "";
-                    if (entry["priceStatements"] is not JArray psArr || psArr.Count == 0)
-                    {
-                        ErrorResponse = $"Invalid priceStatements entry for checkpoint '{cpId}'!";
-                        return false;
-                    }
-
-                    var parsedPs = new List<RoamingNetworkPriceStatement>(psArr.Count);
-                    foreach (var item in psArr.OfType<JObject>())
-                    {
-                        if (!RoamingNetworkPriceStatement.TryParse(item, out var ps, out ErrorResponse))
-                            return false;
-                        parsedPs.Add(ps);
-                    }
-
-                    if (cpMap.TryGetValue(cpId, out var cp))
-                    {
-                        var ordered = RoamingNetworkPriceStatement.InOrder(parsedPs);
-                        if ((UInt64) ordered.Count != cp.PriceStatementsSize ||
-                            RoamingNetworkPriceStatement.RootOf(ordered, cp.IdentificationHash) != cp.PriceStatementsRoot)
-                        {
-                            ErrorResponse = $"Archived priceStatements root mismatch for checkpoint '{cpId}'!";
-                            return false;
-                        }
-                    }
-                    else
-                        missingPrice.Add(cpId);
-
-                    priceCpCount++;
-                }
-            }
-
-            // Verify optional checkpointStatusStatements
-            var statusCpCount = 0;
-            if (SegmentJSON["checkpointStatusStatements"] is JToken cssToken)
-            {
-                if (cssToken is not JArray cssArr || cssArr.Count == 0)
-                {
-                    ErrorResponse = "checkpointStatusStatements must be a non-empty array when present!";
-                    return false;
-                }
-
-                foreach (var entry in cssArr.OfType<JObject>())
-                {
-                    var cpId = entry["checkpointId"]?.Value<String>() ?? "";
-                    if (entry["statusStatements"] is not JArray ssArr || ssArr.Count == 0)
-                    {
-                        ErrorResponse = $"Invalid statusStatements entry for checkpoint '{cpId}'!";
-                        return false;
-                    }
-
-                    var parsedSs = new List<RoamingNetworkStatusStatement>(ssArr.Count);
-                    foreach (var item in ssArr.OfType<JObject>())
-                    {
-                        if (!RoamingNetworkStatusStatement.TryParse(item, out var ss, out ErrorResponse))
-                            return false;
-                        parsedSs.Add(ss);
-                    }
-
-                    if (cpMap.TryGetValue(cpId, out var cp))
-                    {
-                        var ordered = RoamingNetworkStatusStatement.InOrder(parsedSs);
-                        if ((UInt64) ordered.Count != cp.StatusStatementsSize ||
-                            RoamingNetworkStatusStatement.RootOf(ordered, cp.IdentificationHash) != cp.StatusStatementsRoot)
-                        {
-                            ErrorResponse = $"Archived statusStatements root mismatch for checkpoint '{cpId}'!";
-                            return false;
-                        }
-                    }
-                    else
-                        missingStatus.Add(cpId);
-
-                    statusCpCount++;
-                }
+                return false;
             }
 
             Verified = new VerifiedArchiveSegment(
@@ -708,24 +715,339 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #region Private Helpers
 
-        private static readonly Dictionary<String, String> ChildArrayToEntityType = new (StringComparer.Ordinal) {
-            [RoamingNetwork.PropertyKeys.ChargingStationOperators]     = nameof(ChargingStationOperator),
-            [ChargingStationOperator.PropertyKeys.ChargingPools]       = nameof(ChargingPool),
-            [ChargingPool.PropertyKeys.ChargingStations]               = nameof(ChargingStation),
-            [ChargingStation.PropertyKeys.EVSEs]                       = nameof(EVSE),
-            [RoamingNetwork.PropertyKeys.EMobilityProviders]           = nameof(EMobilityProvider),
-            [RoamingNetwork.PropertyKeys.GridOperators]                = nameof(GridOperator),
-            [RoamingNetwork.PropertyKeys.ParkingOperators]             = nameof(ParkingOperator),
-            [ParkingOperator.PropertyKeys.ParkingSpaces]               = nameof(ParkingSpace),
-            [ChargingStationOperator.PropertyKeys.ParkingSpaces]       = nameof(ParkingSpace),
-            [GridOperator.PropertyKeys.GridConnectionPoints]           = nameof(GridConnectionPoint),
-        };
+        #region (class) ArchivedStatementKind
+
+        /// <summary>
+        /// The price or the status statements of an archive segment: how it names them, and how a checkpoint proves them.
+        /// </summary>
+        private sealed record ArchivedStatementKind(String                                   Batches,
+                                                    String                                   Statements,
+                                                    String                                   Description,
+                                                    ArchivedStatementKind.TryParseStatement  TryParse,
+                                                    Func<RoamingNetworkCheckpoint, UInt64>   SizeOf,
+                                                    Func<RoamingNetworkCheckpoint, String?>  RootOf)
+        {
+
+            internal delegate Boolean TryParseStatement(JObject                           JSON,
+                                                        out ArchivedStatement             Statement,
+                                                        [NotNullWhen(false)] out String?  ErrorResponse);
+
+            internal static readonly ArchivedStatementKind Price   = new (RoamingNetworkArchiveSegment.PropertyKeys.CheckpointPriceStatements,
+                                                                          "priceStatements",
+                                                                          "price statement",
+                                                                          TryParsePriceStatement,
+                                                                          checkpoint => checkpoint.PriceStatementsSize,
+                                                                          checkpoint => checkpoint.PriceStatementsRoot);
+
+            internal static readonly ArchivedStatementKind Status  = new (RoamingNetworkArchiveSegment.PropertyKeys.CheckpointStatusStatements,
+                                                                          "statusStatements",
+                                                                          "status statement",
+                                                                          TryParseStatusStatement,
+                                                                          checkpoint => checkpoint.StatusStatementsSize,
+                                                                          checkpoint => checkpoint.StatusStatementsRoot);
+
+            internal static readonly ArchivedStatementKind[] All   = [ Price, Status ];
+
+            private static Boolean TryParsePriceStatement(JObject                           JSON,
+                                                          out ArchivedStatement             Statement,
+                                                          [NotNullWhen(false)] out String?  ErrorResponse)
+            {
+
+                var parsed = RoamingNetworkPriceStatement.TryParse(JSON, out var statement, out ErrorResponse);
+
+                Statement = parsed
+                                ? new ArchivedStatement(statement!.Digest, JSON, statement.EntityType, statement.EntityId, statement.Sequence)
+                                : default;
+
+                return parsed;
+
+            }
+
+            private static Boolean TryParseStatusStatement(JObject                           JSON,
+                                                           out ArchivedStatement             Statement,
+                                                           [NotNullWhen(false)] out String?  ErrorResponse)
+            {
+
+                var parsed = RoamingNetworkStatusStatement.TryParse(JSON, out var statement, out ErrorResponse);
+
+                Statement = parsed
+                                ? new ArchivedStatement(statement!.Digest, JSON, statement.EntityType, statement.EntityId, statement.Sequence)
+                                : default;
+
+                return parsed;
+
+            }
+
+        }
+
+        /// <summary>
+        /// A statement of a batch, or what is left of an erased one: its digest.
+        /// </summary>
+        private readonly record struct ArchivedStatement(String   Digest,
+                                                         JObject  JSON,
+                                                         String?  EntityType   = null,
+                                                         String?  EntityId     = null,
+                                                         UInt64   Sequence     = 0)
+        {
+
+            internal Boolean IsErased
+                => EntityType is null;
+
+            /// <summary>
+            /// The order of the leaves of a checkpoint (12.3, 12.6).
+            /// </summary>
+            internal static Int32 Compare(ArchivedStatement  Left,
+                                          ArchivedStatement  Right)
+            {
+
+                var order = String.CompareOrdinal(Left.EntityType, Right.EntityType);
+
+                if (order == 0)
+                    order = String.CompareOrdinal(Left.EntityId, Right.EntityId);
+
+                if (order == 0)
+                    order = Left.Sequence.CompareTo(Right.Sequence);
+
+                return order != 0
+                           ? order
+                           : String.CompareOrdinal(Left.Digest, Right.Digest);
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private static) TryReadBatch   (Entry, Kind, out CheckpointId, out Statements, out ErrorResponse)
+
+        /// <summary>
+        /// Read the statements a checkpoint proves, in the order of its tree. That of an erased one can not be calculated: a
+        /// batch holding one is given in this order, which the others are checked for, and names each statement once.
+        /// </summary>
+        private static Boolean TryReadBatch(JToken                            Entry,
+                                            ArchivedStatementKind             Kind,
+                                            out String                        CheckpointId,
+                                            out List<ArchivedStatement>       Statements,
+                                            [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            CheckpointId  = "";
+            Statements    = [];
+
+            if (Entry is not JObject entry)
+            {
+                ErrorResponse = $"An archived {Kind.Statements} entry must be a JSON object!";
+                return false;
+            }
+
+            if (TextOf(entry, "checkpointId") is not String checkpointId)
+            {
+                ErrorResponse = "The property 'checkpointId' must be a text!";
+                return false;
+            }
+
+            CheckpointId = checkpointId;
+
+            if (entry[Kind.Statements] is not JArray statementsArr || statementsArr.Count == 0)
+            {
+                ErrorResponse = $"Invalid {Kind.Statements} entry for checkpoint '{checkpointId}'!";
+                return false;
+            }
+
+            foreach (var item in statementsArr)
+            {
+
+                if (item is not JObject json)
+                {
+                    ErrorResponse = $"An archived {Kind.Description} must be a JSON object!";
+                    return false;
+                }
+
+                if (json.TryGetValue("redacted", out var redacted))
+                {
+
+                    if (!HistoricalMeterEvidence.Only(json, $"An erased {Kind.Description}", out ErrorResponse, "digest", "redacted"))
+                        return false;
+
+                    if (TextOf(json, "digest") is not String digest || digest.Length != 64 || !digest.All(Char.IsAsciiHexDigitLower))
+                    {
+                        ErrorResponse = $"The digest of an erased {Kind.Description} must be 64 lowercase hexadecimal digits!";
+                        return false;
+                    }
+
+                    if (redacted is not JObject marker)
+                    {
+                        ErrorResponse = $"The redaction marker of an erased {Kind.Description} must be a JSON object!";
+                        return false;
+                    }
+
+                    if (!ValidateRedactedMeta(marker, "A statement redaction marker", out ErrorResponse))
+                        return false;
+
+                    Statements.Add(new ArchivedStatement(digest, json));
+
+                }
+
+                else if (Kind.TryParse(json, out var statement, out ErrorResponse))
+                    Statements.Add(statement);
+
+                else
+                    return false;
+
+            }
+
+            if (!Statements.Any(statement => statement.IsErased))
+            {
+
+                Statements     = [ .. Statements.DistinctBy(statement => statement.Digest).
+                                                 Order     (Comparer<ArchivedStatement>.Create(ArchivedStatement.Compare)) ];
+
+                ErrorResponse  = null;
+                return true;
+
+            }
+
+            if (Statements.DistinctBy(statement => statement.Digest).Count() != Statements.Count)
+            {
+                ErrorResponse = $"The archived {Kind.Statements} for checkpoint '{checkpointId}' name a statement twice!";
+                return false;
+            }
+
+            var others = Statements.Where(statement => !statement.IsErased).ToArray();
+
+            for (var i = 1; i < others.Length; i++)
+                if (ArchivedStatement.Compare(others[i - 1], others[i]) > 0)
+                {
+                    ErrorResponse = $"The archived {Kind.Statements} for checkpoint '{checkpointId}' are not in the order of its tree!";
+                    return false;
+                }
+
+            ErrorResponse = null;
+            return true;
+
+        }
+
+        #endregion
+
+        #region (private static) TryCheckBatches(SegmentJSON, Kind, Checkpoints, out Count, out Missing, out ErrorResponse)
+
+        /// <summary>
+        /// Check the archived statements of the given kind, each batch against the root of its checkpoint, where it is given.
+        /// </summary>
+        private static Boolean TryCheckBatches(JObject                                       SegmentJSON,
+                                               ArchivedStatementKind                         Kind,
+                                               Dictionary<String, RoamingNetworkCheckpoint>  Checkpoints,
+                                               out Int32                                     Count,
+                                               out List<String>                              Missing,
+                                               [NotNullWhen(false)] out String?              ErrorResponse)
+        {
+
+            Count          = 0;
+            Missing        = [];
+            ErrorResponse  = null;
+
+            if (SegmentJSON[Kind.Batches] is not JToken batchesToken)
+                return true;
+
+            if (batchesToken is not JArray batchesArr || batchesArr.Count == 0)
+            {
+                ErrorResponse = $"{Kind.Batches} must be a non-empty array when present!";
+                return false;
+            }
+
+            foreach (var entry in batchesArr)
+            {
+
+                if (!TryReadBatch(entry, Kind, out var checkpointId, out var statements, out ErrorResponse))
+                    return false;
+
+                if (Checkpoints.TryGetValue(checkpointId, out var checkpoint))
+                {
+
+                    var root = Convert.ToHexStringLower(
+                                   POIMerkleTree.RootOfLeafHashes(
+                                       checkpoint.IdentificationHash,
+                                       [ .. statements.Select(statement => POIMerkleTree.LeafHash(checkpoint.IdentificationHash, Convert.FromHexString(statement.Digest))) ]
+                                   )
+                               );
+
+                    if ((UInt64) statements.Count != Kind.SizeOf(checkpoint) || root != Kind.RootOf(checkpoint))
+                    {
+                        ErrorResponse = $"Archived {Kind.Statements} root mismatch for checkpoint '{checkpointId}'!";
+                        return false;
+                    }
+
+                }
+
+                // Nothing but the root of the checkpoint tells the digest of an erased statement from an invented one.
+                else if (statements.Any(statement => statement.IsErased))
+                {
+                    ErrorResponse = $"Every erased {Kind.Description} in an archive segment must be proven by the root of its checkpoint!";
+                    return false;
+                }
+
+                else
+                    Missing.Add(checkpointId);
+
+                Count++;
+
+            }
+
+            return true;
+
+        }
+
+        #endregion
+
+        #region (private static) MarkerOf(Targets, ErasedAt, Reason) / TextOf(JSON, Property) / IntegerOf(JSON)
+
+        /// <summary>
+        /// The marker of what is erased: when, for which of the targets, and why.
+        /// </summary>
+        private static JObject MarkerOf(IEnumerable<ArchiveRedactionTarget>  Targets,
+                                        String                               ErasedAt,
+                                        String?                              Reason)
+        {
+
+            var marker = new JObject(
+                             new JProperty("erasedAt", ErasedAt),
+                             new JProperty("entities", new JArray(Targets.OrderBy(t => t.EntityType, StringComparer.Ordinal).
+                                                                          ThenBy (t => t.EntityId,   StringComparer.Ordinal).
+                                                                          Select (t => new JObject(
+                                                                                           new JProperty("entityType", t.EntityType),
+                                                                                           new JProperty("entityId",   t.EntityId)
+                                                                                       ))))
+                         );
+
+            if (!String.IsNullOrWhiteSpace(Reason))
+                marker["reason"] = Reason.Trim();
+
+            return marker;
+
+        }
+
+        private static String? TextOf(JObject  JSON,
+                                      String   Property)
+
+            => JSON[Property] is JValue { Type: JTokenType.String } text
+                   ? text.Value<String>()
+                   : null;
+
+        private static Decimal? IntegerOf(JToken? JSON)
+
+            => JSON is JValue { Type: JTokenType.Integer } integer
+                   ? POIEffectiveTree.IntegerOf(integer)
+                   : null;
+
+        #endregion
 
         private static JObject PruneTargetsFromNode(JObject                                FullEntity,
                                                     POITreeNode                            Node,
                                                     String                                 CurrentKind,
+                                                    String                                 EntityType,
                                                     ETagHashAlgorithm                      HashAlgorithm,
-                                                    HashSet<(String Type, String Id)>      TargetSet,
+                                                    HashSet<RoamingNetwork.MergeKey>       TargetKeys,
+                                                    HashSet<String>                        TargetIds,
                                                     out Boolean                            AnyRemoved)
         {
             AnyRemoved = false;
@@ -737,7 +1059,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     continue;
 
                 var treeArray   = Node.Arrays[childArray];
-                var entityType  = ChildArrayToEntityType.GetValueOrDefault(childArray, childArray);
+                var childType   = RoamingNetwork.ChildrenOf(EntityType).First(child => child.Key == childArray).Type;
                 var keptLeaves  = new List<(Int32 Index, JObject Entity)>(fullArr.Count);
                 var arrayChanged = false;
 
@@ -746,7 +1068,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     var childObj = (JObject) fullArr[idx];
                     var childId  = childObj["@id"]?.Value<String>() ?? "";
 
-                    if (TargetSet.Contains((entityType, childId)) || TargetSet.Any(t => t.Id == childId))
+                    if (TargetIds.Contains(childId) || TargetKeys.Contains(RoamingNetwork.MergeKey.Of(childType, childId)))
                     {
                         arrayChanged = true;
                         AnyRemoved   = true;
@@ -755,7 +1077,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                     if (treeArray.Children is not null && idx < treeArray.Children.Count)
                     {
-                        var subPruned = PruneTargetsFromNode(childObj, treeArray.Children[idx], childArray, HashAlgorithm, TargetSet, out var subRemoved);
+                        var subPruned = PruneTargetsFromNode(childObj, treeArray.Children[idx], childArray, childType, HashAlgorithm, TargetKeys, TargetIds, out var subRemoved);
                         if (subRemoved)
                         {
                             arrayChanged = true;
@@ -802,25 +1124,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
             return result;
         }
 
-        private static Boolean ContainsAnyEntityId(JToken? Token, HashSet<String> TargetIds)
-        {
-            if (Token is JObject obj)
-            {
-                if (obj["@id"]?.Type == JTokenType.String && TargetIds.Contains(obj["@id"]!.Value<String>()!))
-                    return true;
-                foreach (var prop in obj.Properties())
-                    if (ContainsAnyEntityId(prop.Value, TargetIds))
-                        return true;
-            }
-            else if (Token is JArray arr)
-            {
-                foreach (var item in arr)
-                    if (ContainsAnyEntityId(item, TargetIds))
-                        return true;
-            }
-            return false;
-        }
-
         private static Boolean ContainsEntityId(JToken? Token, String TargetId)
         {
             if (Token is JObject obj)
@@ -841,9 +1144,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
         }
 
         private static Boolean ValidateRedactedMeta(JObject                          RedObj,
+                                                    String                           What,
                                                     [NotNullWhen(false)] out String? ErrorResponse)
         {
-            if (!HistoricalMeterEvidence.Only(RedObj, "A commit redaction marker", out ErrorResponse,
+            if (!HistoricalMeterEvidence.Only(RedObj, What, out ErrorResponse,
                                               "erasedAt", "entities", "reason"))
             {
                 return false;
@@ -867,12 +1171,27 @@ namespace cloud.charging.open.protocols.WWCP.POI
             foreach (var ent in entArr)
             {
                 if (ent is not JObject entObj ||
-                    !HistoricalMeterEvidence.Only(entObj, "A redacted entity reference", out ErrorResponse, "entityType", "entityId") ||
-                    String.IsNullOrWhiteSpace(entObj["entityType"]?.Value<String>()) ||
-                    String.IsNullOrWhiteSpace(entObj["entityId"]?.Value<String>()))
+                    !HistoricalMeterEvidence.Only(entObj, "A redacted entity reference", out ErrorResponse, "entityType", "entityId"))
                 {
                     ErrorResponse ??= "Invalid redacted entity reference!";
                     return false;
+                }
+
+                foreach (var property in new[] { "entityType", "entityId" })
+                {
+
+                    if (entObj[property] is JToken given && given.Type != JTokenType.String)
+                    {
+                        ErrorResponse = $"The property '{property}' must be a text!";
+                        return false;
+                    }
+
+                    if (String.IsNullOrWhiteSpace(TextOf(entObj, property)))
+                    {
+                        ErrorResponse = "Invalid redacted entity reference!";
+                        return false;
+                    }
+
                 }
             }
 

@@ -380,6 +380,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            if (Proof.RoamingNetwork[RoamingNetwork.BasePropertyKeys.Id] is JToken { Type: not JTokenType.String })
+            {
+                ErrorResponse = $"Absence proof roamingNetwork '@id' does not match '{ExpectedRoamingNetworkId}'!";
+                return false;
+            }
+
             var givenRnId = Proof.RoamingNetwork[RoamingNetwork.BasePropertyKeys.Id]?.Value<String>();
             if (givenRnId != ExpectedRoamingNetworkId)
             {
@@ -470,6 +476,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                             ErrorResponse = $"Unknown child array '{nextStep?.ChildArray}' at path depth {rem}!";
                             return false;
                         }
+
+                        if (nextStep.Id.Trim() != nextStep.Id)
+                        {
+                            ErrorResponse = "Invalid absence proof path step!";
+                            return false;
+                        }
+
                         walkKind = nextStep.ChildArray;
                     }
 

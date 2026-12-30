@@ -352,7 +352,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region (internal static) TryGetIdentifier(JSON, Property, out Identifier, out ErrorResponse)
 
         /// <summary>
-        /// An identifier of a publication: a text of 1 to 512 characters, without spaces at its edges or control characters.
+        /// An identifier of a publication: a text of 1 to 512 characters, without white space at its edges or control characters.
         /// </summary>
         internal static Boolean TryGetIdentifier(JObject                           JSON,
                                                  String                            Property,
@@ -362,7 +362,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             Identifier = JSON[Property]?.Type == JTokenType.String ? JSON[Property]!.Value<String>()! : "";
 
-            if (Identifier.Length is 0 or > 512 || Identifier.Trim() != Identifier || Identifier.Any(character => character < ' '))
+            if (!TrustListCuratorAnchor.IsValidPublicationId(Identifier, 512))
             {
                 ErrorResponse = "Invalid publication identity!";
                 return false;

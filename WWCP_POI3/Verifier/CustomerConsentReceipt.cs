@@ -577,7 +577,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             var text = JSON[Property]!.Value<String>()!;
 
-            if (text.Length is 0 or > 512 || text.Trim() != text || text.Any(c => c < 32))
+            if (!TrustListCuratorAnchor.IsValidPublicationId(text, 512))
             {
                 ErrorResponse = InvalidMessage;
                 return false;

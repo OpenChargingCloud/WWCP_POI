@@ -233,7 +233,25 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 }
 
-                Info = new RoamingNetworkArchiveSegmentInfo(number.Value<UInt32>(),
+                if (POIEffectiveTree.IntegerOf(number) is not Decimal segmentNumber || segmentNumber < 1 || segmentNumber > UInt32.MaxValue)
+                {
+                    ErrorResponse = "The number of an archive segment must be a whole number, beginning with 1!";
+                    return false;
+                }
+
+                if (JSON[PropertyKeys.Size] is not JValue { Type: JTokenType.Integer } size || POIEffectiveTree.IntegerOf(size) != commitIds.Count)
+                {
+                    ErrorResponse = $"The size of the archive segment {segmentNumber} must be the number of its commitIds, {commitIds.Count}!";
+                    return false;
+                }
+
+                if (archivedAt.ToISO8601() != JSON[PropertyKeys.ArchivedAt]!.Value<String>())
+                {
+                    ErrorResponse = "The timestamp 'archivedAt' of an archive segment must be in UTC and with milliseconds!";
+                    return false;
+                }
+
+                Info = new RoamingNetworkArchiveSegmentInfo((UInt32) segmentNumber,
                                                             rootId,
                                                             endId,
                                                             fromRevision.Value<UInt64>(),

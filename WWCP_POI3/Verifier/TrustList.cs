@@ -340,14 +340,24 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #region Internal Validation Helpers
 
+        /// <summary>
+        /// Whether the given text is an identifier as publications have them (SPECIFICATION.md, section 14.6): of at most
+        /// the given number of UTF-16 code units, without control characters, and neither beginning nor ending with white
+        /// space, U+FEFF included.
+        /// </summary>
         internal static Boolean IsValidPublicationId(String? Text, Int32 MaxLength)
         {
-            if (Text is null || Text.Length == 0 || Text.Length > MaxLength || Text.Trim() != Text)
-                return false;
-            foreach (var ch in Text)
-                if (ch < 32)
-                    return false;
-            return true;
+
+            static Boolean IsWhiteSpace(Char Character)
+                => Char.IsWhiteSpace(Character) || Character == '\uFEFF';
+
+            return Text is not null                &&
+                   Text.Length is not 0            &&
+                   Text.Length <= MaxLength        &&
+                  !IsWhiteSpace(Text[0])           &&
+                  !IsWhiteSpace(Text[^1])          &&
+                  !Text.Any(Char.IsControl);
+
         }
 
         internal static Boolean IsValidLocalizedObject(JObject Obj)

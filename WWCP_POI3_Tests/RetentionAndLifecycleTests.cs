@@ -285,7 +285,14 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
 
             Assert.That(redactedSegJson!["base"]!["roamingNetwork"], Is.Null);
             Assert.That(redactedSegJson["base"]!["prunedRoamingNetwork"], Is.Not.Null);
-            Assert.That(CanonicalJSON.Serialize(redactedSegJson).Contains("DE*GEF*S1"), Is.False);
+
+            // The statements of its EVSE are erased with the charging station: only their markers name it.
+            var withoutMarkers = (JObject) redactedSegJson.DeepClone();
+            foreach (var marker in withoutMarkers.Descendants().OfType<JProperty>().Where(property => property.Name == "redacted").ToArray())
+                marker.Remove();
+
+            Assert.That(CanonicalJSON.Serialize(withoutMarkers).Contains("DE*GEF*S1"),   Is.False);
+            Assert.That(CanonicalJSON.Serialize(withoutMarkers).Contains("DE*GEF*E1*1"), Is.False);
 
             Assert.That(ArchiveSegmentRedactor.TryVerify(redactedSegJson, [ cp0, cp1! ], out var verifiedSeg, out var verifySegErr),
                         Is.True, verifySegErr);
