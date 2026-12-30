@@ -19,6 +19,9 @@
 
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
 
 using Newtonsoft.Json.Linq;
 
@@ -39,7 +42,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
     /// whoever reads the roaming network to follow, not for a server to follow by itself: https only, without user
     /// information, a query or a fragment, at most MaxCount of them, each at most MaxLength characters.
     /// </summary>
-    public static class POINetworkURLs
+    public static partial class POINetworkURLs
     {
 
         #region Data
@@ -161,7 +164,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// Why the given URLs of the given roaming network are invalid, or null: at most MaxCount, each an https URL of
         /// this roaming network, ~/RNs/{RN_Id}, at most MaxLength characters, without user information, a query, a
-        /// fragment or a trailing slash, none twice.
+        /// fragment or a trailing slash, none twice, each written as a trust anchor takes it.
         /// </summary>
         internal static String? Invalid(IReadOnlyCollection<URL>  URLs,
                                         RoamingNetwork_Id         RoamingNetworkId)
@@ -193,22 +196,146 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (authority.Contains('@'))
                     return $"The URL '{url}' of the roaming network '{RoamingNetworkId}' must not name user information!";
 
+                // The trust anchor of the roaming network names them (section 8.6).
+                if (!IsWellWritten(text, $"of the roaming network '{RoamingNetworkId}'", out var error))
+                    return error;
+
                 var path      = url.Path.ToString();
                 var segments  = path.Split('/');
 
                 if (url.QueryString is not null || url.Fragment is not null || path.EndsWith('/') ||
                     segments.Length < 2 || segments[^2] != "RNs" ||
-                    !RoamingNetwork_Id.TryParse(Uri.UnescapeDataString(segments[^1]), out var urlNetworkId))
+                    Unescape(segments[^1]) is not { Length: > 0 } urlNetworkId)
                 {
                     return $"The URL '{url}' of the roaming network '{RoamingNetworkId}' is not the one of a roaming network, ~/RNs/{{RN_Id}}, without a query, a fragment or a trailing slash!";
                 }
 
-                if (urlNetworkId != RoamingNetworkId)
+                if (!String.Equals(urlNetworkId, RoamingNetworkId.ToString(), StringComparison.Ordinal))
                     return $"The URL '{url}' of the roaming network '{RoamingNetworkId}' is one of the roaming network '{urlNetworkId}'!";
 
             }
 
             return null;
+
+        }
+
+        #endregion
+
+        #region (internal) IsWellWritten(URL, Of, out ErrorResponse)
+
+        /// <summary>
+        /// Whether the given absolute URL is written as every verifier reads it (SPECIFICATION.md, sections 2 and 8.6):
+        /// without white space, control characters and "\", its host in ASCII and not percent-encoded, an
+        /// internationalized one in Punycode, "xn--…", and its port, if any, one from 1 to 65535. So everybody asks the
+        /// same host, without a mapping of its own from the texts that look like it.
+        /// </summary>
+        /// <param name="URL">An absolute URL.</param>
+        /// <param name="Of">Whose URL it is, for the error response.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        internal static Boolean IsWellWritten(String                            URL,
+                                              String                            Of,
+                                              [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            // White space of Unicode, and U+FEFF, which JavaScript counts to it.
+            if (URL.Any(character => Char.IsWhiteSpace(character) || Char.IsControl(character) || character is '\uFEFF' or '\\'))
+            {
+                ErrorResponse = $"The URL '{URL}' {Of} must not contain white space, control characters or a backslash!";
+                return false;
+            }
+
+            var authority  = URL[(URL.IndexOf("://", StringComparison.Ordinal) + 3)..];
+            var end        = authority.AsSpan().IndexOfAny('/', '?', '#');
+
+            if (end >= 0)
+                authority  = authority[..end];
+
+            var hostPort   = authority[(authority.LastIndexOf('@') + 1)..];
+
+            if (!hostPort.All(Char.IsAscii) || (hostPort.Contains('%') && !hostPort.StartsWith('[')))
+            {
+                ErrorResponse = $"The host of the URL '{URL}' {Of} must be written in ASCII, an internationalized one in Punycode, 'xn--…'!";
+                return false;
+            }
+
+            // The first ":" behind an IPv6 address in brackets, or else the first one. The zone of such an address, "%25…",
+            // is one of this machine alone.
+            var portAt     = hostPort.IndexOf(':', Math.Max(0, hostPort.LastIndexOf(']')));
+
+            if (hostPort.Contains('%') ||
+                !URLHost.TryParse(portAt < 0 ? hostPort : hostPort[..portAt], out _) ||
+                (portAt >= 0 && !Port().IsMatch(hostPort.AsSpan(portAt + 1))) ||
+                (portAt >= 0 && Int32.Parse(hostPort.AsSpan(portAt + 1), CultureInfo.InvariantCulture) > 65535))
+            {
+                ErrorResponse = $"The URL '{URL}' {Of} must name a valid host and, if any, a port from 1 to 65535!";
+                return false;
+            }
+
+            ErrorResponse = null;
+            return true;
+
+        }
+
+        /// <summary>
+        /// A port in decimal digits, not zero and without zeros in front of it.
+        /// </summary>
+        [GeneratedRegex("^[1-9][0-9]{0,4}\\z")]
+        private static partial Regex Port();
+
+        #endregion
+
+        #region (internal) Unescape(Text)
+
+        private static readonly UTF8Encoding StrictUTF8 = new (false, true);
+
+        /// <summary>
+        /// The given text without its percent-encoding, or null where an escape of it is broken or no UTF-8:
+        /// Uri.UnescapeDataString leaves such a one as it is.
+        /// </summary>
+        internal static String? Unescape(String Text)
+        {
+
+            if (!Text.Contains('%'))
+                return Text;
+
+            using var bytes = new MemoryStream(Text.Length);
+
+            try
+            {
+
+                for (var i = 0; i < Text.Length; i++)
+                {
+
+                    if (Text[i] != '%')
+                    {
+
+                        // Up to the next escape: a character may be two of UTF-16.
+                        var next = Text.IndexOf('%', i);
+                        var part = next < 0 ? Text[i..] : Text[i..next];
+
+                        bytes.Write(StrictUTF8.GetBytes(part));
+                        i += part.Length - 1;
+
+                    }
+
+                    else if (i + 2 < Text.Length && Char.IsAsciiHexDigit(Text[i + 1]) && Char.IsAsciiHexDigit(Text[i + 2]))
+                    {
+                        bytes.WriteByte(Convert.ToByte(Text.Substring(i + 1, 2), 16));
+                        i += 2;
+                    }
+
+                    else
+                        return null;
+
+                }
+
+                return StrictUTF8.GetString(bytes.ToArray());
+
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
 
         }
 

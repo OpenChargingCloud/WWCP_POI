@@ -826,6 +826,16 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
                              (new JArray($"http://alpha.example/poi/RNs/{RN}"),          "is no https URL"),
                              (new JArray($"https://user:secret@alpha.example/poi/RNs/{RN}"),  "must not name user information"),
                              (new JArray($"https://alpha.example/{new String('a', 500)}/RNs/{RN}"),  "more than 512"),
+
+                             // What its trust anchor would not take (section 8.6).
+                             (new JArray($"https://alpha.example:0/RNs/{RN}"),           "must name a valid host and, if any, a port from 1 to 65535!"),
+                             (new JArray($"https://alpha.example:/RNs/{RN}"),            "must name a valid host and, if any, a port from 1 to 65535!"),
+                             (new JArray($"https://alpha.example:08443/RNs/{RN}"),       "must name a valid host and, if any, a port from 1 to 65535!"),
+                             (new JArray($"https://[fe80::1%25eth0]/RNs/{RN}"),          "must name a valid host and, if any, a port from 1 to 65535!"),
+                             (new JArray($"https://alpha.example/a b/RNs/{RN}"),         "must not contain white space, control characters or a backslash!"),
+                             (new JArray($"https://alpha.example/a\\b/RNs/{RN}"),        "must not contain white space, control characters or a backslash!"),
+                             (new JArray($"https://alpha.example/RNs/{RN.ToString().ToUpperInvariant()}"),  $"is one of the roaming network '{RN.ToString().ToUpperInvariant()}'!"),
+                             (new JArray($"https://alpha.example/RNs/{RN}%"),            "is not the one of a roaming network"),
                              (new JArray(Enumerable.Range(1, 17).Select(number => $"https://copy{number}.example/poi/RNs/{RN}")),  "at most 16 URLs, not 17"),
                              (new JArray(),                                              "at least one URL, or be left out"),
                              (new JArray(1),                                             "absolute URLs"),

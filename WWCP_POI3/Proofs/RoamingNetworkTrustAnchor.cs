@@ -239,7 +239,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!TryCheck(urls, Holders, MinConsensus, out var roamingNetworkId, out var holders, out var error))
                 throw new ArgumentException(error);
 
-            if (roamingNetworkId != Id)
+            if (!String.Equals(roamingNetworkId.ToString(), Id.ToString(), StringComparison.Ordinal))
                 throw new ArgumentException($"The URLs of the trust anchor of the roaming network '{Id}' are those of '{roamingNetworkId}'!");
 
             this.Id            = Id;
@@ -426,14 +426,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
             foreach (var further in alsoAt.Select(parameter => parameter[1]))
             {
 
-                if (!IsPlainHost(Uri.UnescapeDataString(further), out ErrorResponse))
-                    return false;
+                var written = POINetworkURLs.Unescape(further);
 
-                if (!URL.TryParse(Uri.UnescapeDataString(further), out var furtherURL))
-                {
-                    ErrorResponse = $"A further URL of a trust anchor, '{Uri.UnescapeDataString(further)}', is no URL!";
+                if (!TryReadURL(written, $"A further URL of a trust anchor, '{written ?? further}', is no URL!", out var furtherURL, out ErrorResponse))
                     return false;
-                }
 
                 urls.Add(furtherURL);
 
@@ -480,7 +476,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     text.StartsWith("http://",  StringComparison.OrdinalIgnoreCase))
                 {
 
-                    if (!IsPlainHost(text, out ErrorResponse))
+                    if (!POINetworkURLs.IsWellWritten(text, OfATrustAnchor, out ErrorResponse))
                         return false;
 
                     if (URL.TryParse(text, out var url))
@@ -499,15 +495,26 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            CBORValue cbor;
+
             try
             {
-                return TryParse(CBORValue.Parse(bytes), out TrustAnchor, out ErrorResponse);
+                cbor = CBORValue.Parse(bytes);
             }
             catch (Exception e)
             {
                 ErrorResponse = "The QR code of a trust anchor is no CBOR: " + e.Message;
                 return false;
             }
+
+            // One trust anchor has one QR code.
+            if (!CBORValue.TryParse(bytes, out _, out var cborError, CBORReaderOptions.Canonical))
+            {
+                ErrorResponse = "The QR code of a trust anchor is no deterministic CBOR: " + cborError;
+                return false;
+            }
+
+            return TryParse(cbor, out TrustAnchor, out ErrorResponse);
 
         }
 
@@ -536,10 +543,16 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
+                if (JSON[PropertyKeys.Id] is JToken idJSON && idJSON.Type != JTokenType.String)
+                {
+                    ErrorResponse = "The roaming network of a trust anchor must be a text!";
+                    return false;
+                }
+
                 if (!JSON.ParseMandatory(PropertyKeys.Id,
                                          "roaming network identification",
                                          RoamingNetwork_Id.TryParse,
-                                         out RoamingNetwork_Id roamingNetworkId,
+                                         out RoamingNetwork_Id _,
                                          out ErrorResponse))
                 {
                     return false;
@@ -556,12 +569,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 foreach (var urlJSON in urlsJSON)
                 {
 
-                    if (urlJSON.Type == JTokenType.String && !IsPlainHost(urlJSON.Value<String>()!, out ErrorResponse))
-                        return false;
-
-                    if (urlJSON.Type != JTokenType.String || !URL.TryParse(urlJSON.Value<String>()!, out var url))
+                    if (!TryReadURL(urlJSON.Type == JTokenType.String ? urlJSON.Value<String>() : null,
+                                    "A trust anchor names the absolute URLs of its roaming network!",
+                                    out var url,
+                                    out ErrorResponse))
                     {
-                        ErrorResponse = "A trust anchor names the absolute URLs of its roaming network!";
                         return false;
                     }
 
@@ -600,6 +612,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 ImmutableI18NString? name         = null;
                 ImmutableI18NString? description  = null;
 
+                // ImmutableI18NString leaves out what is no text.
+                if (new[] { JSON[PropertyKeys.Name], JSON[PropertyKeys.Description] }.
+                        OfType<JObject>().
+                        Any(texts => texts.Properties().Any(text => text.Value.Type != JTokenType.String)))
+                {
+                    ErrorResponse = "The name and the description of a trust anchor are multilingual texts!";
+                    return false;
+                }
+
                 if ((JSON[PropertyKeys.Name]        is JToken nameJSON        && (nameJSON        is not JObject nameObject        || !ImmutableI18NString.TryParse(nameObject,        out name,        out ErrorResponse))) ||
                     (JSON[PropertyKeys.Description] is JToken descriptionJSON && (descriptionJSON is not JObject descriptionObject || !ImmutableI18NString.TryParse(descriptionObject, out description, out ErrorResponse))))
                 {
@@ -607,7 +628,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                return TryCreate(roamingNetworkId,
+                return TryCreate(JSON[PropertyKeys.Id]!.Value<String>()!,
                                  urls,
                                  holders,
                                  minConsensus,
@@ -675,7 +696,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (!values.TryGetValue(PropertyKeys.Id, out var idCBOR) ||
                 !idCBOR.TryGetText(out var idText) ||
-                !RoamingNetwork_Id.TryParse(idText, out var roamingNetworkId))
+                !RoamingNetwork_Id.TryParse(idText, out RoamingNetwork_Id _))
             {
                 ErrorResponse = "A trust anchor names its roaming network by its identification!";
                 return false;
@@ -693,12 +714,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
             foreach (var urlCBOR in urlsCBOR.AsArray())
             {
 
-                if (urlCBOR.TryGetText(out var writtenURL) && !IsPlainHost(writtenURL, out ErrorResponse))
-                    return false;
-
-                if (!urlCBOR.TryGetText(out var urlText) || !URL.TryParse(urlText, out var url))
+                if (!TryReadURL(urlCBOR.TryGetText(out var urlText) ? urlText : null,
+                                "A trust anchor names the absolute URLs of its roaming network!",
+                                out var url,
+                                out ErrorResponse))
                 {
-                    ErrorResponse = "A trust anchor names the absolute URLs of its roaming network!";
                     return false;
                 }
 
@@ -771,7 +791,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 description = new ImmutableI18NString(descriptionText);
             }
 
-            return TryCreate(roamingNetworkId,
+            return TryCreate(idText,
                              urls,
                              holders,
                              minConsensus,
@@ -789,9 +809,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// The trust anchor of the given values as its JSON or CBOR representation names them: checked as the constructor
-        /// checks them, and the roaming network the one its URLs name.
+        /// checks them, and the roaming network, as written, the one its URLs name.
         /// </summary>
-        private static Boolean TryCreate(RoamingNetwork_Id                                    Id,
+        private static Boolean TryCreate(String                                               Id,
                                          IReadOnlyList<URL>                                   URLs,
                                          IEnumerable<IEnumerable<String>>                     Holders,
                                          Byte                                                 MinConsensus,
@@ -806,13 +826,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (!TryCheck(URLs, Holders, MinConsensus, out var rnId, out var holders, out ErrorResponse))
                 return false;
 
-            if (Id != rnId)
+            if (!String.Equals(Id, rnId.ToString(), StringComparison.Ordinal))
             {
                 ErrorResponse = $"The trust anchor of the roaming network '{Id}' names the URL of '{rnId}'!";
                 return false;
             }
 
-            TrustAnchor = new RoamingNetworkTrustAnchor(Id, URLs, holders, MinConsensus, Name, Description);
+            TrustAnchor = new RoamingNetworkTrustAnchor(rnId, URLs, holders, MinConsensus, Name, Description);
             return true;
 
         }
@@ -823,7 +843,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// Whether the given URLs, at least one, each once, are http or https URLs of one roaming network, ~/RNs/{RN_Id}
-        /// without a query, and the given @ids, per holder, thumbprints of a quorum of the given minConsensus: each @id
+        /// without a query, written alike in each, and the given @ids, per holder, thumbprints of a quorum of the given minConsensus: each @id
         /// once, every holder with at least one; the keys of each holder in their order, the holders in the order of their
         /// first keys.
         /// </summary>
@@ -853,6 +873,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            String? networkId  = null;
+
             for (var index = 0; index < URLs.Count; index++)
             {
 
@@ -864,28 +886,35 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                if (!IsPlainHost(url.ToString(), out ErrorResponse))
+                if (!POINetworkURLs.IsWellWritten(url.ToString(), OfATrustAnchor, out ErrorResponse))
                     return false;
 
                 var segments = url.Path.ToString().TrimEnd('/').Split('/');
 
                 if (url.QueryString is not null || url.Fragment is not null ||
                     segments.Length < 2 || segments[^2] != "RNs" ||
-                    !RoamingNetwork_Id.TryParse(Uri.UnescapeDataString(segments[^1]), out var urlNetworkId))
+                    POINetworkURLs.Unescape(segments[^1]) is not { Length: > 0 } urlNetworkId)
                 {
                     ErrorResponse = $"The URL '{url}' of a trust anchor is not the one of a roaming network, ~/RNs/{{RN_Id}}, without a query!";
                     return false;
                 }
 
-                if (index == 0)
-                    RoamingNetworkId = urlNetworkId;
+                networkId ??= urlNetworkId;
 
-                else if (urlNetworkId != RoamingNetworkId)
+                if (!String.Equals(urlNetworkId, networkId, StringComparison.Ordinal))
                 {
-                    ErrorResponse = $"The URLs of a trust anchor name one roaming network, not '{RoamingNetworkId}' and '{urlNetworkId}'!";
+                    ErrorResponse = $"The URLs of a trust anchor name one roaming network, not '{networkId}' and '{urlNetworkId}'!";
                     return false;
                 }
 
+            }
+
+            // The identification trims a text: one with white space around it is none.
+            if (!RoamingNetwork_Id.TryParse(networkId!, out RoamingNetworkId) ||
+                !String.Equals(RoamingNetworkId.ToString(), networkId, StringComparison.Ordinal))
+            {
+                ErrorResponse = $"The URL '{URLs[0]}' of a trust anchor is not the one of a roaming network, ~/RNs/{{RN_Id}}, without a query!";
+                return false;
             }
 
             if (ids.Length == 0 ||
@@ -910,34 +939,35 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region (private static) IsPlainHost(URL, out ErrorResponse)
+        /// <summary>
+        /// Whose URLs a refusal is about.
+        /// </summary>
+        private const String OfATrustAnchor = "of a trust anchor";
+
+        #region (private static) TryReadURL(Text, NoURL, out URL, out ErrorResponse)
 
         /// <summary>
-        /// Whether the host of the given URL is written in ASCII and not percent-encoded, an internationalized one in
-        /// Punycode, "xn--…" (SPECIFICATION.md, section 8.6): every verifier then asks the same host, without a mapping of
-        /// its own from the texts that look like it. A text without a host is left to who reads the URL.
+        /// Try to read the given URL as written: the URL type trims it and takes a text without a scheme for one of https.
         /// </summary>
-        private static Boolean IsPlainHost(String                            URL,
-                                           [NotNullWhen(false)] out String?  ErrorResponse)
+        private static Boolean TryReadURL(String?                           Text,
+                                          String                            NoURL,
+                                          out URL                           URL,
+                                          [NotNullWhen(false)] out String?  ErrorResponse)
         {
 
-            var hostAt     = URL.IndexOf("://", StringComparison.Ordinal);
-            var authority  = hostAt < 0 ? "" : URL[(hostAt + 3)..];
-            var end        = authority.AsSpan().IndexOfAny('/', '?', '#');
+            URL            = default;
+            ErrorResponse  = NoURL;
 
-            if (end >= 0)
-                authority  = authority[..end];
+            if (Text is null || !Text.Contains("://", StringComparison.Ordinal))
+                return false;
 
-            var host       = authority[(authority.LastIndexOf('@') + 1)..];
+            if (!POINetworkURLs.IsWellWritten(Text, OfATrustAnchor, out ErrorResponse))
+                return false;
 
-            // An IPv6 address in brackets may have a zone, "%25…".
-            if (host.All(Char.IsAscii) && (host.StartsWith('[') || !host.Contains('%')))
-            {
-                ErrorResponse = null;
+            if (URL.TryParse(Text, out URL))
                 return true;
-            }
 
-            ErrorResponse  = $"The host of the URL '{URL}' of a trust anchor must be written in ASCII, an internationalized one in Punycode, 'xn--…'!";
+            ErrorResponse  = NoURL;
             return false;
 
         }

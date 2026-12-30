@@ -494,30 +494,71 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
 
         #endregion
 
-        #region A_trust_anchor_names_its_hosts_in_ASCII(Host, Taken)
+        #region A_trust_anchor_names_its_URLs_as_every_verifier_reads_them(Host, Refusal)
+
+        private const String  NotASCII       = "The host of the URL '…' of a trust anchor must be written in ASCII, an internationalized one in Punycode, 'xn--…'!";
+        private const String  NotAllowed     = "The URL '…' of a trust anchor must not contain white space, control characters or a backslash!";
+        private const String  NoHostOrPort   = "The URL '…' of a trust anchor must name a valid host and, if any, a port from 1 to 65535!";
 
         /// <summary>
-        /// The host of a URL of a trust anchor is written in ASCII, an internationalized one in Punycode (SPECIFICATION.md,
-        /// section 8.6), in each of its forms: also the Kelvin sign, which is a "k" where the case is ignored, is refused.
-        /// Beside the host a URL may hold other characters.
+        /// The host of a URL of a trust anchor is written in ASCII, an internationalized one in Punycode, its port is one, and
+        /// nowhere are white space, control characters or a backslash (SPECIFICATION.md, section 8.6), in each form of a trust
+        /// anchor: also the Kelvin sign, which is a "k" where the case is ignored, is refused. Beside the host a URL may hold
+        /// other characters.
         /// </summary>
-        [TestCase("hub.example",                  true)]
-        [TestCase("xn--bcher-kva.example",        true)]
-        [TestCase("XN--Bcher-KVA.example:8443",   true)]
-        [TestCase("127.0.0.1",                    true)]
-        [TestCase("[2001:db8::1]:8443",           true)]
-        [TestCase("hub.example/bücher",           true)]
-        [TestCase("bücher.example",               false)]
-        [TestCase("BÜCHER.example:8443",          false)]
-        [TestCase("straße.example",               false)]
-        [TestCase("b%C3%BCcher.example",          false)]
-        [TestCase("%68ub.example",                false)]
-        [TestCase("\u212Aub.example",             false)]
-        [TestCase("user@\u212Aub.example",        false)]
-        [TestCase("hub\u3002example",             false)]
-        public void A_trust_anchor_names_its_hosts_in_ASCII(String Host, Boolean Taken)
+        [TestCase("hub.example",                    null)]
+        [TestCase("hub.example.",                   null)]
+        [TestCase("xn--bcher-kva.example",          null)]
+        [TestCase("XN--Bcher-KVA.example:8443",     null)]
+        [TestCase("hub.example:1",                  null)]
+        [TestCase("hub.example:65535",              null)]
+        [TestCase("127.0.0.1",                      null)]
+        [TestCase("[2001:db8::1]",                  null)]
+        [TestCase("[2001:db8::1]:8443",             null)]
+        [TestCase("hub.example/bücher",             null)]
+        [TestCase("hub.example/a%20b%5C",           null)]
+        [TestCase("bücher.example",                 NotASCII)]
+        [TestCase("BÜCHER.example:8443",            NotASCII)]
+        [TestCase("straße.example",                 NotASCII)]
+        [TestCase("b%C3%BCcher.example",            NotASCII)]
+        [TestCase("%68ub.example",                  NotASCII)]
+        [TestCase("\u212Aub.example",               NotASCII)]
+        [TestCase("user@\u212Aub.example",          NotASCII)]
+        [TestCase("hub\u3002example",               NotASCII)]
+        [TestCase("[fe80::1%25eth0]",               NoHostOrPort)]
+        [TestCase("hub..example",                   NoHostOrPort)]
+        [TestCase(".hub.example",                   NoHostOrPort)]
+        [TestCase("hub.example..",                  NoHostOrPort)]
+        [TestCase("a_b.example",                    NoHostOrPort)]
+        [TestCase("-a.example",                     NoHostOrPort)]
+        [TestCase("",                               NoHostOrPort)]
+        [TestCase("2001:db8::1",                    NoHostOrPort)]
+        [TestCase("[2001:db8::1",                   NoHostOrPort)]
+        [TestCase("[2001:db8::1]x",                 NoHostOrPort)]
+        [TestCase("hub.example:",                   NoHostOrPort)]
+        [TestCase("hub.example:0",                  NoHostOrPort)]
+        [TestCase("hub.example:08443",              NoHostOrPort)]
+        [TestCase("hub.example:65536",              NoHostOrPort)]
+        [TestCase("hub.example:99999",              NoHostOrPort)]
+        [TestCase("hub.example:+80",                NoHostOrPort)]
+        [TestCase("hub.example:8a",                 NoHostOrPort)]
+        [TestCase("hub.example/a b",                NotAllowed)]
+        [TestCase("hub.example/a\tb",               NotAllowed)]
+        [TestCase("hub.example/a\nb",               NotAllowed)]
+        [TestCase("hub.example/a\u0001b",           NotAllowed)]
+        [TestCase("hub.example/a\u007Fb",           NotAllowed)]
+        [TestCase("hub.example/a\u0085b",           NotAllowed)]
+        [TestCase("hub.example/a\u00A0b",           NotAllowed)]
+        [TestCase("hub.example/a\u2003b",           NotAllowed)]
+        [TestCase("hub.example/a\uFEFFb",           NotAllowed)]
+        [TestCase("hub.example/a\\b",               NotAllowed)]
+        [TestCase("hub.example\\a",                 NotAllowed)]
+        [TestCase("hub.example: 80",                NotAllowed)]
+        [TestCase("hub .example",                   NotAllowed)]
+        public void A_trust_anchor_names_its_URLs_as_every_verifier_reads_them(String Host, String? Refusal)
         {
 
+            var taken     = Refusal is null;
             var id        = new String('a', 64);
             var url       = $"https://{Host}/RNs/rn1";
             var good      = new RoamingNetworkTrustAnchor(RoamingNetwork_Id.Parse("rn1"), [ URL.Parse("https://mirror.example/RNs/rn1") ], [ id ]);
@@ -534,13 +575,13 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
             CBORValue map = cbor;
             var qrCode    = RoamingNetworkTrustAnchor.QRCodePrefix + map.ToByteArray(CBORWriterOptions.Canonical).ToBase45();
 
-            var refusal   = $"The host of the URL '{url}' of a trust anchor must be written in ASCII, an internationalized one in Punycode, 'xn--…'!";
+            var refusal   = Refusal?.Replace("'…'", $"'{url}'");
 
             void Check(Boolean Parsed, RoamingNetworkTrustAnchor? TrustAnchor, String? Error, String Form)
             {
-                Assert.That(Parsed,  Is.EqualTo(Taken), $"{Form}: {Error}");
-                Assert.That(Error,   Is.EqualTo(Taken ? null : refusal), Form);
-                if (Taken)
+                Assert.That(Parsed,  Is.EqualTo(taken), $"{Form}: {Error}");
+                Assert.That(Error,   Is.EqualTo(refusal), Form);
+                if (taken)
                     Assert.That(TrustAnchor!.URLs.Select(also => also.ToString()),  Does.Contain(url), Form);
             }
 
@@ -553,15 +594,210 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
                 Check(RoamingNetworkTrustAnchor.TryParse($"{good.ToURL()}&alsoAt={Uri.EscapeDataString(url)}",      out anchor,     out error),      anchor, error, "alsoAt");
 
                 // As the preferred URL the text names the keys as well.
-                Assert.That(RoamingNetworkTrustAnchor.TryParse($"{url}?keys={id}",                                  out anchor,     out error),      Is.EqualTo(Taken), error);
-                if (!Taken)
-                    Assert.That(error,  Is.EqualTo(refusal.Replace(url, $"{url}?keys={id}")));
+                Assert.That(RoamingNetworkTrustAnchor.TryParse($"{url}?keys={id}",                                  out anchor,     out error),      Is.EqualTo(taken), error);
+                if (!taken)
+                    Assert.That(error,  Is.EqualTo(refusal!.Replace(url, $"{url}?keys={id}")));
 
                 // What the URL type of Hermod takes.
                 if (URL.TryParse(url, out var parsed))
                     Assert.That(() => new RoamingNetworkTrustAnchor(good.Id, [ parsed ], [ id ]),
-                                Taken ? Throws.Nothing : Throws.ArgumentException.With.Message.EqualTo(refusal));
+                                taken ? Throws.Nothing : Throws.ArgumentException.With.Message.EqualTo(refusal));
 
+            }
+
+        }
+
+        #endregion
+
+        #region A_trust_anchor_names_its_roaming_network_as_written(Id, URL, AlsoAt, Refusal)
+
+        /// <summary>
+        /// The roaming network of a trust anchor is written alike in its @id and in each of its URLs, compared as written:
+        /// not without case, nor trimmed, the escapes of a URL read; a broken escape names none (SPECIFICATION.md, section
+        /// 8.6).
+        /// </summary>
+        [TestCase("rn1",     "rn1",        "rn1",     null)]
+        [TestCase("rn1",     "%72n1",      "rn1",     null)]
+        [TestCase("RN1",     "RN1",        "RN1",     null)]
+        [TestCase("r\u00FC", "r%C3%BC",    "r%c3%bc", null)]
+        [TestCase("\U0001F50C", "\U0001F50C", "%F0%9F%94%8C", null)]
+        [TestCase("RN1",     "rn1",        "rn1",     "The trust anchor of the roaming network 'RN1' names the URL of 'rn1'!")]
+        [TestCase(" rn1 ",   "rn1",        "rn1",     "The trust anchor of the roaming network ' rn1 ' names the URL of 'rn1'!")]
+        [TestCase("rn1",     "rn1",        "RN1",     "The URLs of a trust anchor name one roaming network, not 'rn1' and 'RN1'!")]
+        [TestCase("rn1",     "rn1",        "rn1%20",  "The URLs of a trust anchor name one roaming network, not 'rn1' and 'rn1 '!")]
+        [TestCase("rn1",     "rn1%20",     "rn1%20",  "The URL 'https://hub.example/RNs/rn1%20' of a trust anchor is not the one of a roaming network, ~/RNs/{RN_Id}, without a query!")]
+        [TestCase("rn%1",    "rn%1",       "rn%1",    "The URL 'https://hub.example/RNs/rn%1' of a trust anchor is not the one of a roaming network, ~/RNs/{RN_Id}, without a query!")]
+        [TestCase("rn%",     "rn%",        "rn%",     "The URL 'https://hub.example/RNs/rn%' of a trust anchor is not the one of a roaming network, ~/RNs/{RN_Id}, without a query!")]
+        [TestCase("rn%+1",   "rn%+1",      "rn%+1",   "The URL 'https://hub.example/RNs/rn%+1' of a trust anchor is not the one of a roaming network, ~/RNs/{RN_Id}, without a query!")]
+        [TestCase("rn%FF",   "rn%FF",      "rn%FF",   "The URL 'https://hub.example/RNs/rn%FF' of a trust anchor is not the one of a roaming network, ~/RNs/{RN_Id}, without a query!")]
+        [TestCase("rn%C3",   "rn%C3",      "rn%C3",   "The URL 'https://hub.example/RNs/rn%C3' of a trust anchor is not the one of a roaming network, ~/RNs/{RN_Id}, without a query!")]
+        public void A_trust_anchor_names_its_roaming_network_as_written(String Id, String InURL, String InFurtherURL, String? Refusal)
+        {
+
+            var url      = $"https://hub.example/RNs/{InURL}";
+            var further  = $"https://mirror.example/RNs/{InFurtherURL}";
+            var key      = new String('a', 64);
+
+            var json     = new JObject(new JProperty("@id",   Id),
+                                       new JProperty("urls",  new JArray(url, further)),
+                                       new JProperty("keys",  new JArray(key)));
+
+            CBORValue cbor = CBORValue.FromMap([
+                                 new (CBORValue.FromText("@id"),   CBORValue.FromText(Id)),
+                                 new (CBORValue.FromText("urls"),  CBORValue.FromArray([ CBORValue.FromText(url), CBORValue.FromText(further) ])),
+                                 new (CBORValue.FromText("keys"),  CBORValue.FromArray([ CBORValue.FromBytes(Convert.FromHexString(key)) ]))
+                             ]);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(RoamingNetworkTrustAnchor.TryParse(json, out var anchor, out var error),  Is.EqualTo(Refusal is null), error);
+                Assert.That(error,               Is.EqualTo(Refusal));
+                if (Refusal is null)
+                    Assert.That(anchor!.Id.ToString(),  Is.EqualTo(Id));
+
+                Assert.That(RoamingNetworkTrustAnchor.TryParse(RoamingNetworkTrustAnchor.QRCodePrefix + cbor.ToByteArray(CBORWriterOptions.Canonical).ToBase45(), out _, out error),  Is.EqualTo(Refusal is null), error);
+                Assert.That(error,               Is.EqualTo(Refusal));
+
+            }
+
+        }
+
+        #endregion
+
+        #region A_trust_anchor_names_its_roaming_network_and_shows_it_by_texts()
+
+        /// <summary>
+        /// The @id of a trust anchor is a text, and its name and description are texts in languages: no number is read as
+        /// one, none is left out without a word.
+        /// </summary>
+        [Test]
+        public void A_trust_anchor_names_its_roaming_network_and_shows_it_by_texts()
+        {
+
+            const String notShown  = "The name and the description of a trust anchor are multilingual texts!";
+
+            JObject Anchor(params JProperty[] Others)
+                => new ([ new JProperty("@id",   "1"),
+                          new JProperty("urls",  new JArray("https://hub.example/RNs/1")),
+                          new JProperty("keys",  new JArray(new String('a', 64))),
+                          .. Others ]);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(RoamingNetworkTrustAnchor.TryParse(Anchor(new JProperty("name", new JObject(new JProperty("en", "One")))), out var anchor, out var error),  Is.True, error);
+                Assert.That(anchor!.Name.ToJSON().ToString(Newtonsoft.Json.Formatting.None),  Is.EqualTo("{\"en\":\"One\"}"));
+
+                foreach (var id in new JToken[] { 1, true, new JObject() })
+                {
+                    var json     = Anchor();
+                    json["@id"]  = id;
+                    Assert.That(RoamingNetworkTrustAnchor.TryParse(json, out _, out error),  Is.False);
+                    Assert.That(error,  Is.EqualTo("The roaming network of a trust anchor must be a text!"));
+                }
+
+                foreach (var property in new[] { "name", "description" })
+                    foreach (var text in new JToken[] { 1, true, JValue.CreateNull(), new JObject() })
+                    {
+                        Assert.That(RoamingNetworkTrustAnchor.TryParse(Anchor(new JProperty(property, new JObject(new JProperty("de", "Eins"), new JProperty("en", text)))), out _, out error),  Is.False);
+                        Assert.That(error,  Is.EqualTo(notShown), $"{property} {text}");
+                    }
+
+            }
+
+        }
+
+        #endregion
+
+        #region The_QR_code_of_a_trust_anchor_is_deterministic_CBOR()
+
+        /// <summary>
+        /// A trust anchor has one QR code: CBOR written otherwise, its keys in another order, a number or a length longer
+        /// than needed, is refused (SPECIFICATION.md, section 8.6).
+        /// </summary>
+        [Test]
+        public void The_QR_code_of_a_trust_anchor_is_deterministic_CBOR()
+        {
+
+            var anchor  = new RoamingNetworkTrustAnchor(RoamingNetwork_Id.Parse("rn1"), [ URL.Parse("https://hub.example/RNs/rn1") ], [ new String('a', 64), new String('b', 64) ], 2);
+            Assert.That(anchor.ToQRCode()[RoamingNetworkTrustAnchor.QRCodePrefix.Length..].TryParseBASE45(out var bytes, out _),  Is.True);
+
+            // Its minConsensus, the last value of the map: 2 as 0x02, or as 0x1802.
+            var quorum  = "minConsensus"u8;
+            var at      = bytes.AsSpan().IndexOf(quorum) + quorum.Length;
+            Assert.That(bytes![at],  Is.EqualTo(2));
+            Byte[] longer     = [ .. bytes[..at], 0x18, 0x02, .. bytes[(at + 1)..] ];
+
+            // The same map, its entries the other way round.
+            Byte[] otherOrder = [ bytes[0], .. CBORValue.Parse(bytes).AsMap().Reverse().SelectMany(entry => {
+                                                   CBORValue value = entry.Value;
+                                                   CBORValue key   = entry.Key;
+                                                   return key.ToByteArray(CBORWriterOptions.Canonical).Concat(value.ToByteArray(CBORWriterOptions.Canonical));
+                                               }) ];
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(RoamingNetworkTrustAnchor.TryParse(anchor.ToQRCode(), out _, out var error),  Is.True, error);
+
+                foreach (var written in new[] { longer, otherOrder })
+                {
+
+                    // It says the same.
+                    Assert.That(RoamingNetworkTrustAnchor.TryParse(CBORValue.Parse(written), out var same, out error),  Is.True, error);
+                    Assert.That(same!.ToQRCode(),  Is.EqualTo(anchor.ToQRCode()));
+
+                    Assert.That(RoamingNetworkTrustAnchor.TryParse(RoamingNetworkTrustAnchor.QRCodePrefix + written.ToBase45(), out _, out error),  Is.False);
+                    Assert.That(error,  Does.StartWith("The QR code of a trust anchor is no deterministic CBOR: "));
+
+                }
+
+            }
+
+        }
+
+        #endregion
+
+        #region A_further_URL_with_a_broken_escape_is_none()
+
+        [Test]
+        public void A_further_URL_with_a_broken_escape_is_none()
+        {
+
+            foreach (var further in new[] { "https%3A%2F%2Fmirror.example%2FRNs%2Frn1%", "https%3A%2F%2Fmirror.example%2FRNs%2Frn1%FF" })
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(RoamingNetworkTrustAnchor.TryParse($"https://hub.example/RNs/rn1?keys={new String('a', 64)}&alsoAt={further}", out _, out var error),  Is.False);
+                    Assert.That(error,  Is.EqualTo($"A further URL of a trust anchor, '{further}', is no URL!"));
+                }
+
+        }
+
+        #endregion
+
+        #region A_trust_anchor_names_its_URLs_with_their_scheme(URL)
+
+        /// <summary>
+        /// A URL without a scheme is not taken for one of https, and white space around one is not left out.
+        /// </summary>
+        [TestCase("hub.example/RNs/rn1",            "A trust anchor names the absolute URLs of its roaming network!")]
+        [TestCase("/RNs/rn1",                       "A trust anchor names the absolute URLs of its roaming network!")]
+        [TestCase("https:/hub.example/RNs/rn1",     "A trust anchor names the absolute URLs of its roaming network!")]
+        [TestCase("ftp://hub.example/RNs/rn1",      "The URL 'ftp://hub.example/RNs/rn1' of a trust anchor is no http or https URL!")]
+        [TestCase(" https://hub.example/RNs/rn1",   "The URL ' https://hub.example/RNs/rn1' of a trust anchor must not contain white space, control characters or a backslash!")]
+        [TestCase("https://hub.example/RNs/rn1\n",  "The URL 'https://hub.example/RNs/rn1\n' of a trust anchor must not contain white space, control characters or a backslash!")]
+        public void A_trust_anchor_names_its_URLs_with_their_scheme(String URL, String Refusal)
+        {
+
+            var json = new JObject(new JProperty("@id",   "rn1"),
+                                   new JProperty("urls",  new JArray(URL)),
+                                   new JProperty("keys",  new JArray(new String('a', 64))));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(RoamingNetworkTrustAnchor.TryParse(json, out _, out var error),  Is.False);
+                Assert.That(error,  Is.EqualTo(Refusal));
             }
 
         }
@@ -732,6 +968,10 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
             // The operator prints the URI of its trust anchor as a QR code; the app scans it.
             var trustAnchorJSON     = JObject.Parse(await httpClient.GetStringAsync($"http://127.0.0.1:{httpServer.TCPPort}/RNs/rn1/trustAnchor"));
             var keyStatementJSON    = JObject.Parse(await httpClient.GetStringAsync($"http://127.0.0.1:{httpServer.TCPPort}/RNs/rn1/keyStatement"));
+
+            // Asked for in another case, it is the same one.
+            Assert.That(await httpClient.GetStringAsync($"http://127.0.0.1:{httpServer.TCPPort}/RNs/RN1/trustAnchor"),
+                        Is.EqualTo(await httpClient.GetStringAsync($"http://127.0.0.1:{httpServer.TCPPort}/RNs/rn1/trustAnchor")));
 
             Assert.That(RoamingNetworkTrustAnchor.TryParse(URL.Parse(trustAnchorJSON["uri"]!.Value<String>()!), out var anchor, out var error), Is.True, error);
 
