@@ -225,9 +225,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// Whether the given absolute URL is written as every verifier reads it (SPECIFICATION.md, sections 2 and 8.6):
-        /// without white space, control characters and "\", its host in ASCII and not percent-encoded, an
-        /// internationalized one in Punycode, "xn--…", and its port, if any, one from 1 to 65535. So everybody asks the
-        /// same host, without a mapping of its own from the texts that look like it.
+        /// without white space, control characters and "\", without user information, its host in ASCII and not
+        /// percent-encoded, an internationalized one in Punycode, "xn--…", an IPv4 address where its last label is a
+        /// number, and its port, if any, one from 1 to 65535. So everybody asks the same host, without a mapping of its own
+        /// from the texts that look like it, and nobody takes the user of "https://hub.example@evil.example/…" for it.
         /// </summary>
         /// <param name="URL">An absolute URL.</param>
         /// <param name="Of">Whose URL it is, for the error response.</param>
@@ -250,9 +251,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (end >= 0)
                 authority  = authority[..end];
 
-            var hostPort   = authority[(authority.LastIndexOf('@') + 1)..];
+            if (authority.Contains('@'))
+            {
+                ErrorResponse = $"The URL '{URL}' {Of} must not name user information!";
+                return false;
+            }
 
-            if (!hostPort.All(Char.IsAscii) || (hostPort.Contains('%') && !hostPort.StartsWith('[')))
+            if (!authority.All(Char.IsAscii) || (authority.Contains('%') && !authority.StartsWith('[')))
             {
                 ErrorResponse = $"The host of the URL '{URL}' {Of} must be written in ASCII, an internationalized one in Punycode, 'xn--…'!";
                 return false;
@@ -260,12 +265,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             // The first ":" behind an IPv6 address in brackets, or else the first one. The zone of such an address, "%25…",
             // is one of this machine alone.
-            var portAt     = hostPort.IndexOf(':', Math.Max(0, hostPort.LastIndexOf(']')));
+            var portAt     = authority.IndexOf(':', Math.Max(0, authority.LastIndexOf(']')));
+            var host       = portAt < 0 ? authority : authority[..portAt];
 
-            if (hostPort.Contains('%') ||
-                !URLHost.TryParse(portAt < 0 ? hostPort : hostPort[..portAt], out _) ||
-                (portAt >= 0 && !Port().IsMatch(hostPort.AsSpan(portAt + 1))) ||
-                (portAt >= 0 && Int32.Parse(hostPort.AsSpan(portAt + 1), CultureInfo.InvariantCulture) > 65535))
+            if (authority.Contains('%') ||
+                !URLHost.TryParse(host, out _) ||
+                (EndsInANumber().IsMatch(host) && !IPv4Address().IsMatch(host)) ||
+                (portAt >= 0 && !Port().IsMatch(authority.AsSpan(portAt + 1))) ||
+                (portAt >= 0 && Int32.Parse(authority.AsSpan(portAt + 1), CultureInfo.InvariantCulture) > 65535))
             {
                 ErrorResponse = $"The URL '{URL}' {Of} must name a valid host and, if any, a port from 1 to 65535!";
                 return false;
@@ -281,6 +288,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         [GeneratedRegex("^[1-9][0-9]{0,4}\\z")]
         private static partial Regex Port();
+
+        /// <summary>
+        /// A host whose last label, a dot at its end left out, is a number, decimal or hexadecimal after "0x". Such a host is
+        /// an IPv4 address or none: some read 192.0.2.010 as 192.0.2.8, and others look it up as a name.
+        /// </summary>
+        [GeneratedRegex("(?:^|\\.)(?:[0-9]+|0[xX][0-9a-fA-F]+)\\.?\\z")]
+        private static partial Regex EndsInANumber();
+
+        /// <summary>
+        /// Four decimal numbers from 0 to 255 without zeros in front of them, with or without a dot at the end.
+        /// </summary>
+        [GeneratedRegex("^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.?\\z")]
+        private static partial Regex IPv4Address();
 
         #endregion
 

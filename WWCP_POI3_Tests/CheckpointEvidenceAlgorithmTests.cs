@@ -225,6 +225,59 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
         #endregion
 
 
+        /// <summary>
+        /// What is no text or no integer of the record is refused, not taken for one, nor cut to its last bits.
+        /// </summary>
+        [Test]
+        public void A_record_is_read_as_it_is_written()
+        {
+
+            var scenario  = NewScenario();
+            var record    = (JObject) POIJSON.Read(Record(scenario, [ "ML-DSA-65" ], [ scenario.AlphaPQ, scenario.BetaPQ ]).ToString());
+            var beyond    = new JValue(System.Numerics.BigInteger.Pow(10, 20));
+
+            String? Refusal(String Path, JToken Value)
+            {
+                var changed = (JObject) record.DeepClone();
+                changed.SelectToken(Path)!.Replace(Value);
+                return CheckpointEvidenceRecord.TryParse(changed, out var parsed, out var error) ? null : parsed is null ? error : "It gives a record as well!";
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(Refusal("targetEpoch",      4294967295),       Is.Null);
+                Assert.That(Refusal("signatures[0].signer", JValue.CreateNull()),  Is.Null, "none");
+
+                foreach (var epoch in new JToken[] { 4294967298, beyond, 0, "2", new JObject() })
+                {
+                    Assert.That(Refusal("targetEpoch",  epoch),            Is.EqualTo("Invalid sourceEpoch / targetEpoch in checkpoint evidence record!"), epoch.ToString());
+                    Assert.That(Refusal("sourceEpoch",  epoch),            Is.EqualTo("Invalid sourceEpoch / targetEpoch in checkpoint evidence record!"), epoch.ToString());
+                }
+
+                Assert.That(Refusal("sourceEpoch",      3),                Is.EqualTo("Invalid sourceEpoch / targetEpoch in checkpoint evidence record!"));
+                Assert.That(Refusal("sequence",         beyond),           Is.EqualTo("Invalid sequence in checkpoint evidence record!"));
+                Assert.That(Refusal("checkpoints[0].sequence",  beyond),   Is.EqualTo("Invalid fields on checkpoint evidence entry 0!"));
+                Assert.That(Refusal("archiveTree['@size']",     beyond),   Is.EqualTo("Invalid archiveTree in checkpoint evidence record!"));
+
+                foreach (var value in new JToken[] { 5, true, new JObject(), new JArray("x") })
+                {
+                    Assert.That(Refusal("roamingNetworkId",                     value),  Is.EqualTo("Invalid roamingNetworkId in checkpoint evidence record!"),              value.ToString());
+                    Assert.That(Refusal("hashAlgorithm",                        value),  Is.EqualTo("Checkpoint evidence record hashAlgorithm must be sha384 or sha512!"),   value.ToString());
+                    Assert.That(Refusal("checkpoints[0].fullCheckpointDigest",  value),  Is.EqualTo("Invalid fields on checkpoint evidence entry 0!"),                       value.ToString());
+
+                    foreach (var property in new[] { "algorithm", "keyId", "role", "signer", "signedAt", "value" })
+                        Assert.That(Refusal($"signatures[0].{property}",        value),  Is.EqualTo("Invalid signature fields on checkpoint evidence record!"),  $"{property}: {value}");
+                }
+
+                foreach (var path in record.DescendantsAndSelf().Where(token => token is JValue).Select(token => token.Path).ToArray())
+                    foreach (var value in new JToken[] { 5, true, new JObject(), new JArray(), JValue.CreateNull(), beyond })
+                        Assert.That(() => Refusal(path, value),            Throws.Nothing, $"{path}: {value}");
+
+            }
+
+        }
+
         [Test]
         public void A_record_naming_classical_algorithms_only_is_refused()
         {

@@ -348,6 +348,62 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
         #endregion
 
 
+        /// <summary>
+        /// What is no text or no integer of the document is refused, not taken for one, nor cut to its last bits.
+        /// </summary>
+        [Test]
+        public void A_recovery_document_is_read_as_it_is_written()
+        {
+
+            var scenario  = NewScenario();
+            var document  = (JObject) POIJSON.Read(RecoveryDocument(scenario, PostQuantumOnly, [ scenario.Alpha ], [ scenario.PQWitness1, scenario.PQWitness2 ]).ToString());
+            var beyond    = new JValue(System.Numerics.BigInteger.Pow(10, 20));
+
+            String? Refusal(String Path, JToken Value)
+            {
+                var changed = (JObject) document.DeepClone();
+                changed.SelectToken(Path)!.Replace(Value);
+                return EpochRecovery.TryParse(changed, out var recovery, out var error) ? null : recovery is null ? error : "It gives a recovery as well!";
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(Refusal("abandonedEpoch",                     1),               Is.Null);
+                Assert.That(Refusal("anchorCheckpoint.sequence",          Int64.MaxValue),  Is.Null);
+
+                foreach (var epoch in new JToken[] { 4294967297, 4294967295, 0, -4294967295, beyond, "1", 1.0, true })
+                    Assert.That(Refusal("abandonedEpoch",                 epoch),           Is.EqualTo("Invalid abandonedEpoch in epoch recovery document!"), epoch.ToString());
+
+                Assert.That(Refusal("abandonedEpoch",                     4294967294),      Is.EqualTo("Epoch recovery newEpoch must equal abandonedEpoch + 1!"));
+
+                foreach (var number in new[] { "sequence", "revision" })
+                    foreach (var value in new JToken[] { beyond, -1, "1", new JObject() })
+                        Assert.That(Refusal($"anchorCheckpoint.{number}", value),           Is.EqualTo("Invalid anchorCheckpoint fields in epoch recovery document!"), number);
+
+                foreach (var value in new JToken[] { 5, true, new JObject(new JProperty("en", "Loss")), new JArray("Loss"), beyond })
+                {
+                    Assert.That(Refusal("reason",                                  value),  Is.EqualTo("Epoch recovery reason must be a non-empty trimmed string!"),  value.ToString());
+                    Assert.That(Refusal("roamingNetworkId",                        value),  Is.EqualTo("Invalid roamingNetworkId in epoch recovery document!"),       value.ToString());
+                    Assert.That(Refusal("anchorCheckpoint.checkpointId",           value),  Is.EqualTo("Invalid anchorCheckpoint fields in epoch recovery document!"),  value.ToString());
+                    Assert.That(Refusal("anchorCheckpoint.commitId",               value),  Is.EqualTo("Invalid anchorCheckpoint fields in epoch recovery document!"),  value.ToString());
+
+                    foreach (var property in new[] { "witness", "algorithm", "keyId", "signedAt", "value" })
+                        Assert.That(Refusal($"witnessSignatures[1].{property}",    value),  Is.EqualTo("Invalid or duplicate recovery witness signature!"),  $"{property}: {value}");
+
+                    foreach (var property in new[] { "algorithm", "keyId", "value" })
+                        Assert.That(Refusal($"survivingHolderSignatures[0].{property}",  value),  Is.EqualTo("Invalid or duplicate surviving holder signature!"),  $"{property}: {value}");
+                }
+
+                // Also of what is embedded: refused or taken, but never thrown.
+                foreach (var path in document.DescendantsAndSelf().Where(token => token is JValue).Select(token => token.Path).ToArray())
+                    foreach (var value in new JToken[] { 5, true, new JObject(), new JArray(), JValue.CreateNull(), beyond })
+                        Assert.That(() => Refusal(path, value),                             Throws.Nothing, $"{path}: {value}");
+
+            }
+
+        }
+
         [Test]
         public void A_surviving_holder_signing_in_an_algorithm_the_new_epoch_does_not_accept_refuses_the_recovery()
         {

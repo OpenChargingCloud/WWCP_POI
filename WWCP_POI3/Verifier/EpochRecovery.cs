@@ -250,19 +250,19 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            var rnId = json["roamingNetworkId"]?.Value<String>();
+            var rnId = CheckpointEvidenceRecord.TextOf(json, "roamingNetworkId");
             if (!TrustListCuratorAnchor.IsValidPublicationId(rnId, 128))
             {
                 ErrorResponse = "Invalid roamingNetworkId in epoch recovery document!";
                 return false;
             }
 
-            if (json["abandonedEpoch"] is not JValue { Type: JTokenType.Integer } abVal || abVal.Value<Int64>() < 1)
+            // An epoch follows the abandoned one.
+            if (!CheckpointEvidenceRecord.TryParseInteger(json["abandonedEpoch"], 1, UInt32.MaxValue - 1, out var abandonedEpoch))
             {
                 ErrorResponse = "Invalid abandonedEpoch in epoch recovery document!";
                 return false;
             }
-            var abandonedEpoch = (UInt32) abVal.Value<Int64>();
 
             if (!RoamingNetworkEpoch.TryParse(json["newEpoch"], out var newEpoch, out ErrorResponse, What: "Epoch recovery newEpoch") || newEpoch is null)
             {
@@ -284,12 +284,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            var acpId  = acpObj["checkpointId"]?.Value<String>();
-            var acmtId = acpObj["commitId"]?.    Value<String>();
+            var acpId  = CheckpointEvidenceRecord.TextOf(acpObj, "checkpointId");
+            var acmtId = CheckpointEvidenceRecord.TextOf(acpObj, "commitId");
             if (!CheckpointEvidenceRecord.IsValidHexId(acpId) ||
                 !CheckpointEvidenceRecord.IsValidHexId(acmtId) ||
-                acpObj["sequence"] is not JValue { Type: JTokenType.Integer } aseqVal || aseqVal.Value<Int64>() < 0 ||
-                acpObj["revision"] is not JValue { Type: JTokenType.Integer } arevVal || arevVal.Value<Int64>() < 0 ||
+                !CheckpointEvidenceRecord.TryParseInteger(acpObj["sequence"], 0, Int64.MaxValue, out var anchorSequence) ||
+                !CheckpointEvidenceRecord.TryParseInteger(acpObj["revision"], 0, Int64.MaxValue, out var anchorRevision) ||
                 acpObj["eTags"] is not JArray aetArr || aetArr.Count == 0)
             {
                 ErrorResponse = "Invalid anchorCheckpoint fields in epoch recovery document!";
@@ -303,7 +303,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 aetBuilder.Add(et);
             }
-            var anchorRef = new EpochRecoveryAnchorRef(acpId!, (UInt64) aseqVal.Value<Int64>(), acmtId!, (UInt64) arevVal.Value<Int64>(), aetBuilder.MoveToImmutable());
+            var anchorRef = new EpochRecoveryAnchorRef(acpId!, (UInt64) anchorSequence, acmtId!, (UInt64) anchorRevision, aetBuilder.MoveToImmutable());
 
             if (json["newAnchor"] is not JObject naObj || naObj["@context"] is not null)
             {
@@ -394,7 +394,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-            var reason = json["reason"]?.Value<String>();
+            var reason = CheckpointEvidenceRecord.TextOf(json, "reason");
             if (!TrustListCuratorAnchor.IsValidPublicationId(reason, 1024))
             {
                 ErrorResponse = "Epoch recovery reason must be a non-empty trimmed string!";
@@ -428,9 +428,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         return false;
                     }
 
-                    var alg = sObj["algorithm"]?.Value<String>();
-                    var kid = sObj["keyId"]?.    Value<String>();
-                    var val = sObj["value"]?.    Value<String>();
+                    var alg = CheckpointEvidenceRecord.TextOf(sObj, "algorithm");
+                    var kid = CheckpointEvidenceRecord.TextOf(sObj, "keyId");
+                    var val = CheckpointEvidenceRecord.TextOf(sObj, "value");
 
                     if (String.IsNullOrWhiteSpace(alg) || !CheckpointEvidenceRecord.IsLowerHex(kid, 64) || String.IsNullOrWhiteSpace(val) || !seenSh.Add(kid!))
                     {
@@ -459,10 +459,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                var wit = wObj["witness"]?.  Value<String>();
-                var alg = wObj["algorithm"]?.Value<String>();
-                var kid = wObj["keyId"]?.    Value<String>();
-                var val = wObj["value"]?.    Value<String>();
+                var wit = CheckpointEvidenceRecord.TextOf(wObj, "witness");
+                var alg = CheckpointEvidenceRecord.TextOf(wObj, "algorithm");
+                var kid = CheckpointEvidenceRecord.TextOf(wObj, "keyId");
+                var val = CheckpointEvidenceRecord.TextOf(wObj, "value");
 
                 if (!TrustListCuratorAnchor.IsValidPublicationId(wit, 512) ||
                     String.IsNullOrWhiteSpace(alg) ||
@@ -481,7 +481,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             Recovery = new EpochRecovery(
                 (JObject) json.DeepClone(),
                 rnId!,
-                abandonedEpoch,
+                (UInt32) abandonedEpoch,
                 newEpoch,
                 anchorRef,
                 newAnchor,

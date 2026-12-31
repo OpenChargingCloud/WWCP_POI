@@ -20,6 +20,7 @@
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Numerics;
 using System.Security.Cryptography;
 
 using Newtonsoft.Json.Linq;
@@ -347,32 +348,27 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            var rnId = json["roamingNetworkId"]?.Value<String>();
+            var rnId = TextOf(json, "roamingNetworkId");
             if (!TrustListCuratorAnchor.IsValidPublicationId(rnId, 128))
             {
                 ErrorResponse = "Invalid roamingNetworkId in checkpoint evidence record!";
                 return false;
             }
 
-            if (json["sourceEpoch"] is not JValue { Type: JTokenType.Integer } srcEpVal ||
-                json["targetEpoch"] is not JValue { Type: JTokenType.Integer } tgtEpVal ||
-                srcEpVal.Value<Int64>() < 1 || tgtEpVal.Value<Int64>() < srcEpVal.Value<Int64>())
+            if (!TryParseInteger(json["sourceEpoch"], 1,           UInt32.MaxValue, out var sourceEpoch) ||
+                !TryParseInteger(json["targetEpoch"], sourceEpoch, UInt32.MaxValue, out var targetEpoch))
             {
                 ErrorResponse = "Invalid sourceEpoch / targetEpoch in checkpoint evidence record!";
                 return false;
             }
 
-            var sourceEpoch = (UInt32) srcEpVal.Value<Int64>();
-            var targetEpoch = (UInt32) tgtEpVal.Value<Int64>();
-
-            if (json["sequence"] is not JValue { Type: JTokenType.Integer } seqVal || seqVal.Value<Int64>() < 0)
+            if (!TryParseInteger(json["sequence"], 0, Int64.MaxValue, out var sequence))
             {
                 ErrorResponse = "Invalid sequence in checkpoint evidence record!";
                 return false;
             }
-            var sequence = (UInt64) seqVal.Value<Int64>();
 
-            var hashAlgText = json["hashAlgorithm"]?.Value<String>();
+            var hashAlgText = TextOf(json, "hashAlgorithm");
             if (!ETagHashAlgorithmExtensions.TryParse(hashAlgText ?? "", out var hashAlg) ||
                 hashAlg is not (ETagHashAlgorithm.SHA384 or ETagHashAlgorithm.SHA512))
             {
@@ -449,19 +445,18 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                var cpId  = eObj["checkpointId"]?.Value<String>();
-                var cmtId = eObj["commitId"]?.    Value<String>();
-                var fDig  = eObj["fullCheckpointDigest"]?.Value<String>();
+                var cpId  = TextOf(eObj, "checkpointId");
+                var cmtId = TextOf(eObj, "commitId");
+                var fDig  = TextOf(eObj, "fullCheckpointDigest");
 
                 if (!IsValidHexId(cpId) || !IsValidHexId(cmtId) || !IsLowerHex(fDig, expectedHexLen) ||
-                    eObj["sequence"] is not JValue { Type: JTokenType.Integer } cpSeqVal || cpSeqVal.Value<Int64>() < 0 ||
+                    !TryParseInteger(eObj["sequence"], 0, Int64.MaxValue, out var cpSeq) ||
                     eObj["eTags"] is not JArray etagsArr || etagsArr.Count == 0)
                 {
                     ErrorResponse = $"Invalid fields on checkpoint evidence entry {i}!";
                     return false;
                 }
 
-                var cpSeq = cpSeqVal.Value<Int64>();
                 if (cpSeq <= prevCpSeq)
                 {
                     ErrorResponse = "Checkpoint evidence entries must be strictly ordered by checkpoint sequence!";
@@ -486,8 +481,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 !HistoricalMeterEvidence.Only(treeObj, "An archiveTree", out ErrorResponse, "@merkleRoot", "@size") ||
                 treeObj["@merkleRoot"]?.Type != JTokenType.String ||
                 !IsLowerHex(treeObj["@merkleRoot"]!.Value<String>(), expectedHexLen) ||
-                treeObj["@size"] is not JValue { Type: JTokenType.Integer } szVal ||
-                szVal.Value<Int64>() != cpArr.Count)
+                !TryParseInteger(treeObj["@size"], cpArr.Count, cpArr.Count, out _))
             {
                 ErrorResponse ??= "Invalid archiveTree in checkpoint evidence record!";
                 return false;
@@ -526,15 +520,15 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                var alg    = sObj["algorithm"]?.Value<String>();
-                var keyId  = sObj["keyId"]?.    Value<String>();
-                var role   = sObj["role"]?.     Value<String>();
-                var signer = sObj["signer"]?.   Value<String>();
-                var val    = sObj["value"]?.    Value<String>();
+                var alg    = TextOf(sObj, "algorithm");
+                var keyId  = TextOf(sObj, "keyId");
+                var role   = TextOf(sObj, "role");
+                var signer = TextOf(sObj, "signer");
+                var val    = TextOf(sObj, "value");
 
                 if (String.IsNullOrWhiteSpace(alg) || !IsLowerHex(keyId, 64) || String.IsNullOrWhiteSpace(role) ||
                     String.IsNullOrWhiteSpace(val) || !TryParseIsoTimestamp(sObj["signedAt"], out var sigAt) ||
-                    (signer is not null && !TrustListCuratorAnchor.IsValidPublicationId(signer, 128)))
+                    (sObj["signer"] is JToken { Type: not JTokenType.Null } && !TrustListCuratorAnchor.IsValidPublicationId(signer, 128)))
                 {
                     ErrorResponse = "Invalid signature fields on checkpoint evidence record!";
                     return false;
@@ -552,9 +546,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
             Record = new CheckpointEvidenceRecord(
                 (JObject) json.DeepClone(),
                 rnId!,
-                sourceEpoch,
-                targetEpoch,
-                sequence,
+                (UInt32) sourceEpoch,
+                (UInt32) targetEpoch,
+                (UInt64) sequence,
                 prevDigest,
                 hashAlg,
                 sigAlgsBuilder.MoveToImmutable(),
@@ -809,6 +803,41 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 ErrorResponse = ex.Message;
                 return false;
             }
+        }
+
+        /// <summary>
+        /// The given property where it is a text: Value&lt;String&gt;() makes one of a number or a boolean, and throws on an
+        /// object.
+        /// </summary>
+        internal static String? TextOf(JObject JSON, String Property)
+
+            => JSON[Property] is JValue { Type: JTokenType.String } text
+                   ? text.Value<String>()
+                   : null;
+
+        /// <summary>
+        /// Try to parse an integer within the given limits: Newtonsoft reads one beyond 64 bits as a BigInteger, which
+        /// Value&lt;Int64&gt;() throws on, and a cast to fewer bits makes another number of one beyond them.
+        /// </summary>
+        internal static Boolean TryParseInteger(JToken? Token, Int64 Min, Int64 Max, out Int64 Value)
+        {
+
+            Value = 0;
+
+            if (Token is not JValue { Type: JTokenType.Integer } integer)
+                return false;
+
+            // Of any integer type: JSON not read, but made here, holds those of the properties it was made of, e.g. a Byte.
+            var number = integer.Value is BigInteger given
+                             ? given
+                             : new BigInteger(Convert.ToDecimal(integer.Value, CultureInfo.InvariantCulture));
+
+            if (number < Min || number > Max)
+                return false;
+
+            Value = (Int64) number;
+            return true;
+
         }
 
         internal static Boolean IsLowerHex(String? Text, Int32 ExactHexChars)

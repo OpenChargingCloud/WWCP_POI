@@ -498,12 +498,13 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
 
         private const String  NotASCII       = "The host of the URL '…' of a trust anchor must be written in ASCII, an internationalized one in Punycode, 'xn--…'!";
         private const String  NotAllowed     = "The URL '…' of a trust anchor must not contain white space, control characters or a backslash!";
+        private const String  NamesAUser     = "The URL '…' of a trust anchor must not name user information!";
         private const String  NoHostOrPort   = "The URL '…' of a trust anchor must name a valid host and, if any, a port from 1 to 65535!";
 
         /// <summary>
         /// The host of a URL of a trust anchor is written in ASCII, an internationalized one in Punycode, its port is one, and
         /// nowhere are white space, control characters or a backslash (SPECIFICATION.md, section 8.6), in each form of a trust
-        /// anchor: also the Kelvin sign, which is a "k" where the case is ignored, is refused. Beside the host a URL may hold
+        /// anchor. It names no user, and a host whose last label is a number is an IPv4 address: also the Kelvin sign, which is a "k" where the case is ignored, is refused. Beside the host a URL may hold
         /// other characters.
         /// </summary>
         [TestCase("hub.example",                    null)]
@@ -513,6 +514,14 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
         [TestCase("hub.example:1",                  null)]
         [TestCase("hub.example:65535",              null)]
         [TestCase("127.0.0.1",                      null)]
+        [TestCase("0.0.0.0",                        null)]
+        [TestCase("255.255.255.255:8443",           null)]
+        [TestCase("192.0.2.1.",                     null)]
+        [TestCase("1.example",                      null)]
+        [TestCase("192.0.2.01.example",             null)]
+        [TestCase("mirror.1a",                      null)]
+        [TestCase("mirror.0xg",                     null)]
+        [TestCase("hub.example/a@b",                null)]
         [TestCase("[2001:db8::1]",                  null)]
         [TestCase("[2001:db8::1]:8443",             null)]
         [TestCase("hub.example/bücher",             null)]
@@ -523,8 +532,28 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
         [TestCase("b%C3%BCcher.example",            NotASCII)]
         [TestCase("%68ub.example",                  NotASCII)]
         [TestCase("\u212Aub.example",               NotASCII)]
-        [TestCase("user@\u212Aub.example",          NotASCII)]
         [TestCase("hub\u3002example",               NotASCII)]
+        [TestCase("user@hub.example",               NamesAUser)]
+        [TestCase("user:secret@hub.example",        NamesAUser)]
+        [TestCase("@hub.example",                   NamesAUser)]
+        [TestCase("hub.example@evil.example",       NamesAUser)]
+        [TestCase("hub.example:8443@evil.example",  NamesAUser)]
+        [TestCase("user@\u212Aub.example",          NamesAUser)]
+        [TestCase("user@256.1.1.1",                 NamesAUser)]
+        [TestCase("us er@hub.example",              NotAllowed)]
+        [TestCase("256.1.1.1",                      NoHostOrPort)]
+        [TestCase("256.1.1.1:8443",                 NoHostOrPort)]
+        [TestCase("256.1.1.1.",                     NoHostOrPort)]
+        [TestCase("1.1.1.256",                      NoHostOrPort)]
+        [TestCase("192.0.2.01",                     NoHostOrPort)]
+        [TestCase("192.0.2.010",                    NoHostOrPort)]
+        [TestCase("192.0.2",                        NoHostOrPort)]
+        [TestCase("1.2.3.4.5",                      NoHostOrPort)]
+        [TestCase("3221225985",                     NoHostOrPort)]
+        [TestCase("0xC0000201",                     NoHostOrPort)]
+        [TestCase("192.0.2.0X1",                    NoHostOrPort)]
+        [TestCase("mirror.1",                       NoHostOrPort)]
+        [TestCase("mirror.1.",                      NoHostOrPort)]
         [TestCase("[fe80::1%25eth0]",               NoHostOrPort)]
         [TestCase("hub..example",                   NoHostOrPort)]
         [TestCase(".hub.example",                   NoHostOrPort)]

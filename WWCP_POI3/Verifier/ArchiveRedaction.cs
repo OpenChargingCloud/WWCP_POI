@@ -96,7 +96,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <summary>
         /// Redact all occurrences of <paramref name="Targets"/> from an <c>archiveSegment/v1</c> JSON document:
         /// replaces <c>base.roamingNetwork</c> with <c>base.prunedRoamingNetwork</c> (preserving the exact
-        /// <c>effectiveTree</c> ETag in <c>base.commit.eTags</c>) when any target appears in <c>base</c>, and replaces
+        /// <c>effectiveTree</c> ETag in <c>base.commit.eTags</c>) when any target appears in <c>base</c>, prunes a
+        /// <c>base.prunedRoamingNetwork</c> of an earlier redaction further, and replaces
         /// <c>changeSet</c>/<c>signatures</c> on commits touching a target with a <c>redacted</c> stub while preserving
         /// <c>@id</c>, <c>revision</c>, <c>eTags</c> and <c>parentIds</c> for checkpoint Merkle verification (10.4), and
         /// each archived price or status statement of a target with its <c>digest</c> and a <c>redacted</c> marker.
@@ -104,7 +105,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// <remarks>
         /// Erasing an entity erases all below it: a commit is redacted where it touches a target or what is below one, at any
         /// depth, in the version before the commit or in the one after it, whether its change names the parent or not. The
-        /// marker names the target.
+        /// marker names the target. The roaming network and its operator are no targets: the root of the base is of them.
         /// </remarks>
         public static Boolean TryRedact(JObject                              SegmentJSON,
                                         IReadOnlyList<ArchiveRedactionTarget> Targets,
@@ -131,6 +132,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     ErrorResponse = "Invalid archive redaction target!";
                     return false;
                 }
+
+                // What they say is part of the root of every version: without it nothing of the base can be verified any more.
+                if (t.EntityType is nameof(RoamingNetwork) or nameof(RoamingNetworkOperator))
+                {
+                    ErrorResponse = $"The {t.EntityType} '{t.EntityId}' can not be erased from an archive segment, as its base is verified with it!";
+                    return false;
+                }
             }
 
             var clone = (JObject) SegmentJSON.DeepClone();
@@ -142,6 +150,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 ErrorResponse ??= "Invalid base commit in archive segment!";
                 return false;
             }
+
+            // What nobody reads there might name what is erased.
+            if (!NamesOnlyWhatABaseHolds(baseObj, out ErrorResponse))
+                return false;
 
             var targetKeys = Targets.Select(t => RoamingNetwork.MergeKey.Of(t.EntityType, t.EntityId)).ToHashSet();
             var targetIds  = Targets.Select(t => t.EntityId).ToHashSet(StringComparer.Ordinal);
@@ -160,30 +172,33 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                var effectiveJson = parsedRn.ToEffectiveContentJSON();
-                var digestInput   = (JObject) effectiveJson.DeepClone();
-
-                if (!POIEffectiveTree.TryDigest(digestInput,
-                                                POIEffectiveTree.RoamingNetworkKind,
-                                                effTreeTag.HashAlgorithm,
-                                                KeepDepth: 12,
-                                                "roamingNetwork",
-                                                out _,
-                                                out var rootNode,
-                                                out ErrorResponse) ||
-                    rootNode is null)
-                {
-                    ErrorResponse ??= "Failed to digest base effectiveTree!";
+                if (!TryPrune(parsedRn.ToEffectiveContentJSON(), POIEffectiveTree.RoamingNetworkKind, nameof(RoamingNetwork), effTreeTag.HashAlgorithm, targetKeys, targetIds, out var prunedRoot, out ErrorResponse))
                     return false;
-                }
 
-                var prunedRoot = PruneTargetsFromNode(effectiveJson, rootNode, POIEffectiveTree.RoamingNetworkKind, nameof(RoamingNetwork), effTreeTag.HashAlgorithm, targetKeys, targetIds, out var removedInBase);
-                if (removedInBase)
+                if (prunedRoot is not null)
                 {
                     baseObj.Remove("roamingNetwork");
                     baseObj["hashAlgorithm"]        = effTreeTag.HashAlgorithm.ToText();
                     baseObj["prunedRoamingNetwork"] = prunedRoot;
                 }
+            }
+
+            // Pruned by an earlier redaction: pruned further, its root still the effectiveTree of its commit.
+            else if (baseObj["prunedRoamingNetwork"] is JObject prunedJson)
+            {
+
+                if (!TryGetHashAlgorithm(baseObj, rootCommit, out var hashAlgorithm, out ErrorResponse))
+                    return false;
+
+                if (!POIEffectiveTree.TryDigest((JObject) prunedJson.DeepClone(), POIEffectiveTree.RoamingNetworkKind, hashAlgorithm, out _, out ErrorResponse) ||
+                    !TryPrune(prunedJson, POIEffectiveTree.RoamingNetworkKind, nameof(RoamingNetwork), hashAlgorithm, targetKeys, targetIds, out var prunedFurther, out ErrorResponse))
+                {
+                    return false;
+                }
+
+                if (prunedFurther is not null)
+                    baseObj["prunedRoamingNetwork"] = prunedFurther;
+
             }
 
             // What the base remembers of the last changes of what is erased goes with it.
@@ -363,6 +378,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            if (SegmentJSON["base"] is JObject givenBase && !NamesOnlyWhatABaseHolds(givenBase, out ErrorResponse))
+                return false;
+
             if (SegmentJSON["base"] is not JObject baseObj ||
                 baseObj["commit"] is not JObject baseCommitObj ||
                 !RoamingNetworkCommit.TryParse(baseCommitObj, out var baseCommit, out ErrorResponse))
@@ -398,29 +416,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
             else
             {
-                // Left out, the one of the first effective tree of the commit (10.6); null is not left out.
-                ETagHashAlgorithm? hashAlg = baseObj.TryGetValue("hashAlgorithm", out var algToken)
-                                                 ? algToken.Type == JTokenType.String && ETagHashAlgorithmExtensions.TryParse(algToken.Value<String>()!, out var givenAlg)
-                                                       ? givenAlg
-                                                       : null
-                                                 : baseCommit.ETags.Where (e => e.Format == ETagFormat.EffectiveTree).
-                                                                    Select(e => (ETagHashAlgorithm?) e.HashAlgorithm).
-                                                                    FirstOrDefault();
-
-                if (hashAlg is null)
-                {
-                    ErrorResponse = "Redacted archive segment base requires a valid 'hashAlgorithm'!";
+                if (!TryGetHashAlgorithm(baseObj, baseCommit, out var hashAlg, out ErrorResponse))
                     return false;
-                }
 
                 if (baseObj["prunedRoamingNetwork"] is not JObject prunedObj ||
-                    !POIEffectiveTree.TryDigest((JObject) prunedObj.DeepClone(), POIEffectiveTree.RoamingNetworkKind, hashAlg.Value, out var digest, out ErrorResponse))
+                    !POIEffectiveTree.TryDigest((JObject) prunedObj.DeepClone(), POIEffectiveTree.RoamingNetworkKind, hashAlg, out var digest, out ErrorResponse))
                 {
                     ErrorResponse ??= "Invalid prunedRoamingNetwork in archive segment base!";
                     return false;
                 }
 
-                var computedTag = new ETag(ETagFormat.EffectiveTree, hashAlg.Value, digest);
+                var computedTag = new ETag(ETagFormat.EffectiveTree, hashAlg, digest);
                 if (!baseCommit.ETags.Any(t => t.Equals(computedTag)))
                 {
                     ErrorResponse = "Redacted base prunedRoamingNetwork does not reconstruct base commit effectiveTree ETag!";
@@ -840,6 +846,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            if (!HistoricalMeterEvidence.Only(entry, $"An archived {Kind.Statements} entry", out ErrorResponse, "checkpointId", Kind.Statements))
+                return false;
+
             if (TextOf(entry, "checkpointId") is not String checkpointId)
             {
                 ErrorResponse = "The property 'checkpointId' must be a text!";
@@ -1041,88 +1050,166 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        private static JObject PruneTargetsFromNode(JObject                                FullEntity,
-                                                    POITreeNode                            Node,
-                                                    String                                 CurrentKind,
-                                                    String                                 EntityType,
-                                                    ETagHashAlgorithm                      HashAlgorithm,
-                                                    HashSet<RoamingNetwork.MergeKey>       TargetKeys,
-                                                    HashSet<String>                        TargetIds,
-                                                    out Boolean                            AnyRemoved)
-        {
-            AnyRemoved = false;
-            var result = (JObject) Node.Skeleton.DeepClone();
+        #region (private static) NamesOnlyWhatABaseHolds(Base, out ErrorResponse) / TryGetHashAlgorithm(Base, Commit, ...)
 
-            foreach (var childArray in POIEffectiveTree.ChildArraysOf(CurrentKind))
+        /// <summary>
+        /// Whether the given base of a segment names nothing but the properties of a snapshot, complete or pruned: what else it
+        /// names, nobody reads, and no redaction finds what is to be erased in it.
+        /// </summary>
+        private static Boolean NamesOnlyWhatABaseHolds(JObject                           Base,
+                                                       [NotNullWhen(false)] out String?  ErrorResponse)
+
+            => HistoricalMeterEvidence.Only(Base, "An archive segment base", out ErrorResponse,
+                                            "@context",
+                                            RoamingNetworkHistory.PropertyKeys.Timestamp,
+                                            RoamingNetworkHistory.PropertyKeys.Commit,
+                                            RoamingNetworkHistory.PropertyKeys.RoamingNetwork,
+                                            "prunedRoamingNetwork",
+                                            "hashAlgorithm",
+                                            RoamingNetworkHistory.PropertyKeys.EffectiveLastChanges,
+                                            RoamingNetworkHistory.PropertyKeys.RuntimeStatus,
+                                            RoamingNetworkHistory.PropertyKeys.Epoch,
+                                            RoamingNetworkHistory.PropertyKeys.Checkpoint,
+                                            RoamingNetworkHistory.PropertyKeys.Attestations,
+                                            RoamingNetworkHistory.KeyStatementsJSONProperty);
+
+        /// <summary>
+        /// The hash algorithm of a pruned base: left out, the one of the first effective tree of its commit (10.6); null is
+        /// not left out.
+        /// </summary>
+        private static Boolean TryGetHashAlgorithm(JObject                           Base,
+                                                   RoamingNetworkCommit              Commit,
+                                                   out ETagHashAlgorithm             HashAlgorithm,
+                                                   [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            ETagHashAlgorithm? hashAlgorithm = Base.TryGetValue("hashAlgorithm", out var given)
+                                                   ? given.Type == JTokenType.String && ETagHashAlgorithmExtensions.TryParse(given.Value<String>()!, out var givenAlgorithm)
+                                                         ? givenAlgorithm
+                                                         : null
+                                                   : Commit.ETags.Where (eTag => eTag.Format == ETagFormat.EffectiveTree).
+                                                                  Select(eTag => (ETagHashAlgorithm?) eTag.HashAlgorithm).
+                                                                  FirstOrDefault();
+
+            HashAlgorithm  = hashAlgorithm ?? default;
+            ErrorResponse  = hashAlgorithm is null
+                                 ? "Redacted archive segment base requires a valid 'hashAlgorithm'!"
+                                 : null;
+
+            return hashAlgorithm is not null;
+
+        }
+
+        #endregion
+
+        #region (private static) TryPrune(Entity, Kind, EntityType, HashAlgorithm, TargetKeys, TargetIds, out Pruned, out ErrorResponse)
+
+        /// <summary>
+        /// Leave the targets below an entity of the base out of it, each child array given in any form (8.4): without some of
+        /// its children a complete one becomes a partial one, a partial one loses their leaves, and one with nothing left is
+        /// its root and size. The digest of the entity, and every audit path, stays what it was.
+        /// </summary>
+        /// <param name="Pruned">The entity without them; null when there is nothing to leave out.</param>
+        private static Boolean TryPrune(JObject                           Entity,
+                                        String                            Kind,
+                                        String                            EntityType,
+                                        ETagHashAlgorithm                 HashAlgorithm,
+                                        HashSet<RoamingNetwork.MergeKey>  TargetKeys,
+                                        HashSet<String>                   TargetIds,
+                                        out JObject?                      Pruned,
+                                        [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            Pruned         = null;
+            ErrorResponse  = null;
+
+            foreach (var childArray in POIEffectiveTree.ChildArraysOf(Kind))
             {
-                if (!FullEntity.TryGetValue(childArray, out var rawVal) || rawVal is not JArray fullArr || fullArr.Count == 0)
+
+                var form      = Entity[childArray];
+                var leaves    = (form as JObject)?[POIEffectiveTree.LeavesProperty] as JArray;
+                var children  = form is JArray complete
+                                    ? complete.OfType<JObject>().ToArray()
+                                    : leaves?.OfType<JObject>().Select(leaf => leaf[POIEffectiveTree.EntityProperty]).OfType<JObject>().ToArray();
+
+                // Left out, or given by its root and size only.
+                if (children is null)
                     continue;
 
-                var treeArray   = Node.Arrays[childArray];
-                var childType   = RoamingNetwork.ChildrenOf(EntityType).First(child => child.Key == childArray).Type;
-                var keptLeaves  = new List<(Int32 Index, JObject Entity)>(fullArr.Count);
-                var arrayChanged = false;
+                var childType  = RoamingNetwork.ChildrenOf(EntityType).First(child => child.Key == childArray).Type;
+                var kept       = new List<(Int32 Position, JObject Entity)>(children.Length);
+                var anyPruned  = false;
 
-                for (var idx = 0; idx < fullArr.Count; idx++)
+                for (var position = 0; position < children.Length; position++)
                 {
-                    var childObj = (JObject) fullArr[idx];
-                    var childId  = childObj["@id"]?.Value<String>() ?? "";
 
-                    if (TargetIds.Contains(childId) || TargetKeys.Contains(RoamingNetwork.MergeKey.Of(childType, childId)))
+                    var child = children[position];
+
+                    if (TextOf(child, POIEffectiveTree.PropertyKeys.Id) is String childId &&
+                        (TargetIds.Contains(childId) || TargetKeys.Contains(RoamingNetwork.MergeKey.Of(childType, childId))))
                     {
-                        arrayChanged = true;
-                        AnyRemoved   = true;
+                        anyPruned = true;
                         continue;
                     }
 
-                    if (treeArray.Children is not null && idx < treeArray.Children.Count)
-                    {
-                        var subPruned = PruneTargetsFromNode(childObj, treeArray.Children[idx], childArray, childType, HashAlgorithm, TargetKeys, TargetIds, out var subRemoved);
-                        if (subRemoved)
-                        {
-                            arrayChanged = true;
-                            AnyRemoved   = true;
-                            keptLeaves.Add((idx, subPruned));
-                        }
-                        else
-                        {
-                            keptLeaves.Add((idx, (JObject) childObj.DeepClone()));
-                        }
-                    }
-                    else
-                    {
-                        keptLeaves.Add((idx, (JObject) childObj.DeepClone()));
-                    }
+                    if (!TryPrune(child, childArray, childType, HashAlgorithm, TargetKeys, TargetIds, out var prunedChild, out ErrorResponse))
+                        return false;
+
+                    anyPruned |= prunedChild is not null;
+                    kept.Add((position, prunedChild ?? child));
+
                 }
 
-                if (!arrayChanged)
-                {
-                    result[childArray] = new JArray(keptLeaves.Select(l => l.Entity));
-                }
-                else if (keptLeaves.Count == 0)
-                {
-                    // Every child in this array was erased -> keep pruned { @merkleRoot, @size } already on Node.Skeleton!
-                }
+                if (!anyPruned)
+                    continue;
+
+                // Of this child array alone: its root and size, and the hashes of its children where it is complete.
+                var skeleton = new JObject(new JProperty(childArray, form!.DeepClone()));
+
+                if (!POIEffectiveTree.TryDigest(skeleton, Kind, HashAlgorithm, KeepDepth: 1, childArray, out _, out var node, out ErrorResponse))
+                    return false;
+
+                JToken head = skeleton[childArray]!;
+                Pruned ??= (JObject) Entity.DeepClone();
+
+                if (kept.Count == 0)
+                    Pruned[childArray] = head.DeepClone();
+
+                else if (leaves is not null)
+                    // The audit paths of what stays hold the hashes of what is erased.
+                    Pruned[childArray] = new JObject(
+                        new JProperty(POIEffectiveTree.SizeProperty,    head[POIEffectiveTree.SizeProperty]!.DeepClone()),
+                        new JProperty(POIEffectiveTree.LeavesProperty,  new JArray(kept.Select(child => new JObject(
+                            new JProperty(POIEffectiveTree.IndexProperty,      leaves[child.Position][POIEffectiveTree.IndexProperty]!.    DeepClone()),
+                            new JProperty(POIEffectiveTree.AuditPathProperty,  leaves[child.Position][POIEffectiveTree.AuditPathProperty]!.DeepClone()),
+                            new JProperty(POIEffectiveTree.EntityProperty,     child.Entity.DeepClone())
+                        ))))
+                    );
+
                 else
                 {
-                    result[childArray] = new JObject(
-                        new JProperty(POIEffectiveTree.SizeProperty,   (UInt64) treeArray.LeafHashes.Count),
-                        new JProperty(POIEffectiveTree.LeavesProperty, new JArray(
-                            keptLeaves.Select(l => new JObject(
-                                new JProperty(POIEffectiveTree.IndexProperty,     l.Index),
-                                new JProperty(POIEffectiveTree.AuditPathProperty, new JArray(
-                                    POIMerkleTree.AuditPathOfLeafHashes(HashAlgorithm, treeArray.LeafHashes, l.Index).
-                                                  Select(h => Convert.ToHexStringLower(h))
-                                )),
-                                new JProperty(POIEffectiveTree.EntityProperty,    l.Entity)
-                            ))
-                        ))
+
+                    var leafHashes = node!.Arrays[childArray].LeafHashes;
+
+                    Pruned[childArray] = new JObject(
+                        new JProperty(POIEffectiveTree.SizeProperty,    (UInt64) leafHashes.Count),
+                        new JProperty(POIEffectiveTree.LeavesProperty,  new JArray(kept.Select(child => new JObject(
+                            new JProperty(POIEffectiveTree.IndexProperty,      child.Position),
+                            new JProperty(POIEffectiveTree.AuditPathProperty,  new JArray(POIMerkleTree.AuditPathOfLeafHashes(HashAlgorithm, leafHashes, child.Position).
+                                                                                                        Select(hash => Convert.ToHexStringLower(hash)))),
+                            new JProperty(POIEffectiveTree.EntityProperty,     child.Entity.DeepClone())
+                        ))))
                     );
+
                 }
+
             }
 
-            return result;
+            return true;
+
         }
+
+        #endregion
 
         private static Boolean ContainsEntityId(JToken? Token, String TargetId)
         {

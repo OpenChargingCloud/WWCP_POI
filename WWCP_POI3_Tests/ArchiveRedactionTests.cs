@@ -258,6 +258,114 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
 
         #endregion
 
+        #region Erasing_again_prunes_the_base_further()
+
+        /// <summary>
+        /// The base of a segment redacted once is pruned already: what is erased next goes from it as well, whether it is
+        /// given completely there or partially, and its root stays the effective tree of its commit.
+        /// </summary>
+        [Test]
+        public void Erasing_again_prunes_the_base_further()
+        {
+
+            static JToken Stations(JObject Segment, String Pool)
+                => Segment["base"]!["prunedRoamingNetwork"]!.SelectTokens($"$..['@id']").
+                                                             Single(id => id.Value<String>() == Pool).Parent!.Parent!["chargingStations"]!;
+
+            static String BaseOf(JObject Segment)
+                => CanonicalJSON.Serialize(Segment["base"]!);
+
+            var first      = Erased(Segment, (nameof(ChargingStation), "DE*GEF*S2"));
+            var station    = Erased(first,   (nameof(ChargingStation), "DE*GEF*S1"));
+            var evse       = Erased(first,   (nameof(EVSE),            "DE*GEF*E1*2"));
+            var pool       = Erased(first,   (nameof(ChargingPool),    "DE*GEF*P1"));
+            var otherPool  = Erased(first,   (nameof(ChargingStation), "DE*GEF*S3"));
+            var all        = Erased(first,   (nameof(ChargingStationOperator), "DE*GEF"));
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                foreach (var segment in new[] { first, station, evse, pool, otherPool, all })
+                    Assert.That(Verify(segment),                                 Is.Null);
+
+                Assert.That(BaseOf(first),                                       Does.Contain("DE*GEF*S1").And.Contain("DE*GEF*E1*2"));
+
+                // Nothing is left of the stations of P1: their array is its root and size.
+                Assert.That(BaseOf(station),                                     Does.Not.Contain("DE*GEF*S1").And.Not.Contain("DE*GEF*E1").And.Contain("DE*GEF*S3"));
+                Assert.That(((JObject) Stations(station, "DE*GEF*P1")).Properties().Select(property => property.Name),  Is.EquivalentTo(new[] { "@merkleRoot", "@size" }));
+
+                // Below what stays.
+                Assert.That(BaseOf(evse),                                        Does.Not.Contain("DE*GEF*E1*2").And.Contain("DE*GEF*S1"));
+                Assert.That(Stations(evse, "DE*GEF*P1")["@leaves"]!.Count(),     Is.EqualTo(1));
+
+                // What is still complete becomes partial.
+                Assert.That(BaseOf(pool),                                        Does.Not.Contain("DE*GEF*P1").And.Not.Contain("DE*GEF*S1").And.Contain("DE*GEF*S3"));
+                Assert.That(BaseOf(otherPool),                                   Does.Not.Contain("DE*GEF*S3").And.Contain("DE*GEF*S1"));
+                Assert.That(BaseOf(all),                                         Does.Not.Contain("DE*GEF"));
+
+                // In one go or one after the other: the same base.
+                Assert.That(BaseOf(station),                                     Is.EqualTo(BaseOf(Erased(Segment, (nameof(ChargingStation), "DE*GEF*S1"), (nameof(ChargingStation), "DE*GEF*S2")))));
+                Assert.That(BaseOf(evse),                                        Is.EqualTo(BaseOf(Erased(Segment, (nameof(EVSE), "DE*GEF*E1*2"),          (nameof(ChargingStation), "DE*GEF*S2")))));
+
+                // The same again, and what it does not hold.
+                foreach (var target in new[] { "DE*GEF*S2", "DE*GEF*S9" })
+                    Assert.That(CanonicalJSON.Serialize(Erased(first, (nameof(ChargingStation), target))),  Is.EqualTo(CanonicalJSON.Serialize(first)), target);
+
+                // The hash algorithm left out is the one of the commit.
+                var leftOut = (JObject) first.DeepClone();
+                ((JObject) leftOut["base"]!).Remove("hashAlgorithm");
+                Assert.That(Verify(Erased(leftOut, (nameof(ChargingStation), "DE*GEF*S1"))),  Is.Null);
+
+            }
+
+        }
+
+        #endregion
+
+        #region What_can_not_be_erased_is_refused()
+
+        /// <summary>
+        /// Never a segment given back as redacted that still holds what was to be erased.
+        /// </summary>
+        [Test]
+        public void What_can_not_be_erased_is_refused()
+        {
+
+            static String? Refusal(JObject Segment, String Type, String Id)
+                => ArchiveSegmentRedactor.TryRedact(Segment, [ new ArchiveRedactionTarget(nameof(ChargingStation), "DE*GEF*S1"), new ArchiveRedactionTarget(Type, Id) ], T0, null, out var redacted, out var error)
+                       ? null
+                       : redacted is null ? error : "It gives a segment as well!";
+
+            static JObject Changed(JObject Segment, Action<JObject> Change)
+            {
+                Change((JObject) Segment["base"]!);
+                return Segment;
+            }
+
+            var redacted = Erased(Segment, (nameof(ChargingStation), "DE*GEF*S2"));
+            var network  = Segment["base"]!["roamingNetwork"]!["@id"]!.Value<String>()!;
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                foreach (var segment in new[] { Segment, redacted })
+                {
+                    Assert.That(Refusal(segment, nameof(RoamingNetwork),         network),   Is.EqualTo($"The RoamingNetwork '{network}' can not be erased from an archive segment, as its base is verified with it!"));
+                    Assert.That(Refusal(segment, nameof(RoamingNetworkOperator), "DE*RNO"),  Is.EqualTo("The RoamingNetworkOperator 'DE*RNO' can not be erased from an archive segment, as its base is verified with it!"));
+                    Assert.That(Refusal(segment, nameof(ChargingPool),           "DE*GEF*P2"),  Is.Null);
+                }
+
+                Assert.That(Refusal(Changed(Segment,                        json => json["comment"] = "Jane Doe"),              nameof(ChargingPool), "DE*GEF*P2"),  Is.EqualTo("An archive segment base must not name the property 'comment'!"));
+                Assert.That(Refusal(Changed((JObject) redacted.DeepClone(), json => json["hashAlgorithm"] = 256),               nameof(ChargingPool), "DE*GEF*P2"),  Is.EqualTo("Redacted archive segment base requires a valid 'hashAlgorithm'!"));
+                Assert.That(Refusal(Changed((JObject) redacted.DeepClone(), json => json["prunedRoamingNetwork"]!["chargingStationOperators"] = 1),  nameof(ChargingPool), "DE*GEF*P2"),
+                                                                                                                                Is.EqualTo("roamingNetwork.chargingStationOperators must be an array of its children, pruned or partial!"));
+
+            }
+
+        }
+
+        #endregion
+
         #region Erasing_what_the_segment_does_not_hold_leaves_it_as_it_is()
 
         [Test]
@@ -416,6 +524,10 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
                 Assert.That(VerifyChanged(Segment,  segment => ((JObject) segment["info"]!).Remove("size")),                         Is.EqualTo("The size of the archive segment 1 must be the number of its commitIds, 7!"));
                 Assert.That(VerifyChanged(Segment,  segment => segment["info"]!["archivedAt"] = "2026-10-20T12:06:00Z"),             Is.EqualTo("The timestamp 'archivedAt' of an archive segment must be in UTC and with milliseconds!"));
 
+                // The base names nothing but what a snapshot holds.
+                Assert.That(VerifyChanged(Segment,  segment => segment["base"]!["comment"]      = "Jane Doe"),                       Is.EqualTo("An archive segment base must not name the property 'comment'!"));
+                Assert.That(VerifyChanged(redacted, segment => segment["base"]!["comment"]      = "Jane Doe"),                       Is.EqualTo("An archive segment base must not name the property 'comment'!"));
+
                 // The hash algorithm of a pruned base: left out, that of the commit; null is not left out.
                 Assert.That(VerifyChanged(redacted, segment => ((JObject) segment["base"]!).Remove("hashAlgorithm")),                Is.Null);
                 Assert.That(VerifyChanged(redacted, segment => segment["base"]!["hashAlgorithm"] = JValue.CreateNull()),             Is.EqualTo("Redacted archive segment base requires a valid 'hashAlgorithm'!"));
@@ -435,6 +547,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.History
                                                                            ("checkpointStatusStatements", "statusStatements", "status statement") })
                 {
                     Assert.That(VerifyChanged(Segment, segment => ((JArray) segment[batches]!).Add("text")),                         Is.EqualTo($"An archived {statements} entry must be a JSON object!"));
+                    Assert.That(VerifyChanged(Segment, segment => segment[batches]![0]!["comment"] = "Jane Doe"),                    Is.EqualTo($"An archived {statements} entry must not name the property 'comment'!"));
                     Assert.That(VerifyChanged(Segment, segment => ((JObject) segment[batches]![0]!).Remove("checkpointId")),         Is.EqualTo("The property 'checkpointId' must be a text!"));
                     Assert.That(VerifyChanged(Segment, segment => ((JArray) segment[batches]![0]![statements]!).Add("text")),        Is.EqualTo($"An archived {description} must be a JSON object!"));
                 }
