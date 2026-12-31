@@ -226,6 +226,65 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
 
 
         /// <summary>
+        /// A record names every checkpoint once, whatever sequences the entries of it have, and is refused when it is read.
+        /// </summary>
+        [Test]
+        public void A_record_names_every_checkpoint_once()
+        {
+
+            var scenario  = NewScenario();
+            var record    = Record(scenario, [ "ML-DSA-65" ], [ scenario.AlphaPQ, scenario.BetaPQ ]);
+            var given     = (JObject) record["checkpoints"]![0]!;
+            var sequence  = scenario.Checkpoint.Sequence;
+            var itsId     = scenario.Checkpoint.Id.ToString();
+
+            JObject Entry(String CheckpointId, UInt64 Sequence)
+            {
+                var entry = (JObject) given.DeepClone();
+                entry["checkpointId"]  = CheckpointId;
+                entry["sequence"]      = Sequence;
+                return entry;
+            }
+
+            // With the root of its entries, so that nothing but the entries is wrong.
+            String? Refusal(params JObject[] Entries)
+            {
+
+                var changed = (JObject) record.DeepClone();
+                changed["checkpoints"]  = new JArray(Entries.Cast<Object>().ToArray());
+                changed["archiveTree"]  = new JObject(
+                                              new JProperty("@merkleRoot",  Convert.ToHexStringLower(
+                                                                                POIMerkleTree.RootOfLeafHashes(
+                                                                                    ETagHashAlgorithm.SHA512,
+                                                                                    [.. Entries.Select(entry => POIMerkleTree.LeafHash(ETagHashAlgorithm.SHA512, CanonicalJSON.ToUTF8Bytes(entry))) ]
+                                                                                ))),
+                                              new JProperty("@size",        Entries.Length)
+                                          );
+
+                return CheckpointEvidenceRecord.TryParse(changed, out var parsed, out var error) ? null : parsed is null ? error : "It gives a record as well!";
+
+            }
+
+            var another  = new String('a', 64);
+            var third    = new String('b', 64);
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(Refusal(Entry(itsId,   sequence)),                                                                    Is.Null);
+                Assert.That(Refusal(Entry(itsId,   sequence), Entry(another, sequence + 1), Entry(third, sequence + 2)),          Is.Null);
+
+                Assert.That(Refusal(Entry(itsId,   sequence), Entry(itsId,   sequence + 1)),                                      Is.EqualTo("Checkpoint evidence entries must name every checkpoint once!"));
+                Assert.That(Refusal(Entry(itsId,   sequence), Entry(another, sequence + 1), Entry(itsId,   sequence + 2)),        Is.EqualTo("Checkpoint evidence entries must name every checkpoint once!"));
+                Assert.That(Refusal(Entry(another, sequence), Entry(itsId,   sequence + 1), Entry(another, sequence + 2)),        Is.EqualTo("Checkpoint evidence entries must name every checkpoint once!"));
+
+                Assert.That(Refusal(Entry(itsId,   sequence), Entry(itsId,   sequence)),                                          Is.EqualTo("Checkpoint evidence entries must be strictly ordered by checkpoint sequence!"));
+
+            }
+
+        }
+
+        /// <summary>
         /// What is no text or no integer of the record is refused, not taken for one, nor cut to its last bits.
         /// </summary>
         [Test]

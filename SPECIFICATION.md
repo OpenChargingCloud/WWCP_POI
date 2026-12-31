@@ -3726,8 +3726,10 @@ re-attest historical checkpoints in a **checkpoint evidence record** (after RFC 
     declares the signature algorithms accepted on this record, and MUST name at least one post-quantum algorithm
     (`ML-DSA-44`, `ML-DSA-44-Ed25519`, `ML-DSA-65`, `ML-DSA-87`): a record naming classical algorithms only is refused.
   - `checkpoints` holds 1 to 1,024 entries of `sourceEpoch` (`1 ≤ sourceEpoch ≤ targetEpoch ≤ 2^32 − 1`), strictly
-    ordered by checkpoint `sequence` without duplicates. For each actual `Checkpoint` verified against the record, its
-    `roamingNetworkId`, `epoch == sourceEpoch`, `@id == checkpointId`, `sequence`, `commitId`, `eTags`, and
+    ordered by checkpoint `sequence`, and each of another checkpoint: a record naming a `checkpointId` twice, with
+    whatever `sequence`, MUST be refused when it is read, also by a verifier that does not ask for this checkpoint.
+    For each actual `Checkpoint` verified against the record, its `roamingNetworkId`, `epoch == sourceEpoch`,
+    `@id == checkpointId`, `sequence`, `commitId`, `eTags`, and
     `fullCheckpointDigest == H_{hashAlgorithm}(canonicalJSON(checkpoint))` MUST match the entry, binding both the
     checkpoint content and its original signatures.
   - Each entry's RFC 9162 leaf hash is `H_{hashAlgorithm}(0x00 || canonicalJSON(entry))`, and `archiveTree` MUST equal

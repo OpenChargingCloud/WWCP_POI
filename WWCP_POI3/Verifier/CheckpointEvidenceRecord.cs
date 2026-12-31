@@ -432,6 +432,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             var entriesBuilder = ImmutableArray.CreateBuilder<CheckpointEvidenceEntry>(cpArr.Count);
             var leafHashes     = new Byte[cpArr.Count][];
+            var checkpointIds  = new HashSet<String>(cpArr.Count, StringComparer.Ordinal);
             Int64 prevCpSeq    = -1;
 
             for (var i = 0; i < cpArr.Count; i++)
@@ -462,6 +463,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
                 prevCpSeq = cpSeq;
+
+                // Of two entries of one checkpoint at least one is wrong, as a checkpoint has one sequence only.
+                if (!checkpointIds.Add(cpId!))
+                {
+                    ErrorResponse = "Checkpoint evidence entries must name every checkpoint once!";
+                    return false;
+                }
 
                 var etagsBuilder = ImmutableArray.CreateBuilder<ETag>(etagsArr.Count);
                 foreach (var etTok in etagsArr)
