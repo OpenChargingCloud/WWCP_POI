@@ -75,13 +75,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (json["requiredWitnesses"] is JToken requiredWitnessesJSON)
             {
-                if (requiredWitnessesJSON.Type != JTokenType.Integer ||
-                    requiredWitnessesJSON.Value<Int64>() is < 0 or > UInt32.MaxValue)
+                if (!POIJSON.TryParseInteger(requiredWitnessesJSON, 0, UInt32.MaxValue, out var required))
                 {
                     ErrorResponse = "Invalid trusted archive policy!";
                     return false;
                 }
-                requiredWitnesses = (UInt32) requiredWitnessesJSON.Value<Int64>();
+                requiredWitnesses = (UInt32) required;
             }
 
             List<KeyRevocation>? revocations = null;

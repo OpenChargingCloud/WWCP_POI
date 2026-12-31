@@ -20,7 +20,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Numerics;
 using System.Security.Cryptography;
 
 using Newtonsoft.Json.Linq;
@@ -355,14 +354,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (!TryParseInteger(json["sourceEpoch"], 1,           UInt32.MaxValue, out var sourceEpoch) ||
-                !TryParseInteger(json["targetEpoch"], sourceEpoch, UInt32.MaxValue, out var targetEpoch))
+            if (!POIJSON.TryParseInteger(json["sourceEpoch"], 1,           UInt32.MaxValue, out var sourceEpoch) ||
+                !POIJSON.TryParseInteger(json["targetEpoch"], sourceEpoch, UInt32.MaxValue, out var targetEpoch))
             {
                 ErrorResponse = "Invalid sourceEpoch / targetEpoch in checkpoint evidence record!";
                 return false;
             }
 
-            if (!TryParseInteger(json["sequence"], 0, Int64.MaxValue, out var sequence))
+            if (!POIJSON.TryParseInteger(json["sequence"], 0, Int64.MaxValue, out var sequence))
             {
                 ErrorResponse = "Invalid sequence in checkpoint evidence record!";
                 return false;
@@ -450,7 +449,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 var fDig  = TextOf(eObj, "fullCheckpointDigest");
 
                 if (!IsValidHexId(cpId) || !IsValidHexId(cmtId) || !IsLowerHex(fDig, expectedHexLen) ||
-                    !TryParseInteger(eObj["sequence"], 0, Int64.MaxValue, out var cpSeq) ||
+                    !POIJSON.TryParseInteger(eObj["sequence"], 0, Int64.MaxValue, out var cpSeq) ||
                     eObj["eTags"] is not JArray etagsArr || etagsArr.Count == 0)
                 {
                     ErrorResponse = $"Invalid fields on checkpoint evidence entry {i}!";
@@ -481,7 +480,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 !HistoricalMeterEvidence.Only(treeObj, "An archiveTree", out ErrorResponse, "@merkleRoot", "@size") ||
                 treeObj["@merkleRoot"]?.Type != JTokenType.String ||
                 !IsLowerHex(treeObj["@merkleRoot"]!.Value<String>(), expectedHexLen) ||
-                !TryParseInteger(treeObj["@size"], cpArr.Count, cpArr.Count, out _))
+                !POIJSON.TryParseInteger(treeObj["@size"], cpArr.Count, cpArr.Count, out _))
             {
                 ErrorResponse ??= "Invalid archiveTree in checkpoint evidence record!";
                 return false;
@@ -814,31 +813,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
             => JSON[Property] is JValue { Type: JTokenType.String } text
                    ? text.Value<String>()
                    : null;
-
-        /// <summary>
-        /// Try to parse an integer within the given limits: Newtonsoft reads one beyond 64 bits as a BigInteger, which
-        /// Value&lt;Int64&gt;() throws on, and a cast to fewer bits makes another number of one beyond them.
-        /// </summary>
-        internal static Boolean TryParseInteger(JToken? Token, Int64 Min, Int64 Max, out Int64 Value)
-        {
-
-            Value = 0;
-
-            if (Token is not JValue { Type: JTokenType.Integer } integer)
-                return false;
-
-            // Of any integer type: JSON not read, but made here, holds those of the properties it was made of, e.g. a Byte.
-            var number = integer.Value is BigInteger given
-                             ? given
-                             : new BigInteger(Convert.ToDecimal(integer.Value, CultureInfo.InvariantCulture));
-
-            if (number < Min || number > Max)
-                return false;
-
-            Value = (Int64) number;
-            return true;
-
-        }
 
         internal static Boolean IsLowerHex(String? Text, Int32 ExactHexChars)
         {

@@ -271,6 +271,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (authority.Contains('%') ||
                 !URLHost.TryParse(host, out _) ||
                 (EndsInANumber().IsMatch(host) && !IPv4Address().IsMatch(host)) ||
+                (host.StartsWith('[') && host.Contains('.') && !EndsInAnIPv4Address().IsMatch(host)) ||
                 (portAt >= 0 && !Port().IsMatch(authority.AsSpan(portAt + 1))) ||
                 (portAt >= 0 && Int32.Parse(authority.AsSpan(portAt + 1), CultureInfo.InvariantCulture) > 65535))
             {
@@ -290,10 +291,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
         private static partial Regex Port();
 
         /// <summary>
-        /// A host whose last label, a dot at its end left out, is a number, decimal or hexadecimal after "0x". Such a host is
-        /// an IPv4 address or none: some read 192.0.2.010 as 192.0.2.8, and others look it up as a name.
+        /// A host whose last label, a dot at its end left out, is a number, decimal or hexadecimal after "0x", also "0x" alone,
+        /// which the WHATWG URL standard reads as 0. Such a host is an IPv4 address or none: some read 192.0.2.010 as
+        /// 192.0.2.8, and others look it up as a name.
         /// </summary>
-        [GeneratedRegex("(?:^|\\.)(?:[0-9]+|0[xX][0-9a-fA-F]+)\\.?\\z")]
+        [GeneratedRegex("(?:^|\\.)(?:[0-9]+|0[xX][0-9a-fA-F]*)\\.?\\z")]
         private static partial Regex EndsInANumber();
 
         /// <summary>
@@ -301,6 +303,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// </summary>
         [GeneratedRegex("^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.?\\z")]
         private static partial Regex IPv4Address();
+
+        /// <summary>
+        /// An IPv6 address in brackets ending in an IPv4 address, e.g. [::ffff:192.0.2.1]: without zeros in front of its numbers,
+        /// and no other one before it, which .NET takes and the WHATWG URL standard does not.
+        /// </summary>
+        [GeneratedRegex("^\\[[0-9a-fA-F:]*:(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\]\\z")]
+        private static partial Regex EndsInAnIPv4Address();
 
         #endregion
 

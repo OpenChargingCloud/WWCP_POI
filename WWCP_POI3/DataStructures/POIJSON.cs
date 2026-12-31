@@ -1616,17 +1616,43 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            try
-            {
-                Value = token.Value<Int32>();
-            }
-            catch (OverflowException)
+            if (!TryParseInteger(token, Int32.MinValue, Int32.MaxValue, out var value))
             {
                 ErrorResponse = $"The {PropertyDescription} must be an integer from {Int32.MinValue} to {Int32.MaxValue}!";
                 return false;
             }
 
-            ErrorResponse = null;
+            Value          = (Int32) value;
+            ErrorResponse  = null;
+            return true;
+
+        }
+
+        #endregion
+
+        #region TryParseInteger(Token, Min, Max, out Value)
+
+        /// <summary>
+        /// Try to parse an integer within the given limits: Newtonsoft reads one beyond 64 bits as a BigInteger, which
+        /// Value&lt;Int64&gt;() throws on, and a cast to fewer bits makes another number of one beyond them.
+        /// </summary>
+        internal static Boolean TryParseInteger(JToken? Token, Int64 Min, Int64 Max, out Int64 Value)
+        {
+
+            Value = 0;
+
+            if (Token is not JValue { Type: JTokenType.Integer } integer)
+                return false;
+
+            // Of any integer type: JSON not read, but made here, holds those of the properties it was made of, e.g. a Byte.
+            var number = integer.Value is BigInteger given
+                             ? given
+                             : new BigInteger(Convert.ToDecimal(integer.Value, CultureInfo.InvariantCulture));
+
+            if (number < Min || number > Max)
+                return false;
+
+            Value = (Int64) number;
             return true;
 
         }

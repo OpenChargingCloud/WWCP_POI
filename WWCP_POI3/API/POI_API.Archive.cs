@@ -106,10 +106,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 Task.FromResult(
 
-                    request.Payload[PropertyKeys.Number] is not JValue { Type: JTokenType.Integer } number || number.Value<Int64>() is < 1 or > UInt32.MaxValue
+                    !POIJSON.TryParseInteger(request.Payload[PropertyKeys.Number], 1, UInt32.MaxValue, out var number)
                         ? request.Error(POIWebSocketErrorCodes.FormatViolation, "Missing or invalid segment number!")
 
-                        : History.TryGetArchiveSegment(number.Value<UInt32>(), out var segment)
+                        : History.TryGetArchiveSegment((UInt32) number, out var segment)
                               ? request.Respond(segment.ToJSON())
                               : request.Error(POIWebSocketErrorCodes.NotFound, $"The archive has no segment {number} here!")
 

@@ -833,6 +833,8 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
                              (new JArray($"https://alpha.example:08443/RNs/{RN}"),       "must name a valid host and, if any, a port from 1 to 65535!"),
                              (new JArray($"https://256.1.1.1/RNs/{RN}"),                 "must name a valid host and, if any, a port from 1 to 65535!"),
                              (new JArray($"https://192.0.2.01/RNs/{RN}"),                "must name a valid host and, if any, a port from 1 to 65535!"),
+                             (new JArray($"https://mirror.0x/RNs/{RN}"),                 "must name a valid host and, if any, a port from 1 to 65535!"),
+                             (new JArray($"https://[::ffff:192.0.2.01]/RNs/{RN}"),       "must name a valid host and, if any, a port from 1 to 65535!"),
                              (new JArray($"https://[fe80::1%25eth0]/RNs/{RN}"),          "must name a valid host and, if any, a port from 1 to 65535!"),
                              (new JArray($"https://alpha.example/a b/RNs/{RN}"),         "must not contain white space, control characters or a backslash!"),
                              (new JArray($"https://alpha.example/a\\b/RNs/{RN}"),        "must not contain white space, control characters or a backslash!"),

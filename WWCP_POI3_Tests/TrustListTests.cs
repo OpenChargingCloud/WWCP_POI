@@ -284,6 +284,69 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Verifier
 
         }
 
+        /// <summary>
+        /// An integer of a curator anchor or a trust list beyond its range is refused, neither thrown nor cut to its last bits.
+        /// </summary>
+        [Test]
+        public void Curator_anchors_and_trust_lists_are_read_as_they_are_written()
+        {
+
+            var (curatorPriv, curatorPub) = EdKey(0x11);
+            var (_, witnessPub)           = EdKey(0x52, Usages: [ POIKeyUsages.WitnessPublications ]);
+
+            var anchor = new JObject(
+                             new JProperty("issuerId",      "DE-NAP"),
+                             new JProperty("holders",       new JArray(new JArray(new String('a', 64)), new JArray(new String('b', 64)))),
+                             new JProperty("minConsensus",  2)
+                         );
+
+            var list   = new JObject {
+                ["@context"]    = TrustList.JSONLDContext,
+                ["issuer"]      = new JObject {
+                    ["id"]           = "DE-NAP",
+                    ["minConsensus"] = 1,
+                    ["identityKeys"] = new JArray(EmbeddedKey(curatorPub))
+                },
+                ["sequence"]    = 0,
+                ["signedAt"]    = T0.ToISO8601(),
+                ["validUntil"]  = T0.AddDays(30).ToISO8601(),
+                ["witnesses"]   = new JArray(new JObject {
+                    ["id"]               = "WITNESS-1",
+                    ["organization"]     = "PTB Metrology Witness",
+                    ["networks"]         = new JArray("rn1"),
+                    ["publicationKeys"]  = new JArray(EmbeddedKey(witnessPub)),
+                    ["clockErrorMs"]     = 1500,
+                    ["notBefore"]        = T0.AddDays(-1).ToISO8601(),
+                    ["notAfter"]         = T0.AddDays(365).ToISO8601()
+                })
+            };
+            list["signatures"] = new JArray(TrustList.CreateSignature(list, curatorPriv, curatorPub.Id, COSEAlgorithm.Ed25519));
+
+            static String? ReadAnchor(JObject JSON)
+                => TrustListCuratorAnchor.TryParse(JSON, out _, out var error) ? null : error;
+
+            static String? ReadList(JObject JSON)
+                => TrustList.             TryParse(JSON, out _, out var error) ? null : error;
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                foreach (var value in new JToken[] { ReadAsWrittenTests.Beyond, 0, 3, 257, 4294967297, "1", 1.0, true, new JObject() })
+                {
+                    Assert.That(ReadAsWrittenTests.Refusal(anchor, "minConsensus",               value, ReadAnchor),  Is.EqualTo("Invalid curator minConsensus!"), value.ToString());
+                    Assert.That(ReadAsWrittenTests.Refusal(list,   "issuer.minConsensus",        value, ReadList),    Is.EqualTo("Invalid curator minConsensus!"), value.ToString());
+                }
+
+                foreach (var value in new JToken[] { ReadAsWrittenTests.Beyond, -1, 300001, 4294967296, "1", 1.0, true, new JObject() })
+                    Assert.That(ReadAsWrittenTests.Refusal(list,   "witnesses[0].clockErrorMs",  value, ReadList),    Is.EqualTo("Witness clockErrorMs must be an integer from 0 to 300000!"), value.ToString());
+
+                ReadAsWrittenTests.NothingThrows((JObject) POIJSON.Read(anchor.ToString()), ReadAnchor);
+                ReadAsWrittenTests.NothingThrows((JObject) POIJSON.Read(list.  ToString()), ReadList);
+
+            }
+
+        }
+
     }
 
 }

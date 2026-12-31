@@ -530,6 +530,8 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.WebSockets
             var unknownCommit = await client.Request("2", "commit",      new JObject(new JProperty("commitId", new String('0', 64))));
             var invalidSince  = await client.Request("3", "commitInfos", new JObject(new JProperty("since",    "nope")));
             var broken        = await client.Request("4", "broken");
+            var noSegment     = await client.Request("6", "archiveSegment", new JObject(new JProperty("number", 1)));
+            var beyond        = await client.Request("7", "archiveSegment", new JObject(new JProperty("number", ReadAsWrittenTests.Beyond)));
 
             // The same identification while its request is still processed.
             var slow          = client.Expect("5");
@@ -546,6 +548,8 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.WebSockets
                 Assert.That(unknown.ErrorCode,          Is.EqualTo(POIWebSocketErrorCodes.NotImplemented));
                 Assert.That(unknownCommit.ErrorCode,    Is.EqualTo(POIWebSocketErrorCodes.NotFound));
                 Assert.That(invalidSince.ErrorCode,     Is.EqualTo(POIWebSocketErrorCodes.FormatViolation));
+                Assert.That(noSegment.ErrorCode,        Is.EqualTo(POIWebSocketErrorCodes.NotFound));
+                Assert.That(beyond.ErrorCode,           Is.EqualTo(POIWebSocketErrorCodes.FormatViolation));
 
                 Assert.That(broken.ErrorCode,           Is.EqualTo(POIWebSocketErrorCodes.InternalError));
                 Assert.That(broken.ErrorDescription,    Does.Not.Contain("secret"));

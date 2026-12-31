@@ -392,8 +392,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (json[PropertyKeys.Step] is not JValue { Type: JTokenType.Integer } stepJSON ||
-                stepJSON.Value<Int64>() is < 1 or > UInt32.MaxValue)
+            if (!POIJSON.TryParseInteger(json[PropertyKeys.Step], 1, UInt32.MaxValue, out var number))
             {
                 ErrorResponse = "The number of a step is an integer from 1 on!";
                 return false;
@@ -414,7 +413,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var step = new EVTalerStep(roamingNetworkId,
                                        json[PropertyKeys.EVSEId]!.          Value<String>()!,
                                        json[PropertyKeys.SessionId]!.       Value<String>()!,
-                                       (UInt32) stepJSON.Value<Int64>(),
+                                       (UInt32) number,
                                        json[PropertyKeys.PreviousOrderId]?. Value<String>(),
                                        json[PropertyKeys.ChargingTariffId]!.Value<String>()!,
                                        json[PropertyKeys.PriceStatement]?.  Value<String>(),

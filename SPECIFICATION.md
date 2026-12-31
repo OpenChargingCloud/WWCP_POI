@@ -1606,9 +1606,10 @@ Section 6 has an example.
   trusted. Each URL is written with `http://` or `https://`, a host and, if any, a port from 1 to 65535 without
   leading zeros. The host is a host name of letters, digits and hyphens [RFC 1123], none of its labels empty, with or
   without a dot at its end, an IPv4 address, or an IPv6 address in brackets without a zone. An IPv4 address is written
-  as four decimal numbers from 0 to 255 without leading zeros, and a host whose last label, a dot at its end left out,
-  is a number, decimal or hexadecimal after `0x`, is an IPv4 address or none: of `192.0.2.010` some ask `192.0.2.8`,
-  and others look up a name. The host MUST be written in ASCII and not percent-encoded, an internationalized one in
+  as four decimal numbers from 0 to 255 without leading zeros, also at the end of an IPv6 address, e.g.
+  `[::ffff:192.0.2.1]`, and a host whose last label, a dot at its end left out, is a number, decimal or hexadecimal
+  after `0x`, or `0x` alone, is an IPv4 address or none: of `192.0.2.010` some ask `192.0.2.8`, and others look up a
+  name. The host MUST be written in ASCII and not percent-encoded, an internationalized one in
   Punycode, e.g. `xn--bcher-kva.example` for `bücher.example`. A URL MUST NOT name user information, also not an empty
   one: `https://hub.example@evil.example/RNs/rn1` asks `evil.example`, and whoever reads it takes `hub.example` for
   the server asked. It MUST NOT contain white space, control characters or a `\`; in a path they are percent-encoded.
@@ -2738,8 +2739,8 @@ encoded, in UTF-8 and uppercase digits. An implementation MUST NOT use a URI lib
   `"name": value`, no line feed at the end, empty objects and arrays as `{}` and `[]`
   (`Unsupported or excessive trust transition!`).
 - `sequence` is an integer from `0` to `31`; `previous` MUST be absent for `sequence` `0` and 64 lowercase
-  hexadecimal digits for `sequence` > `0`. `validUntil` MUST NOT be before `signedAt`. `toAnchor` MUST parse
-  as a trust anchor (8.6).
+  hexadecimal digits for `sequence` > `0`. `signedAt` and `validUntil` are written as in 5.4, anything else is
+  refused, and `validUntil` MUST NOT be before `signedAt`. `toAnchor` MUST parse as a trust anchor (8.6).
 - **Content, digest and signature input:** `content` is the transition object without `signatures` (its
   `@context` included). Its **digest** (`previous` of the next transition) is the SHA-256 of the canonical
   JSON of `content`, as 64 lowercase hexadecimal digits. Each entry of `signatures` has the exact properties
@@ -3251,8 +3252,8 @@ grants no trust):
   (publication identifier), `role` (`"price-publication-and-time"`), `networks` (`1..32` distinct non-empty
   strings, never `"*"`), `keys` (`1..8` distinct `POIPublicKey`s that may sign `witnessPublications`, 4.1;
   one COSE key thumbprint MUST NOT appear under two different `organization` values), `notBefore` and
-  `notAfter` (`notAfter > notBefore`), `clockErrorMs` (integer `0..300000`, at most 5 minutes) and
-  `endpoints` (`0..4` public source URLs).
+  `notAfter` (timestamps as section 2 writes them, `notAfter > notBefore`), `clockErrorMs` (integer `0..300000`, at
+  most 5 minutes) and `endpoints` (`0..4` public source URLs).
 
 **Price publication receipt:**
 
@@ -3268,7 +3269,9 @@ grants no trust):
 
 - Exact properties as shown; `roamingNetworkId`, `EVSEId`, `witnessId`, `algorithm` and `keyId` MUST be
   publication identifiers, `value` a string of `1..131072` characters, `publicSourceURL` a public source URL,
-  and `observedAt` ≤ `signedAt` ≤ `observedAt + 60 s` (signed within one minute of observation).
+  and `observedAt` ≤ `signedAt` ≤ `observedAt + 60 s` (signed within one minute of observation), both timestamps as
+  section 2 writes them. A timestamp written otherwise, e.g. without milliseconds or with an offset, MUST be refused,
+  here and in the policy: it is signed as text.
 - **Offer hashes:** because `priceStatementDigest` (12.1) omits `value` and would match an unsigned draft, a
   receipt additionally binds `priceStatementSHA256`, the SHA-256 of the canonical JSON of the complete
   original CPO-signed `PriceStatement` JSON (`value` included), and `tariffSHA256`, the SHA-256 of the

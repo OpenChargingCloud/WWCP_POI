@@ -355,7 +355,8 @@ as a refund never exceeds what its order took. Then it signs a **settlement stat
 ```
 
 Its signature input is its canonical JSON without `value`, `@context`, `algorithm` and `keyId` included, as of a
-price statement (12.1); the key is a signing key of the operator that may sign `payments`, valid at `signedAt`. The
+price statement (12.1); the key is a signing key of the operator that may sign `payments`, valid at `signedAt`. Its
+`start`, `end` and `signedAt` are written as `yyyy-MM-ddTHH:mm:ss.fffZ`, and refused in any other form. The
 meter values are as the meter signed them, e.g. OCMF, and checked with the measurement keys the station proof gives
 for the meter or the station. Settlement statements are no content: no history and no checkpoint takes them. The app
 gets one as the last event of its session and keeps it (decision D5).

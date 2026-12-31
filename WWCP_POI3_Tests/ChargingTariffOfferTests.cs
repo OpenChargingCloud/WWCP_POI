@@ -277,6 +277,15 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                 Assert.That(ChargingTariffOffer.TryParse(json, out _, out var elementsError),                   Is.False);
                 Assert.That(elementsError,                                                                      Does.Contain("at least one element"));
 
+                // Its sessions per contract are an integer of 32 bits, also where it is written with more than 64.
+                foreach (var maximum in new JToken[] { ReadAsWrittenTests.Beyond, 4294967297 })
+                {
+                    var many = HPCOffer().ToJSON();
+                    many["maxSessionsPerContract"] = maximum;
+                    Assert.That(ChargingTariffOffer.TryParse(many, out _, out var maximumError),                Is.False);
+                    Assert.That(maximumError,                                                                   Is.EqualTo("The maximum of sessions per contract must be an integer from -2147483648 to 2147483647!"));
+                }
+
                 // An operator's offer names groups of its own and no operator but itself.
                 Assert.That(() => NewNetwork(OperatorOffers: [ new ChargingTariffOffer(Summer, Discount: new ChargingTariffDiscount(10), ChargingStationOperatorIds: [ ION ]) ]),
                             Throws.ArgumentException.With.Message.Contains("must not name the operator 'DE*ION'"));

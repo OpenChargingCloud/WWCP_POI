@@ -449,6 +449,62 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         #endregion
 
+        #region Steps_contract_terms_and_settlements_are_read_as_they_are_written()
+
+        /// <summary>
+        /// An integer beyond its range and a timestamp in another form than the one it is signed in are refused, not thrown.
+        /// </summary>
+        [Test]
+        public void Steps_contract_terms_and_settlements_are_read_as_they_are_written()
+        {
+
+            var now         = Now();
+            var session     = NewSession(now);
+            var startAt     = now.AddMinutes(-39);
+            var endAt       = now.AddMinutes(-5);
+            var start       = MeterValue(Meter, 1234.5m, startAt);
+            var end         = MeterValue(Meter, 1239.5m, endAt);
+            var terms       = Terms(Step(1, 0, 5), "O1", "EUR:4.75", now.AddMinutes(-40));
+
+            Assert.That(terms.TryVerify(session.Station, [], null, null, out var step1, out var error),  Is.True, error);
+
+            var step        = (JObject) POIJSON.Read(Step(2, 5, 10, "O1", start).ToJSON().ToString());
+            var settlement  = (JObject) POIJSON.Read(Settle(session, [ step1! ], start, end, startAt, endAt, 5m, 3.75m).JSON.ToString());
+            var contract    = (JObject) POIJSON.Read(terms.JSON.ToString());
+            contract["version"] = 0;
+
+            static String? ReadStep(JObject JSON)
+                => EVTalerStep.         TryParse(JSON, out _, out var refusal) ? null : refusal;
+
+            static String? ReadTerms(JObject JSON)
+                => EVTalerContractTerms.TryParse(JSON, out _, out var refusal) ? null : refusal;
+
+            static String? ReadSettlement(JObject JSON)
+                => EVTalerSettlement.   TryParse(JSON, out _, out var refusal) ? null : refusal;
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                foreach (var value in new JToken[] { ReadAsWrittenTests.Beyond, 0, -1, 4294967296, 4294967298, "2", 2.0, true, new JObject() })
+                    Assert.That(ReadAsWrittenTests.Refusal(step,      "step",     value, ReadStep),   Is.EqualTo("The number of a step is an integer from 1 on!"), value.ToString());
+
+                foreach (var value in new JToken[] { ReadAsWrittenTests.Beyond, 1, 4294967296, "0", 0.0, false, new JObject() })
+                    Assert.That(ReadAsWrittenTests.Refusal(contract,  "version",  value, ReadTerms),  Is.EqualTo("The contract terms of a step are of version 0: choices and token families are not taken (phase 4)!"), value.ToString());
+
+                ReadAsWrittenTests.OnlyItsWrittenForm(settlement, EVTalerSettlement.PropertyKeys.Start,     ReadSettlement);
+                ReadAsWrittenTests.OnlyItsWrittenForm(settlement, EVTalerSettlement.PropertyKeys.End,       ReadSettlement);
+                ReadAsWrittenTests.OnlyItsWrittenForm(settlement, EVTalerSettlement.PropertyKeys.SignedAt,  ReadSettlement);
+
+                ReadAsWrittenTests.NothingThrows(step,        ReadStep);
+                ReadAsWrittenTests.NothingThrows(contract,    ReadTerms);
+                ReadAsWrittenTests.NothingThrows(settlement,  ReadSettlement);
+
+            }
+
+        }
+
+        #endregion
+
         #region A_step_costs_what_it_covers_rounded_up_to_the_cent()
 
         /// <summary>

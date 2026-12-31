@@ -186,11 +186,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     !time(rule, "from",        out var from)             ||
                     !time(rule, "until",       out var until)            ||
                     !time(rule, "renewBefore", out var renewBefore)      ||
-                    rule["minPublicKeyBytes"] is not JValue { Type: JTokenType.Integer } minPublicKeyBytes)
+                    !POIJSON.TryParseInteger(rule["minPublicKeyBytes"], Int64.MinValue, Int64.MaxValue, out var minPublicKeyBytes))
                 {
                     return false;
                 }
-                signatures[signature.Name] = new SignatureAlgorithmLifetime(from, until, renewBefore, minPublicKeyBytes.Value<Int64>());
+                signatures[signature.Name] = new SignatureAlgorithmLifetime(from, until, renewBefore, minPublicKeyBytes);
             }
 
             var recordAlgorithms = new List<String>();
@@ -214,12 +214,11 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (json["requiredWitnesses"] is JToken requiredWitnessesJSON)
             {
-                if (requiredWitnessesJSON.Type != JTokenType.Integer)
+                if (!POIJSON.TryParseInteger(requiredWitnessesJSON, Int64.MinValue, Int64.MaxValue, out requiredWitnesses))
                 {
                     ErrorResponse = Invalid;
                     return false;
                 }
-                requiredWitnesses = requiredWitnessesJSON.Value<Int64>();
             }
 
             List<KeyRevocation>? revocations = null;

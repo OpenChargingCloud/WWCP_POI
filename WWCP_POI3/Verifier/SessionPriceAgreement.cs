@@ -427,10 +427,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                              [NotNullWhen(false)] out String?  ErrorResponse)
         {
 
-            Timestamp = default;
-
-            if (JSON[Name]?.Type != JTokenType.String ||
-                !POIJSON.TryParseTimestamp(JSON[Name]!.Value<String>(), out Timestamp, System.Globalization.DateTimeStyles.RoundtripKind))
+            // As it is signed as text: neither without milliseconds nor with another offset than "Z".
+            if (!CheckpointEvidenceRecord.TryParseIsoTimestamp(JSON[Name], out Timestamp))
             {
                 ErrorResponse = $"The '{Name}' must be an ISO 8601 timestamp!";
                 return false;

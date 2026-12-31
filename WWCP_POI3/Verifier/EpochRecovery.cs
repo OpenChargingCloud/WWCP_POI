@@ -258,7 +258,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
 
             // An epoch follows the abandoned one.
-            if (!CheckpointEvidenceRecord.TryParseInteger(json["abandonedEpoch"], 1, UInt32.MaxValue - 1, out var abandonedEpoch))
+            if (!POIJSON.TryParseInteger(json["abandonedEpoch"], 1, UInt32.MaxValue - 1, out var abandonedEpoch))
             {
                 ErrorResponse = "Invalid abandonedEpoch in epoch recovery document!";
                 return false;
@@ -288,8 +288,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
             var acmtId = CheckpointEvidenceRecord.TextOf(acpObj, "commitId");
             if (!CheckpointEvidenceRecord.IsValidHexId(acpId) ||
                 !CheckpointEvidenceRecord.IsValidHexId(acmtId) ||
-                !CheckpointEvidenceRecord.TryParseInteger(acpObj["sequence"], 0, Int64.MaxValue, out var anchorSequence) ||
-                !CheckpointEvidenceRecord.TryParseInteger(acpObj["revision"], 0, Int64.MaxValue, out var anchorRevision) ||
+                !POIJSON.TryParseInteger(acpObj["sequence"], 0, Int64.MaxValue, out var anchorSequence) ||
+                !POIJSON.TryParseInteger(acpObj["revision"], 0, Int64.MaxValue, out var anchorRevision) ||
                 acpObj["eTags"] is not JArray aetArr || aetArr.Count == 0)
             {
                 ErrorResponse = "Invalid anchorCheckpoint fields in epoch recovery document!";

@@ -375,13 +375,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (json["sequence"] is not JValue { Type: JTokenType.Integer } sequenceJSON || sequenceJSON.Value<Int64>() is < 0 or > 31)
+            if (!POIJSON.TryParseInteger(json["sequence"], 0, 31, out var number))
             {
                 ErrorResponse = "The sequence of a trust transition is an integer from 0 to 31!";
                 return false;
             }
 
-            var sequence = (Int32) sequenceJSON.Value<Int64>();
+            var sequence = (Int32) number;
             var previous = json["previous"];
 
             if ((previous is not null) != (sequence > 0) ||

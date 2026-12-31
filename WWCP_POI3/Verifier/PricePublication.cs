@@ -151,7 +151,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (json["requiredOrganizations"] is not JValue { Type: JTokenType.Integer } required || required.Value<Int64>() is < 1 or > 16)
+            if (!POIJSON.TryParseInteger(json["requiredOrganizations"], 1, 16, out var requiredOrganizations))
             {
                 ErrorResponse = "The required organizations of a witness publication policy are an integer from 1 to 16!";
                 return false;
@@ -263,7 +263,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                if (item["clockErrorMs"] is not JValue { Type: JTokenType.Integer } clockError || clockError.Value<Int64>() is < 0 or > 300000)
+                if (!POIJSON.TryParseInteger(item["clockErrorMs"], 0, 300000, out var clockErrorMs))
                 {
                     ErrorResponse = "The accepted clock error of a witness is an integer of milliseconds from 0 to 300000!";
                     return false;
@@ -290,13 +290,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                                      [.. keys],
                                                      notBefore,
                                                      notAfter,
-                                                     TimeSpan.FromMilliseconds(clockError.Value<Int64>()),
+                                                     TimeSpan.FromMilliseconds(clockErrorMs),
                                                      [.. endpoints],
                                                      item));
 
             }
 
-            Policy = new WitnessPublicationPolicy((Byte) required.Value<Int64>(), witnesses, json);
+            Policy = new WitnessPublicationPolicy((Byte) requiredOrganizations, witnesses, json);
             return true;
 
         }

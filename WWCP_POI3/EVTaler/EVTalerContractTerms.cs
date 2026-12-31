@@ -221,7 +221,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (json["version"] is JToken version && !(version.Type == JTokenType.Integer && version.Value<Int64>() == 0))
+            if (json["version"] is JToken version && !POIJSON.TryParseInteger(version, 0, 0, out _))
             {
                 ErrorResponse = "The contract terms of a step are of version 0: choices and token families are not taken (phase 4)!";
                 return false;

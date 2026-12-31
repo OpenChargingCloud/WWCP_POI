@@ -504,8 +504,9 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
         /// <summary>
         /// The host of a URL of a trust anchor is written in ASCII, an internationalized one in Punycode, its port is one, and
         /// nowhere are white space, control characters or a backslash (SPECIFICATION.md, section 8.6), in each form of a trust
-        /// anchor. It names no user, and a host whose last label is a number is an IPv4 address: also the Kelvin sign, which is a "k" where the case is ignored, is refused. Beside the host a URL may hold
-        /// other characters.
+        /// anchor. It names no user, and a host whose last label is a number is an IPv4 address, as the end of an IPv6 address
+        /// with dots is one. Also the Kelvin sign, which is a "k" where the case is ignored, is refused. Beside the host a
+        /// URL may hold other characters.
         /// </summary>
         [TestCase("hub.example",                    null)]
         [TestCase("hub.example.",                   null)]
@@ -524,6 +525,9 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
         [TestCase("hub.example/a@b",                null)]
         [TestCase("[2001:db8::1]",                  null)]
         [TestCase("[2001:db8::1]:8443",             null)]
+        [TestCase("[::ffff:192.0.2.1]",             null)]
+        [TestCase("[64:ff9b::0.0.0.0]:8443",        null)]
+        [TestCase("mirror.0x.example",              null)]
         [TestCase("hub.example/bücher",             null)]
         [TestCase("hub.example/a%20b%5C",           null)]
         [TestCase("bücher.example",                 NotASCII)]
@@ -554,6 +558,15 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
         [TestCase("192.0.2.0X1",                    NoHostOrPort)]
         [TestCase("mirror.1",                       NoHostOrPort)]
         [TestCase("mirror.1.",                      NoHostOrPort)]
+        [TestCase("mirror.0x",                      NoHostOrPort)]
+        [TestCase("mirror.0X.",                     NoHostOrPort)]
+        [TestCase("mirror.0x:8443",                 NoHostOrPort)]
+        [TestCase("0x",                             NoHostOrPort)]
+        [TestCase("[::ffff:192.0.2.01]",            NoHostOrPort)]
+        [TestCase("[::ffff:00.0.0.0]",              NoHostOrPort)]
+        [TestCase("[::ffff:192.0.2.01]:8443",       NoHostOrPort)]
+        [TestCase("[::ffff:192.0.2.256]",           NoHostOrPort)]
+        [TestCase("[::192.0.2.1:192.0.2.1]",        NoHostOrPort)]
         [TestCase("[fe80::1%25eth0]",               NoHostOrPort)]
         [TestCase("hub..example",                   NoHostOrPort)]
         [TestCase(".hub.example",                   NoHostOrPort)]

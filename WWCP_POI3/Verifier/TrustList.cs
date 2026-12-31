@@ -276,12 +276,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
             Byte minConsensus = 1;
             if (json["minConsensus"] is JToken mcToken)
             {
-                if (mcToken.Type != JTokenType.Integer || mcToken.Value<Int64>() < 1 || mcToken.Value<Int64>() > holders.Count)
+                if (!POIJSON.TryParseInteger(mcToken, 1, holders.Count, out var consensus))
                 {
                     ErrorResponse = "Invalid curator minConsensus!";
                     return false;
                 }
-                minConsensus = (Byte) mcToken.Value<Int64>();
+                minConsensus = (Byte) consensus;
             }
 
             JObject? name = null;
@@ -688,15 +688,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
             Byte issuerMinConsensus = 1;
             if (issuerObj["minConsensus"] is JToken imcToken)
             {
-                if (imcToken.Type != JTokenType.Integer ||
-                    imcToken.Value<Int64>() < 1 ||
-                    imcToken.Value<Int64>() > 32 ||
-                    imcToken.Value<Int64>() > issuerHolderCount)
+                if (!POIJSON.TryParseInteger(imcToken, 1, Math.Min(32, issuerHolderCount), out var consensus))
                 {
                     ErrorResponse = "Invalid curator minConsensus!";
                     return false;
                 }
-                issuerMinConsensus = (Byte) imcToken.Value<Int64>();
+                issuerMinConsensus = (Byte) consensus;
             }
 
             var issuer = new TrustListIssuer(issuerId, issuerName, issuerUrl, issuerMinConsensus, identityKeys);
@@ -996,12 +993,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     Int32? clockErrorMs = null;
                     if (witObj["clockErrorMs"] is JToken ceToken)
                     {
-                        if (ceToken.Type != JTokenType.Integer || ceToken.Value<Int64>() is < 0 or > 300_000)
+                        if (!POIJSON.TryParseInteger(ceToken, 0, 300_000, out var clockError))
                         {
                             ErrorResponse = "Witness clockErrorMs must be an integer from 0 to 300000!";
                             return false;
                         }
-                        clockErrorMs = (Int32) ceToken.Value<Int64>();
+                        clockErrorMs = (Int32) clockError;
                     }
                     else if (pubKeys.Length > 0)
                     {
