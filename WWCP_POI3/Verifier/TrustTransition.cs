@@ -576,7 +576,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// Verify the given transition from the given trust context of the current local decisions and the roaming network
         /// operator it was evaluated with: accepted within its interval, in its place of the chain; continuing exactly the
         /// policy, key statement, network and operator of the context; the operator it delegates to verified under the trust
-        /// anchor it delegates to at the time it was signed, requiring no fewer holders, splitting no holder known; signed by
+        /// anchor it delegates to at the time it was signed, requiring no fewer holders, splitting no holder known; both
+        /// operators written as the content of a roaming network holds them (SPECIFICATION.md, section 13.3); signed by
         /// quorums of the holders of both, each by an identity key valid then; its checkpoints signed by the old operator at
         /// their times, of the current epoch; and an epoch change opened by the exact genesis of the final checkpoint and a
         /// first checkpoint following it, signed by the new operator under the profiles of both epochs.
@@ -642,6 +643,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             if (!RoamingNetworkTrustContext.TryCreate(Transition.TrustAnchor, nextStatement, Transition.TrustAnchor.Keys, out var next, out ErrorResponse, identities, Transition.SignedAt) ||
                 !RoamingNetworkOperatorTrust.TryCreate(next, Transition.Operator, out _, out ErrorResponse))
+            {
+                return false;
+            }
+
+            if (!IsWrittenAsHeld(FromOperator,        "fromOperator", out ErrorResponse) ||
+                !IsWrittenAsHeld(Transition.Operator, "toOperator",   out ErrorResponse))
             {
                 return false;
             }
@@ -788,6 +795,39 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
+
+        #region (private static) IsWrittenAsHeld(Operator, Path, out ErrorResponse)
+
+        /// <summary>
+        /// Whether the given roaming network operator is written as the content of a roaming network holds it, as its parsing
+        /// passes over what it does not know and orders its lists (SPECIFICATION.md, sections 2 and 13.3).
+        /// </summary>
+        /// <param name="Operator">A roaming network operator, as JSON.</param>
+        /// <param name="Path">What it is in the transition.</param>
+        /// <param name="ErrorResponse">An optional error response.</param>
+        private static Boolean IsWrittenAsHeld(JObject                           Operator,
+                                               String                            Path,
+                                               [NotNullWhen(false)] out String?  ErrorResponse)
+        {
+
+            if (!RoamingNetworkOperator.TryParse(Operator, out var read, out ErrorResponse))
+                return false;
+
+            if (RoamingNetwork.FirstNotWritten(Operator,
+                                               read.ToJSON(Embedded: true),
+                                               Path,
+                                               null) is (String path, String reason))
+            {
+                ErrorResponse = $"'{path}' is not written as the content holds it: {reason}!";
+                return false;
+            }
+
+            ErrorResponse = null;
+            return true;
+
+        }
+
+        #endregion
 
         #region (private static) TryVerifyEpochChange(…)
 

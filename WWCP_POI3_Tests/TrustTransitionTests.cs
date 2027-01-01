@@ -36,6 +36,11 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
     /// verifies them (tests/trustTransitions.test.ts), of its vector trust-transitions.json; the local journal of observed
     /// versions is the one of an app and stays there.
     /// </summary>
+    /// <remarks>
+    /// In the vector the certificates of the operator its transitions delegate to are in the order the content of a roaming
+    /// network holds them in (SPECIFICATION.md, section 13.3), and the transitions are signed again with the same keys: the
+    /// vector of WWCP_POI.TS 0.2.0 named them in another.
+    /// </remarks>
     [TestFixture]
     public class TrustTransitionTests
     {
@@ -371,6 +376,58 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
         public void A_malformed_target_certificate_is_not_authorized()
         {
             Assert.That(TryVerify(data["invalidCertificate"]!, out _, out _),  Is.False);
+        }
+
+        #endregion
+
+        #region The_operators_of_a_transition_are_written_as_the_content_holds_them()
+
+        /// <summary>
+        /// A transition from or to a roaming network operator written otherwise than the content of a roaming network holds it
+        /// is refused, even signed by both quorums (SPECIFICATION.md, section 13.3).
+        /// </summary>
+        [Test]
+        public void The_operators_of_a_transition_are_written_as_the_content_holds_them()
+        {
+
+            String? Refusal(JObject From, JObject To)
+
+                => VerifiedTrustTransition.TryVerify(Context(),
+                                                     From,
+                                                     SignedByBoth(TrustTransition.Create(0, null, anchor, statement, anchor, To, now, now.AddDays(1))),
+                                                     now,
+                                                     RoamingNetworkEpoch.First,
+                                                     0,
+                                                     out _,
+                                                     out var error)
+                       ? null
+                       : error;
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(Refusal(@operator, @operator),  Is.Null);
+                Assert.That(((JArray) @operator["identityKeys"]!).Count,  Is.GreaterThan(1));
+
+                foreach (var (change, path, reason) in new (Action<JObject>, String, String)[] {
+                             (json => json["identityKeys"]  = new JArray(json["identityKeys"]!.Reverse()),            ".identityKeys",  "its elements are in the order the content holds them in"),
+                             (json => json["colour"]        = "blue",                                                 ".colour",        "the content leaves it out"),
+                             (json => json["brands"]        = new JArray(),                                           ".brands",        "a list without elements is left out"),
+                             (json => json["created"]       = "2026-01-01T01:00:00+01:00",                            ".created",       "a timestamp is UTC to the millisecond, yyyy-MM-ddTHH:mm:ss.fffZ"),
+                             (json => json["@context"]      = RoamingNetworkOperator.JSONLDContext,                   "",               "embedded, an object names no JSON-LD context")
+                         })
+                {
+
+                    var changed = (JObject) @operator.DeepClone();
+                    change(changed);
+
+                    Assert.That(Refusal(changed,   @operator),  Is.EqualTo($"'fromOperator{path}' is not written as the content holds it: {reason}!"));
+                    Assert.That(Refusal(@operator, changed),    Is.EqualTo($"'toOperator{path}' is not written as the content holds it: {reason}!"));
+
+                }
+
+            }
+
         }
 
         #endregion
