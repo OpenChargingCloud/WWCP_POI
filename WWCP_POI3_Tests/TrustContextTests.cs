@@ -292,8 +292,9 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
 
         /// <summary>
         /// A key statement given otherwise than it was signed is refused as it is read, though what it was signed as would
-        /// verify (SPECIFICATION.md, section 8.6): with a property nobody signed, also of a key, with an identification that
-        /// is a number, with its identity keys out of their order.
+        /// verify (SPECIFICATION.md, section 8.6): with a property nobody signed, also of a key or a signature, with an
+        /// identification that is a number or not trimmed, with an identity key naming usages, with its identity keys out
+        /// of their order.
         /// </summary>
         [Test]
         public void A_key_statement_given_otherwise_than_it_was_signed_is_refused()
@@ -334,6 +335,11 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                 Assert.That(RefusalOf(json => json["identityKeys"]![0]!["colour"] = "blue"),                        Is.EqualTo("Invalid key in the identityKeys of a key statement!"));
                 Assert.That(RefusalOf(json => json["roamingNetworkId"]           = 1),                             Is.EqualTo("Invalid 'roaming network identification'!"));
                 Assert.That(RefusalOf(json => json["roamingNetworkOperatorId"]   = 1),                             Is.EqualTo("Invalid 'roaming network operator identification'!"));
+                Assert.That(RefusalOf(json => json["roamingNetworkId"]           = " 1 "),                         Is.EqualTo("Invalid 'roaming network identification'!"));
+                Assert.That(RefusalOf(json => json["roamingNetworkOperatorId"]   = "1 "),                          Is.EqualTo("Invalid 'roaming network operator identification'!"));
+                Assert.That(RefusalOf(json => json["signatures"]![1]!["colour"]  = "blue"),                        Is.EqualTo("A signature of a key statement must not name the property 'colour'!"));
+                Assert.That(RefusalOf(json => json["identityKeys"]![0]!["usages"] = new JArray(POIKeyUsages.Party)),
+                                                                                                                   Is.EqualTo("Invalid key in the identityKeys of a key statement!"));
                 Assert.That(RefusalOf(json => json["identityKeys"]               = new JArray(json["identityKeys"]!.Reverse())),
                                                                                                                    Is.EqualTo("The identity keys of a key statement are written in the order of their @ids!"));
                 Assert.That(RefusalOf(json => ((JArray) json["identityKeys"]!).Insert(0, json["identityKeys"]![0]!.DeepClone())),

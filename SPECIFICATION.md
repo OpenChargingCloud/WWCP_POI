@@ -395,7 +395,7 @@ transparency software manufacturers, conformity assessment bodies and calibratio
 `signingKeys`, e.g. secp256r1, and 1..n `identityKeys`, e.g. secp521r1; a key is not both. A grid operator or a
 conformity assessment body not taking part names neither; a calibration laboratory always names both, as nobody
 signs its calibration certificates in its place. The RNO names no `signingKeys` of its own: its signing keys are those its
-`signingKeyCertificates` certify (8.6), and a reader MUST refuse an RNO naming `signingKeys`. The RNO is the `operator` the roaming network embeds, the party
+`signingKeyCertificates` certify (8.6), and a reader MUST refuse an RNO naming `signingKeys`, also the reader of a proof. The RNO is the `operator` the roaming network embeds, the party
 `{"entityType": "RoamingNetworkOperator", "entityId": its @id}`; the roaming network names no keys
 of its own, and a reader MUST refuse one that does. The `keyId` of a
 signature is the `@id` of the key.
@@ -1519,10 +1519,12 @@ Every holder signs the same statement on its own and adds its signature to those
 as in section 4.1, in the order of their `@id`s, at least one identity key; timestamps as in section 5.4,
 `validUntil` not before `signedAt`. Section 6 has an example.
 
-A reader MUST refuse a statement, and a certificate below, given otherwise than it was signed, as what it shows is not
-what was signed: one naming a property that was not signed with it, also of a key in it, one whose `roamingNetworkId` or
-`roamingNetworkOperatorId` is no text, e.g. the number `1` signed as `"1"`, and a statement whose `identityKeys` are not
-in the order of their `@id`s.
+A statement, and a certificate below, is read as strictly as the content of a roaming network (section 2), also where a
+server or a proof gives it, so that what it shows is what was signed. A reader MUST refuse one naming a property not
+shown here, also in a key (4.1) or in one of the `signatures`; one whose `roamingNetworkId` or
+`roamingNetworkOperatorId` is no text, e.g. the number `1`, or has white space around it; and a statement whose
+`identityKeys` name `usages`, which are of signing keys (4.1), or are not in the order of their `@id`s. A proof giving
+such a statement or certificate is refused, whatever its other certificates are.
 
 ```json
 { "roamingNetworkOperatorId": "DE*RNO",
@@ -1555,7 +1557,7 @@ Section 6 has an example.
   e.g. as a trust anchor names them, one entry per holder. It checks that the statement the proof gives is signed
   by trusted ones of as many holders as the `minConsensus` it pinned and the one of the statement require, found
   among its `identityKeys` or those of the operator, each `@id` the thumbprint of its key (section 4.1), and refuses a
-  proof whose operator names an identity key twice (section 2); a
+  proof whose operator names an identity key twice (section 2) or any `signingKeys` (section 4.1); a
   signature whose key is found among neither is passed over and counts for nothing; the
   holders counted as the verifier knows them, never as the statement names them. The statement MUST name the
   trusted keys it names as the verifier knows their holders: one `holder` for the keys of one holder, another
@@ -1575,7 +1577,8 @@ Section 6 has an example.
   single later statement is then not signed by enough holders an older trust anchor knows: two decide, and it knows
   one. A verifier MAY follow the key statements of the RNO one after the other, the oldest first, as a server
   gives them. It passes over those before the first one it verifies as above, e.g. those older than its trust
-  anchor. Every statement after that one MUST name the same roaming network and operator, MUST be signed not before
+  anchor. Every statement after that one MUST name the same roaming network and operator, both compared without case
+  (section 2), so that one of `RN1` follows one of `rn1`, MUST be signed not before
   the one before it and while that one was valid (`signedAt` of the one before ≤ its `signedAt` ≤ `validUntil` of the one
   before), MUST be signed by identity keys the one before names, of as many of the holders that one names as the
   `minConsensus` of that one requires, and MUST be signed by its own identity keys of as many holders as its own

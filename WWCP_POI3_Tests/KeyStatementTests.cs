@@ -411,6 +411,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
                 Assert.That(RefusalOf(json => json["colour"]                   = "blue"),  Is.EqualTo("A certificate of a signing key must not name the property 'colour'!"));
                 Assert.That(RefusalOf(json => json["signingKey"]!["colour"]    = "blue"),  Is.EqualTo("A signing key certificate requires the signingKey it certifies!"));
                 Assert.That(RefusalOf(json => json["roamingNetworkOperatorId"] = 1),       Is.EqualTo("Invalid 'roaming network operator identification'!"));
+                Assert.That(RefusalOf(json => json["roamingNetworkOperatorId"] = " 1 "),   Is.EqualTo("Invalid 'roaming network operator identification'!"));
 
             }
 
@@ -418,14 +419,35 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
 
         #endregion
 
-        #region A_proof_whose_operator_names_an_identity_key_twice_is_refused()
+        #region The_identity_keys_of_a_key_statement_name_no_usages()
 
         /// <summary>
-        /// The operator a proof gives names each of its identity keys once (SPECIFICATION.md, sections 2 and 8.6), also where
-        /// the proof is attested as it is given.
+        /// No key statement is made of an identity key naming usages, as no reader would take it (SPECIFICATION.md, sections
+        /// 4.1 and 8.6).
         /// </summary>
         [Test]
-        public void A_proof_whose_operator_names_an_identity_key_twice_is_refused()
+        public void The_identity_keys_of_a_key_statement_name_no_usages()
+        {
+
+            var network        = RoamingNetworkHistory.Start(StationProofTests.NewNetwork()).Head.RoamingNetwork;
+            var (_, identity)  = Keys(network);
+            var withUsages     = POIPublicKey.From(identity.Private, Usages: [ POIKeyUsages.Party ]);
+
+            Assert.That(() => RoamingNetworkKeyStatement.Create(identity.Private, COSEAlgorithm.ES512, 1, network.Id, network.Operator!.Id, [ withUsages ], T0, T0.AddDays(30)),
+                        Throws.ArgumentException.With.Message.Contains("names no usages"));
+
+        }
+
+        #endregion
+
+        #region A_proof_whose_operator_names_its_keys_otherwise_than_the_content_is_refused()
+
+        /// <summary>
+        /// The operator a proof gives names each of its identity keys once and no signing keys, as those are the ones its
+        /// certificates certify (SPECIFICATION.md, sections 2, 4.1 and 8.6), also where the proof is attested as it is given.
+        /// </summary>
+        [Test]
+        public void A_proof_whose_operator_names_its_keys_otherwise_than_the_content_is_refused()
         {
 
             var history              = Attested(T0, T0.AddDays(30), T0.AddDays(1));
@@ -435,13 +457,12 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
 
             Assert.That(history.TryGetChargingStationProof(S1, out var proof, out var error, At: at), Is.True, error);
 
-            RoamingNetworkProof With(Int32 Times)
+            RoamingNetworkProof With(Action<JObject> Change)
             {
 
                 var json  = (JObject) proof!.RoamingNetwork.DeepClone();
-                var key   = json["operator"]!["identityKeys"]!.Single();
 
-                json["operator"]!["identityKeys"] = new JArray(Enumerable.Range(0, Times).Select(_ => key.DeepClone()));
+                Change((JObject) json["operator"]!);
 
                 Assert.That(new RoamingNetworkProof(proof.HashAlgorithm, json, proof.CommitId, proof.Revision).TryCalculateETag(out var eTag, out var eTagError), Is.True, eTagError);
 
@@ -453,13 +474,20 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
             using (Assert.EnterMultipleScope())
             {
 
-                Assert.That(With(1).Verify([ identity.Public.Id ], out _, out error, at),   Is.True, error);
+                Assert.That(With(json => { }).Verify([ identity.Public.Id ], out _, out error, at),   Is.True, error);
 
-                Assert.That(With(2).Verify([ identity.Public.Id ], out _, out error, at),   Is.False);
-                Assert.That(error,                                                          Is.EqualTo("A key of the identity keys of the roaming network operator must not be given twice!"));
+                var twice = With(json => ((JArray) json["identityKeys"]!).Add(json["identityKeys"]![0]!.DeepClone()));
 
-                Assert.That(With(2).TryGetKeyStatement(out var statement, out _, out _),    Is.False);
-                Assert.That(statement,                                                      Is.Null);
+                Assert.That(twice.Verify([ identity.Public.Id ], out _, out error, at),               Is.False);
+                Assert.That(error,                                                                    Is.EqualTo("A key of the identity keys of the roaming network operator must not be given twice!"));
+                Assert.That(twice.TryGetKeyStatement(out var statement, out _, out _),                Is.False);
+                Assert.That(statement,                                                                Is.Null);
+
+                foreach (var signingKeys in new JToken[] { new JArray(signing.Public.ToJSON(Embedded: true)), new JArray(), JValue.CreateNull() })
+                {
+                    Assert.That(With(json => json["signingKeys"] = signingKeys).Verify([ identity.Public.Id ], out _, out error, at),  Is.False, signingKeys.ToString());
+                    Assert.That(error,                                                                Is.EqualTo("The signing keys of a roaming network operator are those of its signingKeyCertificates!"));
+                }
 
             }
 

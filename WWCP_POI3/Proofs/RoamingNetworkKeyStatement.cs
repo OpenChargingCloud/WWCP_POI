@@ -241,6 +241,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (this.IdentityKeys.IsEmpty)
                 throw new ArgumentException("A key statement names at least one identity key.", nameof(IdentityKeys));
 
+            if (this.IdentityKeys.FirstOrDefault(key => !key.Usages.IsEmpty) is POIPublicKey withUsages)
+                throw new ArgumentException($"The identity key '{withUsages.Id}' of a key statement names no usages: they are of signing keys!", nameof(IdentityKeys));
+
             if (ValidUntil < SignedAt)
                 throw new ArgumentException("A key statement is not valid until before it was signed.", nameof(ValidUntil));
 
@@ -1065,9 +1068,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         /// <summary>
         /// Try to parse the given JSON representation of a key statement, read with strings as strings: with its
-        /// minConsensus and its signatures. Its signatures are not verified here. What is given otherwise than it would be
-        /// signed is refused: a property it does not know, an identification that is no text, identity keys out of their
-        /// order (SPECIFICATION.md, section 8.6).
+        /// minConsensus and its signatures. Its signatures are not verified here. It is read as strictly as the content of a
+        /// roaming network (SPECIFICATION.md, section 8.6): refused are a property it does not know, also of a key or a
+        /// signature, an identification that is no text or not trimmed, an identity key naming usages and identity keys
+        /// out of their order.
         /// </summary>
         public static Boolean TryParse(JObject                                               JSON,
                                        [NotNullWhen(true)]  out RoamingNetworkKeyStatement?  KeyStatement,
@@ -1086,19 +1090,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                // A number would be signed as the text of it.
-                if (JSON[PropertyKeys.RoamingNetworkId]         is JValue { Type: not JTokenType.String and not JTokenType.Null })
-                {
-                    ErrorResponse = "Invalid 'roaming network identification'!";
-                    return false;
-                }
-
-                if (JSON[PropertyKeys.RoamingNetworkOperatorId] is JValue { Type: not JTokenType.String and not JTokenType.Null })
-                {
-                    ErrorResponse = "Invalid 'roaming network operator identification'!";
-                    return false;
-                }
-
                 if (!JSON.ParseMandatory(PropertyKeys.RoamingNetworkId,
                                          "roaming network identification",
                                          RoamingNetwork_Id.TryParse,
@@ -1110,6 +1101,20 @@ namespace cloud.charging.open.protocols.WWCP.POI
                                          out RoamingNetworkOperator_Id roamingNetworkOperatorId,
                                          out ErrorResponse))
                 {
+                    return false;
+                }
+
+                // Signed is the text they are read as: of a number the text of it, of a text with white space around it the
+                // trimmed one.
+                if (Text(JSON, PropertyKeys.RoamingNetworkId) != roamingNetworkId.ToString())
+                {
+                    ErrorResponse = "Invalid 'roaming network identification'!";
+                    return false;
+                }
+
+                if (Text(JSON, PropertyKeys.RoamingNetworkOperatorId) != roamingNetworkOperatorId.ToString())
+                {
+                    ErrorResponse = "Invalid 'roaming network operator identification'!";
                     return false;
                 }
 
@@ -1154,6 +1159,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
                         Text(signatureObject, PropertyKeys.Value)     is not String signatureValue     || signatureValue.    Length == 0)
                     {
                         ErrorResponse = "Every signature of a key statement requires an algorithm, a key identification and a value!";
+                        return false;
+                    }
+
+                    if (signatureObject.Properties().FirstOrDefault(property => property.Name is not PropertyKeys.Algorithm
+                                                                                             and not PropertyKeys.KeyId
+                                                                                             and not PropertyKeys.Value) is JProperty unreadOfSignature)
+                    {
+                        ErrorResponse = $"A signature of a key statement must not name the property '{unreadOfSignature.Name}'!";
                         return false;
                     }
 
@@ -1274,7 +1287,8 @@ namespace cloud.charging.open.protocols.WWCP.POI
             foreach (var keyJSON in keysJSON)
             {
 
-                if (keyJSON is not JObject keyObject || !POIPartyKeys.TryParseKey(keyObject, out var key, out _))
+                // Usages are of signing keys (SPECIFICATION.md, section 4.1).
+                if (keyJSON is not JObject keyObject || !POIPartyKeys.TryParseKey(keyObject, out var key, out _) || !key.Usages.IsEmpty)
                 {
                     ErrorResponse = $"Invalid key in the {PropertyName} of a key statement!";
                     return false;

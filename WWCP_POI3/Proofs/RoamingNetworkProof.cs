@@ -993,6 +993,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            // A reader refuses a roaming network operator naming them, also one of a proof (SPECIFICATION.md, section 4.1).
+            if (operatorJSON.ContainsKey(POIPartyKeys.SigningKeysProperty))
+            {
+                ErrorResponse = $"The signing keys of a roaming network operator are those of its {RoamingNetworkOperator.PropertyKeys.SigningKeyCertificates}!";
+                return false;
+            }
+
             if (!POIPartyKeys.TryParse(operatorJSON, out _, out var identityKeys, out ErrorResponse))
                 return false;
 

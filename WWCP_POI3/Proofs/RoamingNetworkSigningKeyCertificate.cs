@@ -438,19 +438,20 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
-                // A number would be signed as the text of it.
-                if (JSON[PropertyKeys.RoamingNetworkOperatorId] is JValue { Type: not JTokenType.String and not JTokenType.Null })
-                {
-                    ErrorResponse = "Invalid 'roaming network operator identification'!";
-                    return false;
-                }
-
                 if (!JSON.ParseMandatory(PropertyKeys.RoamingNetworkOperatorId,
                                          "roaming network operator identification",
                                          RoamingNetworkOperator_Id.TryParse,
                                          out RoamingNetworkOperator_Id roamingNetworkOperatorId,
                                          out ErrorResponse))
                 {
+                    return false;
+                }
+
+                // Signed is the text it is read as: of a number the text of it, of a text with white space around it the
+                // trimmed one.
+                if (Text(JSON, PropertyKeys.RoamingNetworkOperatorId) != roamingNetworkOperatorId.ToString())
+                {
+                    ErrorResponse = "Invalid 'roaming network operator identification'!";
                     return false;
                 }
 
