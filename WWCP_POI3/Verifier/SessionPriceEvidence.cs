@@ -848,9 +848,14 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region (private static) GrossRatesOf(Currency, Elements)
 
         /// <summary>
+        /// The highest step size of the gross-rate profiles, 2^53 - 1: the highest integer every JSON reader holds exactly.
+        /// </summary>
+        private const Int64 MaxStepSize = 9007199254740991;
+
+        /// <summary>
         /// The gross rates of the simple profile: one element, without restrictions, of energy, flat or time components
-        /// each once, with a price not negative, energy and time with a step size of at least one, a flat fee without any,
-        /// as a FLAT price component has none; none otherwise.
+        /// each once, with a price not negative, energy and time with a whole step size from one to MaxStepSize, a flat fee
+        /// without any, as a FLAT price component has none; none otherwise.
         /// </summary>
         private static GrossRates? GrossRatesOf(String                    Currency,
                                                 IReadOnlyList<JObject>    Elements)
@@ -889,10 +894,10 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
                 var type = component["type"]?.Type == JTokenType.String ? component["type"]!.Value<String>() : null;
 
-                // A flat fee has no step size, as a FLAT price component has none; energy and time one of at least one.
+                // A flat fee has no step size, as a FLAT price component has none; energy and time a whole one of at least one.
                 if (type == "FLAT"
                         ? component.ContainsKey("stepSize")
-                        : component["stepSize"] is not JValue { Type: JTokenType.Integer } stepSize || stepSize.Value<Int64>() < 1)
+                        : !POIJSON.TryParseInteger(component["stepSize"], 1, MaxStepSize, out _))
                 {
                     return null;
                 }

@@ -320,13 +320,42 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
         #endregion
 
 
-        #region (private static) Assigned(ChargingMode, PricingProfile)
+        #region A_step_size_of_the_profiles_is_at_most_2_53_minus_1(StepSize, Applicability)
+
+        /// <summary>
+        /// The price of energy in steps of up to 2^53 - 1 Wh is bound, the highest integer every JSON reader holds exactly;
+        /// one in larger steps matches no profile (SPECIFICATION.md, section 14.4).
+        /// </summary>
+        [TestCase("1",                 "bound")]
+        [TestCase("9007199254740991",  "bound")]
+        [TestCase("9007199254740992",  "unsupported")]
+        [TestCase("9007199254740993",  "unsupported")]
+        public void A_step_size_of_the_profiles_is_at_most_2_53_minus_1(String StepSize, String Applicability)
+        {
+
+            var result = Assigned(SessionPriceAgreement.AdHoc,
+                                  SessionPriceAgreement.SimpleGrossPriceProfile,
+                                  Decimal.Parse(StepSize, CultureInfo.InvariantCulture));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Agreement,                Is.EqualTo("valid"),       String.Join("; ", result.Diagnostics));
+                Assert.That(result.Applicability,            Is.EqualTo(Applicability), String.Join("; ", result.Diagnostics));
+                Assert.That(result.Selected!.Rates is null,  Is.EqualTo(Applicability == "unsupported"));
+            }
+
+        }
+
+        #endregion
+
+
+        #region (private static) Assigned(ChargingMode, PricingProfile, StepSize = 1)
 
         /// <summary>
         /// The price of a session at DE*GEF*E1*1 - a flat fee of 1.00 and 0.65 a kWh - verified with the assignment of its
         /// CPO in the given charging mode, of the given pricing profile.
         /// </summary>
-        private static SessionPriceVerification Assigned(String ChargingMode, String PricingProfile)
+        private static SessionPriceVerification Assigned(String ChargingMode, String PricingProfile, Decimal StepSize = 1)
         {
 
             var now      = DateTimeOffset.FromUnixTimeSeconds(Timestamp.Now.ToUnixTimeSeconds());
@@ -335,7 +364,7 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
             var evse     = "DE*GEF*E1*1";
             var tariff   = ChargingTariff_Id.Parse("DE*GEF*T2");
             var prices   = new ChargingPrices([ new ChargingTariffPrices(tariff, [ new ChargingTariffElement([ new ChargingPriceComponent(ChargingDimensionTypes.FLAT,   1.00m),
-                                                                                                                new ChargingPriceComponent(ChargingDimensionTypes.ENERGY, 0.65m, StepSize: 1) ]) ]) ]);
+                                                                                                                new ChargingPriceComponent(ChargingDimensionTypes.ENERGY, 0.65m, StepSize: StepSize) ]) ]) ]);
 
             var statement = Proofs.PriceStatementTests.Signer(gef).StatePrices(history.Head.RoamingNetwork.Id, nameof(EVSE), evse, prices, 0, null, SignedAt: now.AddSeconds(-45));
 

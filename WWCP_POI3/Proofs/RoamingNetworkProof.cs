@@ -993,11 +993,18 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
-            if (!POIPartyKeys.TryParse(operatorJSON, out _, out var identityKeys, out ErrorResponse) ||
-                !RoamingNetworkKeyStatement.TryParse(keyStatementJSON, out KeyStatement, out ErrorResponse))
+            if (!POIPartyKeys.TryParse(operatorJSON, out _, out var identityKeys, out ErrorResponse))
+                return false;
+
+            // An element given twice is refused (SPECIFICATION.md, section 2).
+            if (identityKeys.Select(key => key.Id).Distinct(StringComparer.Ordinal).Count() != identityKeys.Length)
             {
+                ErrorResponse = "A key of the identity keys of the roaming network operator must not be given twice!";
                 return false;
             }
+
+            if (!RoamingNetworkKeyStatement.TryParse(keyStatementJSON, out KeyStatement, out ErrorResponse))
+                return false;
 
             IdentityKeys = identityKeys;
             return true;

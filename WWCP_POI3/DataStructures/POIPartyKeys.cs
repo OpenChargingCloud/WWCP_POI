@@ -260,7 +260,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
         #endregion
 
-        #region (private static) TryParseKey(JSON, out Key, out ErrorResponse)
+        #region (internal static) TryParseKey(JSON, out Key, out ErrorResponse)
 
         /// <summary>
         /// What a key of a party names, as POIPublicKey.TryParse reads it.
@@ -277,9 +277,9 @@ namespace cloud.charging.open.protocols.WWCP.POI
         /// Try to parse a key of a party as POIPublicKey.TryParse reads it, naming nothing else: another property the
         /// content would leave out, written again (SPECIFICATION.md, section 2, Written forms).
         /// </summary>
-        private static Boolean TryParseKey(JObject                                 JSON,
-                                           [NotNullWhen(true)]  out POIPublicKey?  Key,
-                                           [NotNullWhen(false)] out String?        ErrorResponse)
+        internal static Boolean TryParseKey(JObject                                 JSON,
+                                            [NotNullWhen(true)]  out POIPublicKey?  Key,
+                                            [NotNullWhen(false)] out String?        ErrorResponse)
         {
 
             if (!POIPublicKey.TryParse(JSON, out Key, out ErrorResponse))

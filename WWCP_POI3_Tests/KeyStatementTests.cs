@@ -371,6 +371,102 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
 
         #endregion
 
+        #region A_certificate_given_otherwise_than_it_was_signed_is_refused()
+
+        /// <summary>
+        /// A certificate of a signing key given otherwise than it was signed is refused as it is read, though what it was
+        /// signed as would verify (SPECIFICATION.md, section 8.6).
+        /// </summary>
+        [Test]
+        public void A_certificate_given_otherwise_than_it_was_signed_is_refused()
+        {
+
+            var (signing, identity)  = Keys(RoamingNetworkHistory.Start(StationProofTests.NewNetwork()).Head.RoamingNetwork);
+            var signed               = RoamingNetworkSigningKeyCertificate.Create(identity.Private, COSEAlgorithm.ES512, RoamingNetworkOperator_Id.Parse("1"), signing.Public, T0);
+
+            String? RefusalOf(Action<JObject> Change, Boolean Embedded = false)
+            {
+
+                var json = signed.ToJSON(Embedded);
+                Change(json);
+
+                if (!RoamingNetworkSigningKeyCertificate.TryParse(json, out var certificate, out var error))
+                {
+                    Assert.That(certificate,  Is.Null);
+                    return error;
+                }
+
+                Assert.That(certificate.TryVerify([ identity.Public ], out _, out var invalid),  Is.True, invalid);
+                return null;
+
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(RefusalOf(json => { }),                                                          Is.Null);
+                Assert.That(RefusalOf(json => { }, Embedded: true),                                          Is.Null);
+                Assert.That(RefusalOf(json => json["signingKey"]!["@context"] = POIPublicKey.JSONLDContext),  Is.Null);
+
+                Assert.That(RefusalOf(json => json["colour"]                   = "blue"),  Is.EqualTo("A certificate of a signing key must not name the property 'colour'!"));
+                Assert.That(RefusalOf(json => json["signingKey"]!["colour"]    = "blue"),  Is.EqualTo("A signing key certificate requires the signingKey it certifies!"));
+                Assert.That(RefusalOf(json => json["roamingNetworkOperatorId"] = 1),       Is.EqualTo("Invalid 'roaming network operator identification'!"));
+
+            }
+
+        }
+
+        #endregion
+
+        #region A_proof_whose_operator_names_an_identity_key_twice_is_refused()
+
+        /// <summary>
+        /// The operator a proof gives names each of its identity keys once (SPECIFICATION.md, sections 2 and 8.6), also where
+        /// the proof is attested as it is given.
+        /// </summary>
+        [Test]
+        public void A_proof_whose_operator_names_an_identity_key_twice_is_refused()
+        {
+
+            var history              = Attested(T0, T0.AddDays(30), T0.AddDays(1));
+            var (signing, identity)  = Keys(history.Head.RoamingNetwork);
+            var at                   = T0.AddDays(1).AddMinutes(1);
+            var signer               = new RoamingNetworkCommitSigner(signing.Private, signing.Public.Id, COSEAlgorithm.ES256, RoamingNetworkCommitSignatureRoles.RoamingNetworkOperator);
+
+            Assert.That(history.TryGetChargingStationProof(S1, out var proof, out var error, At: at), Is.True, error);
+
+            RoamingNetworkProof With(Int32 Times)
+            {
+
+                var json  = (JObject) proof!.RoamingNetwork.DeepClone();
+                var key   = json["operator"]!["identityKeys"]!.Single();
+
+                json["operator"]!["identityKeys"] = new JArray(Enumerable.Range(0, Times).Select(_ => key.DeepClone()));
+
+                Assert.That(new RoamingNetworkProof(proof.HashAlgorithm, json, proof.CommitId, proof.Revision).TryCalculateETag(out var eTag, out var eTagError), Is.True, eTagError);
+
+                return new RoamingNetworkProof(proof.HashAlgorithm, json, proof.CommitId, proof.Revision,
+                                               [ signer.Attest(history.RoamingNetworkId, history.Head.Commit.Id, history.Head.Commit.Revision, eTag, T0.AddDays(1), T0.AddDays(1).AddMinutes(15)) ]);
+
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(With(1).Verify([ identity.Public.Id ], out _, out error, at),   Is.True, error);
+
+                Assert.That(With(2).Verify([ identity.Public.Id ], out _, out error, at),   Is.False);
+                Assert.That(error,                                                          Is.EqualTo("A key of the identity keys of the roaming network operator must not be given twice!"));
+
+                Assert.That(With(2).TryGetKeyStatement(out var statement, out _, out _),    Is.False);
+                Assert.That(statement,                                                      Is.Null);
+
+            }
+
+        }
+
+        #endregion
+
         #region An_attestation_counts_while_its_key_is_valid()
 
         /// <summary>

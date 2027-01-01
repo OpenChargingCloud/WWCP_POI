@@ -407,6 +407,17 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region (static) TryParse(JSON, out Certificate, out ErrorResponse)
 
         /// <summary>
+        /// What a certificate names.
+        /// </summary>
+        private static readonly String[] CertificateProperties = [ PropertyKeys.Context,
+                                                                   PropertyKeys.RoamingNetworkOperatorId,
+                                                                   PropertyKeys.SigningKey,
+                                                                   PropertyKeys.SignedAt,
+                                                                   PropertyKeys.Algorithm,
+                                                                   PropertyKeys.KeyId,
+                                                                   PropertyKeys.Value ];
+
+        /// <summary>
         /// Try to parse the given JSON representation of a signing key certificate, read with strings as strings. Its
         /// signature is not verified here.
         /// </summary>
@@ -427,6 +438,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     return false;
                 }
 
+                // A number would be signed as the text of it.
+                if (JSON[PropertyKeys.RoamingNetworkOperatorId] is JValue { Type: not JTokenType.String and not JTokenType.Null })
+                {
+                    ErrorResponse = "Invalid 'roaming network operator identification'!";
+                    return false;
+                }
+
                 if (!JSON.ParseMandatory(PropertyKeys.RoamingNetworkOperatorId,
                                          "roaming network operator identification",
                                          RoamingNetworkOperator_Id.TryParse,
@@ -437,7 +455,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 }
 
                 if (JSON[PropertyKeys.SigningKey] is not JObject signingKeyJSON ||
-                    !POIPublicKey.TryParse(signingKeyJSON, out var signingKey, out var signingKeyError))
+                    !POIPartyKeys.TryParseKey(signingKeyJSON, out var signingKey, out _))
                 {
                     ErrorResponse = $"A signing key certificate requires the {PropertyKeys.SigningKey} it certifies!";
                     return false;
@@ -463,6 +481,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                     Text(JSON, PropertyKeys.Value)     is not String value     || value.    Length == 0)
                 {
                     ErrorResponse = "A signing key certificate requires the algorithm, the key identification and the value of its signature!";
+                    return false;
+                }
+
+                if (JSON.Properties().FirstOrDefault(property => !CertificateProperties.Contains(property.Name)) is JProperty unread)
+                {
+                    ErrorResponse = $"A certificate of a signing key must not name the property '{unread.Name}'!";
                     return false;
                 }
 

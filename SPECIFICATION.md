@@ -1519,6 +1519,11 @@ Every holder signs the same statement on its own and adds its signature to those
 as in section 4.1, in the order of their `@id`s, at least one identity key; timestamps as in section 5.4,
 `validUntil` not before `signedAt`. Section 6 has an example.
 
+A reader MUST refuse a statement, and a certificate below, given otherwise than it was signed, as what it shows is not
+what was signed: one naming a property that was not signed with it, also of a key in it, one whose `roamingNetworkId` or
+`roamingNetworkOperatorId` is no text, e.g. the number `1` signed as `"1"`, and a statement whose `identityKeys` are not
+in the order of their `@id`s.
+
 ```json
 { "roamingNetworkOperatorId": "DE*RNO",
   "signingKey": { "@id": "…", "key": "…", "notAfter": "…", "holder": "Alpha", "usages": [ "party" ] },
@@ -1549,7 +1554,8 @@ Section 6 has an example.
 - **Verification:** a verifier trusts identity keys by their `@id`s and knows which of them one holder holds,
   e.g. as a trust anchor names them, one entry per holder. It checks that the statement the proof gives is signed
   by trusted ones of as many holders as the `minConsensus` it pinned and the one of the statement require, found
-  among its `identityKeys` or those of the operator, each `@id` the thumbprint of its key (section 4.1); a
+  among its `identityKeys` or those of the operator, each `@id` the thumbprint of its key (section 4.1), and refuses a
+  proof whose operator names an identity key twice (section 2); a
   signature whose key is found among neither is passed over and counts for nothing; the
   holders counted as the verifier knows them, never as the statement names them. The statement MUST name the
   trusted keys it names as the verifier knows their holders: one `holder` for the keys of one holder, another
@@ -3165,8 +3171,9 @@ consent:
   An element list matches these profiles ONLY when it has **1** element, no property other than
   `priceComponents` and an absent or empty `restrictions`, and a non-empty `priceComponents` array whose
   entries contain only `type`, a non-negative `price` (kept with its exact decimal text) and `stepSize`:
-  `ENERGY` (`energyPerKWh`) and `TIME` (`timePerHour`) each with an integer `stepSize` ≥ `1`, `FLAT`
-  (`flatFee`) without `stepSize` (as a `FLAT` component has none), each of the three types at most once, and
+  `ENERGY` (`energyPerKWh`) and `TIME` (`timePerHour`) each with an integer `stepSize` from `1` to
+  `2^53 − 1`, the highest integer every JSON reader holds exactly, `FLAT` (`flatFee`) without `stepSize` (as a
+  `FLAT` component has none), each of the three types at most once, and
   no other component type or `vat`.
 
 ### 14.5 Session price evidence
