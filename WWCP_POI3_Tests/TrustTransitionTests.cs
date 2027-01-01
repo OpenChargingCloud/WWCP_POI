@@ -92,6 +92,24 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
         }
 
 
+        /// <summary>
+        /// The given transition signed by the identity keys of the seeds 41 and 43 on both sides.
+        /// </summary>
+        private static TrustTransition SignedByBoth(TrustTransition Transition)
+        {
+
+            foreach (var side in new[] { TrustTransition.Old, TrustTransition.New })
+                foreach (var seed in new Byte[] { 41, 43 })
+                {
+                    var privateKey = new Ed25519PrivateKeyParameters(Enumerable.Repeat(seed, 32).ToArray());
+                    Transition = Transition.WithSignature(side, privateKey, POIPublicKey.From(privateKey).Id, COSEAlgorithm.Ed25519);
+                }
+
+            return Transition;
+
+        }
+
+
         #region Both_quorums_authorize_the_exact_target_policy()
 
         /// <summary>
@@ -265,24 +283,20 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
             var genesis2 = RoamingNetworkCommit.GenesisOf(network, final.ETags, next);
             var first    = Signed(RoamingNetworkCheckpoint.Create(network, 2, 0, null,    genesis2, [ genesis2 ], DateTimeOffset.Parse("2026-11-01T00:11:40.000Z"), PreviousEpoch: RoamingNetworkEpochLink.To(final)));
 
-            var made     = TrustTransition.Create(0,
-                                                  null,
-                                                  anchor,
-                                                  statement,
-                                                  anchor,
-                                                  @operator,
-                                                  DateTimeOffset.Parse(given["signedAt"]!.Value<String>()!),
-                                                  DateTimeOffset.Parse(given["validUntil"]!.Value<String>()!),
-                                                  [ head, final ],
-                                                  genesis2,
-                                                  first);
+            TrustTransition Opening(RoamingNetworkCheckpoint FirstCheckpoint)
+                => SignedByBoth(TrustTransition.Create(0,
+                                                       null,
+                                                       anchor,
+                                                       statement,
+                                                       anchor,
+                                                       @operator,
+                                                       DateTimeOffset.Parse(given["signedAt"]!.Value<String>()!),
+                                                       DateTimeOffset.Parse(given["validUntil"]!.Value<String>()!),
+                                                       [ head, final ],
+                                                       genesis2,
+                                                       FirstCheckpoint));
 
-            foreach (var side in new[] { TrustTransition.Old, TrustTransition.New })
-                foreach (var seed in new Byte[] { 41, 43 })
-                {
-                    var privateKey = new Ed25519PrivateKeyParameters(Enumerable.Repeat(seed, 32).ToArray());
-                    made = made.WithSignature(side, privateKey, POIPublicKey.From(privateKey).Id, COSEAlgorithm.Ed25519);
-                }
+            var made     = Opening(first);
 
             Assert.That(VerifiedTrustTransition.TryVerify(Context(), @operator, made, now, RoamingNetworkEpoch.First, 0, out var result, out var error),  Is.True, error);
 
@@ -300,6 +314,47 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
                 var otherGenesis = (JObject) made.JSON.DeepClone();
                 otherGenesis["epochChange"]!["genesis"] = genesis1.ToJSON();
                 Assert.That(TryVerify(otherGenesis, out _, out error),  Is.False, "another genesis");
+
+                // The first checkpoint is one of the roaming network of the transition, however it is signed.
+                var foreign = Signed(RoamingNetworkCheckpoint.Create(RoamingNetwork_Id.Parse("ANOTHER"), 2, 0, null, genesis2, [ genesis2 ], first.CreatedAt, PreviousEpoch: RoamingNetworkEpochLink.To(final)));
+                Assert.That(VerifiedTrustTransition.TryVerify(Context(), @operator, Opening(foreign), now, RoamingNetworkEpoch.First, 0, out _, out error),  Is.False);
+                Assert.That(error,  Is.EqualTo("The next epoch must start from the exact deterministic genesis and final checkpoint!"));
+
+            }
+
+        }
+
+        #endregion
+
+        #region The_checkpoints_are_an_array_or_absent()
+
+        /// <summary>
+        /// Checkpoints given as anything but an array are refused, not taken for none, even signed by both quorums.
+        /// </summary>
+        [Test]
+        public void The_checkpoints_are_an_array_or_absent()
+        {
+
+            String? Refusal(JToken? Checkpoints)
+            {
+
+                var json = (JObject) TrustTransition.Create(0, null, anchor, statement, anchor, @operator, now, now.AddDays(1)).JSON.DeepClone();
+
+                if (Checkpoints is not null)
+                    json["checkpoints"] = Checkpoints;
+
+                return TryVerify(SignedByBoth(Parse(json)).JSON, out _, out var error) ? null : error;
+
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                Assert.That(Refusal(null),          Is.Null);
+                Assert.That(Refusal(new JArray()),  Is.Null);
+
+                foreach (var checkpoints in new JToken[] { JValue.CreateNull(), new JObject(), "none", 0, false })
+                    Assert.That(Refusal(checkpoints),  Is.EqualTo("Transition checkpoints must be a JSON array!"), checkpoints.ToString());
 
             }
 

@@ -897,6 +897,46 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
 
         #endregion
 
+        #region A_proof_of_a_price_statement_signed_after_the_checkpoint_is_refused()
+
+        /// <summary>
+        /// A checkpoint made before a price statement it names proves nothing: refused, even though the audit path leads to
+        /// its root. One made at the very time the statement was signed is taken.
+        /// </summary>
+        [Test]
+        public void A_proof_of_a_price_statement_signed_after_the_checkpoint_is_refused()
+        {
+
+            var history    = NewHistory();
+            var statement  = SetPrice(history, EVSEType, E11, 0.29m, 1);
+
+            Assert.That(history.TryMakeCheckpoint(out var made, out var madeError),                                       Is.True, madeError);
+            Assert.That(history.TryGetPriceStatementProof(made!.Id, statement.Digest, out var proof, out var proofError),  Is.True, proofError);
+
+            String? Refusal(TimeSpan Before)
+            {
+
+                var checkpoint  = RoamingNetworkCheckpoint.Create(made.RoamingNetworkId, made.Epoch, 0, null, history.Head.Commit, [ history.Head.Commit ], statement.SignedAt - Before, [ statement ]);
+                var json        = proof!.ToJSON();
+                json["checkpointId"] = checkpoint.Id.ToString();
+
+                Assert.That(RoamingNetworkPriceStatementProof.TryParse(json.ToString(), out var ofIt, out var readError),  Is.True, readError);
+
+                return ofIt!.Verify(checkpoint, out var error) ? null : error;
+
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Refusal(TimeSpan.Zero),                   Is.Null);
+                Assert.That(Refusal(TimeSpan.FromMilliseconds(-1)),   Is.Null);
+                Assert.That(Refusal(TimeSpan.FromMilliseconds( 1)),   Is.EqualTo("The price statement was signed after the checkpoint naming it!"));
+            }
+
+        }
+
+        #endregion
+
         #region A_witness_signs_a_checkpoint_naming_price_statements_once_it_checked_them()
 
         [Test]

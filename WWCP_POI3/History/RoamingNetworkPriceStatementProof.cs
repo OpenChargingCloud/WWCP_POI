@@ -144,7 +144,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
         #region Verify(Checkpoint, out ErrorResponse)
 
         /// <summary>
-        /// Whether this proof proves its price statement to be named by the given checkpoint. Whether the checkpoint carries
+        /// Whether this proof proves its price statement to be named by the given checkpoint and signed no later. Whether the checkpoint carries
         /// the signatures a verifier requires is to be checked as well, and the statement against the proof of its charging
         /// station.
         /// </summary>
@@ -186,6 +186,13 @@ namespace cloud.charging.open.protocols.WWCP.POI
             if (Convert.ToHexStringLower(root) != Checkpoint.PriceStatementsRoot)
             {
                 ErrorResponse = "The proof does not lead to the price statements of the checkpoint!";
+                return false;
+            }
+
+            // A server refuses such a checkpoint, but who verifies a proof does not know whether one checked it (12.3).
+            if (PriceStatement.SignedAt > Checkpoint.CreatedAt)
+            {
+                ErrorResponse = "The price statement was signed after the checkpoint naming it!";
                 return false;
             }
 

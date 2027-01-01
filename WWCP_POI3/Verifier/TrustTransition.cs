@@ -722,6 +722,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
 
             var checkpoints = new List<RoamingNetworkCheckpoint>();
 
+            if (Transition.JSON["checkpoints"] is JToken given && given is not JArray)
+            {
+                ErrorResponse = "Transition checkpoints must be a JSON array!";
+                return false;
+            }
+
             foreach (var checkpointJSON in Transition.JSON["checkpoints"] as JArray ?? [])
             {
 
@@ -847,6 +853,7 @@ namespace cloud.charging.open.protocols.WWCP.POI
             }
 
             if (genesis.Id              != expected.Id        ||
+                first.RoamingNetworkId  != Basis.RoamingNetworkId ||
                 first.CommitId          != expected.Id        ||
                 first.Revision          != expected.Revision  ||
                 !first.ETags.ToHashSet().SetEquals(expected.ETags) ||

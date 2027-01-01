@@ -295,12 +295,6 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 if (!proof.Verify(checkpoint, out ErrorResponse))
                     return false;
 
-                if (proof.StatusStatement.SignedAt > checkpoint.CreatedAt)
-                {
-                    ErrorResponse = $"Status statement '{proof.StatusStatement.Digest}' was signed after checkpoint '{checkpoint.Id}' was created!";
-                    return false;
-                }
-
                 provenDigests.    Add(proof.StatusStatement.Digest);
                 usedCheckpointIds.Add(checkpoint.Id.ToString());
 

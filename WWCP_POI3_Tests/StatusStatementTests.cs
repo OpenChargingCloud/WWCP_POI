@@ -325,6 +325,22 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests.Proofs
             Assert.That(RoamingNetworkStatusStatementProof.TryParse(roundTrippedProofText, out var reparsedProof, out var reparseErr), Is.True, reparseErr);
             Assert.That(reparsedProof!.Verify(cp, out _), Is.True);
 
+            // A checkpoint made before a statement it names proves nothing, one made when the later of them was signed does.
+            foreach (var (createdAt, isProven) in new[] { (s1.SignedAt, true), (s1.SignedAt.AddMilliseconds(-1), false) })
+            {
+
+                var other      = RoamingNetworkCheckpoint.Create(cp.RoamingNetworkId, cp.Epoch, 0, null, history.Head.Commit, [ history.Head.Commit ], createdAt, StatusStatements: [ s0, s1 ]);
+                Assert.That(history.TryGetStatusStatementProof(cp.Id, s1.Digest, out var proof1, out var proofErr1), Is.True, proofErr1);
+
+                var otherJSON  = proof1!.ToJSON();
+                otherJSON["checkpointId"] = other.Id.ToString();
+                Assert.That(RoamingNetworkStatusStatementProof.TryParse(otherJSON.ToString(), out var otherProof, out var otherErr), Is.True, otherErr);
+
+                Assert.That(otherProof!.Verify(other, out var timeErr), Is.EqualTo(isProven), timeErr);
+                Assert.That(timeErr, Is.EqualTo(isProven ? null : $"Status statement '{s1.Digest}' was signed after checkpoint '{other.Id}' was created!"));
+
+            }
+
             // Witness refuses to sign until checkpoint statusStatements are checked!
             var witnessHistory = RoamingNetworkHistory.Start(StationProofTests.NewNetwork());
             Assert.That(witnessHistory.TryAddCheckpoint(cp, out var wAddErr), Is.True, wAddErr);

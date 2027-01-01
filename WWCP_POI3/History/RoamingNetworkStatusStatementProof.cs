@@ -157,6 +157,12 @@ namespace cloud.charging.open.protocols.WWCP.POI
                 return false;
             }
 
+            if (StatusStatement.SignedAt > Checkpoint.CreatedAt)
+            {
+                ErrorResponse = $"Status statement '{StatusStatement.Digest}' was signed after checkpoint '{Checkpoint.Id}' was created!";
+                return false;
+            }
+
             ErrorResponse = null;
             return true;
 
