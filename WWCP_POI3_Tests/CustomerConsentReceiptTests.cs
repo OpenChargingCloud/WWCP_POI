@@ -226,6 +226,79 @@ namespace cloud.charging.open.protocols.WWCP.POI.tests
             Assert.That(empVerified!.Status, Is.EqualTo("bilateral-receipt-verified"));
             Assert.That(empVerified.Role,    Is.EqualTo("eMobilityProvider"));
 
+            // 5. The keys of a provider given as JSON are those a provider of the content may have (4.1).
+            String? VerifyWith(Action<JObject> Change)
+            {
+
+                var provider = (JObject) verifiedOffers.Provider!.DeepClone();
+                Change(provider);
+
+                // Refused whether there is a receipt or not.
+                var refused  = !CustomerConsentVerification.TryVerify(null, station, evseId.ToString(), startedAt, evaluatedAt,
+                                                                      out _, out var withoutReceipt,
+                                                                      Provider: provider);
+
+                if (!CustomerConsentVerification.TryVerify(empReceipt.JSON, station, evseId.ToString(), startedAt, evaluatedAt,
+                                                           out var verification, out var refusal,
+                                                           ChargingMode: SessionPriceAgreement.Contract,
+                                                           Offer:        offerJSON,
+                                                           Provider:     provider))
+                {
+                    Assert.That(verification,   Is.Null);
+                    Assert.That(withoutReceipt, Is.EqualTo(refusal));
+                    return refusal;
+                }
+
+                Assert.That(refused,             Is.False, withoutReceipt);
+                Assert.That(verification.Status, Is.EqualTo("bilateral-receipt-verified"), verification.Detail);
+                return null;
+
+            }
+
+            static JArray Keys(JObject Provider, String Name) => (JArray) Provider[Name]!;
+
+            const String signingKeys   = "signingKeys";
+            const String identityKeys  = "identityKeys";
+            const String usages        = "usages";
+
+            var signingKeyId   = verifiedOffers.Provider![signingKeys]! [0]!["@id"]!.Value<String>();
+            var identityKeyId  = verifiedOffers.Provider![identityKeys]![0]!["@id"]!.Value<String>();
+
+            using (Assert.EnterMultipleScope())
+            {
+
+                // Refused
+                Assert.That(VerifyWith(provider => Keys(provider, signingKeys). Add(Keys(provider, signingKeys) [0].DeepClone())),
+                            Is.EqualTo($"A signing key of the e-mobility provider '{empId}' must not be given twice!"));
+
+                Assert.That(VerifyWith(provider => Keys(provider, identityKeys).Add(Keys(provider, identityKeys)[0].DeepClone())),
+                            Is.EqualTo($"An identity key of the e-mobility provider '{empId}' must not be given twice!"));
+
+                Assert.That(VerifyWith(provider => Keys(provider, identityKeys).Add(Keys(provider, signingKeys) [0].DeepClone())),
+                            Is.EqualTo($"The key '{signingKeyId}' of the e-mobility provider '{empId}' must not be both a signing and an identity key!"));
+
+                Assert.That(VerifyWith(provider => Keys(provider, identityKeys)[0][usages] = new JArray(POIKeyUsages.PriceStatements)),
+                            Is.EqualTo($"The identity key '{identityKeyId}' of the e-mobility provider '{empId}' names no usages: they are of signing keys!"));
+
+                Assert.That(VerifyWith(provider => Keys(provider, signingKeys) [0][usages] = new JArray(POIKeyUsages.CalibrationCertificates)),
+                            Is.EqualTo($"The signing key '{signingKeyId}' of the e-mobility provider '{empId}' may not name the usage 'calibrationCertificates'!"));
+
+                Assert.That(VerifyWith(provider => provider[identityKeys] = JValue.CreateNull()),
+                            Does.EndWith("must be a JSON array!"));
+
+                // Taken
+                Assert.That(VerifyWith(provider => provider.Remove(identityKeys)),
+                            Is.Null);
+
+                Assert.That(VerifyWith(provider => Keys(provider, signingKeys) [0][usages] = new JArray(POIKeyUsages.PriceStatements)),
+                            Is.Null);
+
+                Assert.That(VerifyWith(provider => { Keys(provider, signingKeys). Insert(0, empSignPub.ToJSON(Embedded: true));
+                                                     Keys(provider, identityKeys).Insert(0, empIdPub.  ToJSON(Embedded: true)); }),
+                            Is.Null);
+
+            }
+
         }
 
     }

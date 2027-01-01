@@ -943,11 +943,25 @@ namespace cloud.charging.open.protocols.WWCP.POI
             ImmutableArray<POIPublicKey> parsedProvSigning  = [];
             ImmutableArray<POIPublicKey> parsedProvIdentity = [];
 
-            if (Provider is not null &&
-                !POIPartyKeys.TryParse(Provider, out parsedProvSigning, out parsedProvIdentity, out ErrorResponse))
+            if (Provider is not null)
             {
-                ErrorResponse ??= "Invalid provider keys!";
-                return false;
+
+                if (!POIPartyKeys.TryParse(Provider, out parsedProvSigning, out parsedProvIdentity, out ErrorResponse))
+                    return false;
+
+                // Its keys are refused for what those of a provider in the content of a roaming network are (4.1).
+                try
+                {
+                    (parsedProvSigning, parsedProvIdentity) = POIPartyKeys.Check(parsedProvSigning,
+                                                                                 parsedProvIdentity,
+                                                                                 $"the e-mobility provider '{VerifiedChargingStation.IdOf(Provider)}'");
+                }
+                catch (ArgumentException e)
+                {
+                    ErrorResponse = e.Message;
+                    return false;
+                }
+
             }
 
             ErrorResponse = null;
